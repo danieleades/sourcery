@@ -28,7 +28,7 @@
 //!
 //! `LISTEN/NOTIFY` provides low-latency wake-ups; a periodic poll is the
 //! correctness safety-net, because a rolled-back oldest transaction advances
-//! `xmin` without emitting a notification.
+//! `xmin` without emitting a notification, and notifications are best-effort.
 
 use std::{fmt::Display, pin::Pin, str::FromStr, time::Duration};
 
@@ -42,10 +42,8 @@ use sourcery_core::{
 };
 use sqlx::{PgPool, Postgres, QueryBuilder, Row, postgres::PgListener};
 
+pub use crate::wakeup::NOTIFY_CHANNEL;
 use crate::{Error, Store};
-
-/// `LISTEN/NOTIFY` channel used to wake live subscribers on commit.
-pub const NOTIFY_CHANNEL: &str = "sourcery_events";
 
 /// How often a subscriber re-polls when no notification arrives. This is the
 /// safety-net that releases events gated behind a transaction that rolled back
