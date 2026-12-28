@@ -5,7 +5,9 @@
 use serde::{Deserialize, Serialize};
 use sourcery::{
     Aggregate, Apply, ApplyProjection, Create, DomainEvent, EventContext, Handle, HandleCreate,
-    Projection, Repository, repository::CommandError, store::inmemory,
+    Projection, Repository, RunnerError,
+    repository::CommandError,
+    store::{EventStore, NonEmpty, inmemory},
 };
 use tokio_stream::StreamExt;
 
@@ -517,4 +519,45 @@ async fn tracked_write_without_events_returns_none() {
         .expect("update_tracked");
 
     assert!(token.is_none(), "no events committed, so no token");
+}
+
+/// Serialises under `ItemAdded`'s kind but cannot be decoded as one.
+#[derive(Serialize)]
+struct MalformedItem {}
+
+impl DomainEvent for MalformedItem {
+    const KIND: &'static str = ItemAdded::KIND;
+}
+
+#[tokio::test]
+async fn updates_stream_ends_when_subscription_fails() {
+    let store = inmemory::Store::<String, ()>::new();
+    let subscription = Repository::new(store.clone())
+        .subscribe::<ItemCount>(())
+        .start()
+        .await
+        .unwrap();
+    let (_, mut updates) = subscription.updates();
+
+    store
+        .commit_events(
+            Inventory::KIND,
+            &"inv".to_string(),
+            NonEmpty::singleton(MalformedItem {}),
+            &(),
+        )
+        .await
+        .unwrap();
+
+    let next = tokio::time::timeout(std::time::Duration::from_secs(5), updates.next())
+        .await
+        .expect("stream must end rather than hang");
+    assert!(next.is_none());
+
+    // Subscribing after the failure ends immediately too.
+    assert!(subscription.updates().1.next().await.is_none());
+    assert!(matches!(
+        subscription.stop().await,
+        Err(RunnerError::EventDecode(_))
+    ));
 }

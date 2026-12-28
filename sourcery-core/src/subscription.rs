@@ -393,7 +393,10 @@ where
     /// [`updates`]: Self::updates
     /// [`current`]: Self::current
     /// [`wait_for`]: Self::wait_for
-    updates_tx: broadcast::Sender<P>,
+    ///
+    /// Weak, so the runtime owns the channel and [`updates`] streams end when
+    /// it stops.
+    updates_tx: broadcast::WeakSender<P>,
     /// Latest checkpoint the runtime has processed (`None` until the first
     /// event). Drives [`processed`](Self::processed) and
     /// [`wait_for`](Self::wait_for); closes when the runtime task ends.
@@ -488,6 +491,10 @@ where
     /// resynchronise. Ignore the snapshot (`let (_, stream) = sub.updates();`)
     /// for a pure live-delta stream.
     ///
+    /// The stream ends when the subscription stops, whether through
+    /// [`stop`](Self::stop) or a failure. Call [`stop`](Self::stop) to surface
+    /// the underlying error.
+    ///
     /// # Panics
     ///
     /// Panics only if the background task panicked while updating the
@@ -503,7 +510,13 @@ where
         // was broadcast before this `subscribe`, and any later event is
         // delivered by the returned stream.
         let guard = self.current.lock().expect("projection mutex poisoned");
-        let stream = BroadcastStream::new(self.updates_tx.subscribe()).filter_map(Result::ok);
+        let receiver = self.updates_tx.upgrade().map_or_else(
+            // Already stopped: a receiver with no sender yields nothing and
+            // ends.
+            || broadcast::channel(1).1,
+            |updates_tx| updates_tx.subscribe(),
+        );
+        let stream = BroadcastStream::new(receiver).filter_map(Result::ok);
         (guard.clone(), stream)
     }
 
@@ -655,6 +668,7 @@ where
         // `Subscription::updates`, so a subscription used purely for
         // `current()`/`wait_for()` never clones or queues a single state.
         let (updates_tx, _) = broadcast::channel(UPDATES_CHANNEL_CAPACITY);
+        let weak_updates_tx = updates_tx.downgrade();
 
         // Resume from the persisted checkpoint, if any.
         let (projection, from_checkpoint) = load_snapshot::<P, SS>(&snapshots, &instance_id).await;
@@ -693,7 +707,7 @@ where
             instance_id,
             handlers,
             projection,
-            updates_tx: updates_tx.clone(),
+            updates_tx,
             current: std::sync::Arc::clone(&current),
             events_since_snapshot: 0,
         };
@@ -717,7 +731,7 @@ where
 
         match ready_rx.await {
             Ok(()) => Ok(Subscription {
-                updates_tx,
+                updates_tx: weak_updates_tx,
                 progress: progress_rx,
                 current,
                 handle: SubscriptionHandle {
