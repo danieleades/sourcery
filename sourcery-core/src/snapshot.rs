@@ -81,7 +81,9 @@ impl SnapshotPolicy {
 pub trait SnapshotStore<Id: Sync>: Send + Sync {
     /// Position type for tracking snapshot positions.
     ///
-    /// Must match the `EventStore::Position` type used in the same repository.
+    /// For aggregates, this must match `EventStore::Position`. For projections,
+    /// subscriptions and reactors, it must match
+    /// `SubscribableStore::Checkpoint`.
     type Position: Send + Sync;
 
     /// Error type for snapshot operations.

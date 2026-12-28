@@ -9,9 +9,8 @@ The crate provides two testing utilities:
 
 Add the `test-util` feature to your dev dependencies:
 
-```toml
-[dev-dependencies]
-sourcery = { version = "0.1", features = ["test-util"] }
+```shell
+cargo add --dev sourcery --features test-util
 ```
 
 ## Basic Usage
@@ -117,13 +116,17 @@ fn rejects_invalid_opening_balance() {
 Projections don't use `TestFramework`. Test them directly by calling `init()` and `apply_projection()`:
 
 ```rust,ignore
+use sourcery::{ApplyProjection, DomainEvent, EventContext, Projection};
+
 #[test]
 fn projection_aggregates_deposits() {
     let mut proj = AccountSummary::init(&());
 
-    proj.apply_projection(&"ACC-001".to_string(), &FundsDeposited { amount: 100 }, &());
-    proj.apply_projection(&"ACC-002".to_string(), &FundsDeposited { amount: 50 }, &());
-    proj.apply_projection(&"ACC-001".to_string(), &FundsDeposited { amount: 25 }, &());
+    for (id, amount) in [("ACC-001", 100), ("ACC-002", 50), ("ACC-001", 25)] {
+        let id = id.to_string();
+        let ctx = EventContext::new("account", &id, FundsDeposited::KIND, &());
+        proj.apply_projection(ctx, &FundsDeposited { amount });
+    }
 
     assert_eq!(proj.accounts.get("ACC-001"), Some(&125));
     assert_eq!(proj.accounts.get("ACC-002"), Some(&50));

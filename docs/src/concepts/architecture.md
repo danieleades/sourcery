@@ -81,7 +81,7 @@ Proj -> Repo: "Filters (event filters + handlers)" {style.stroke-dash: 3}
 Repo -> Store: "load_events(filters)"
 Store -> Repo: "Vec<StoredEvent>" {style.stroke-dash: 3}
 Repo -> Proj: "P::init(&instance_id)"
-Repo -> Proj: "apply_projection(id, event, meta) [For each event]"
+Repo -> Proj: "apply_projection(ctx, event) [For each event]"
 Repo -> App: "Projection" {style.stroke-dash: 3}
 ```
 
