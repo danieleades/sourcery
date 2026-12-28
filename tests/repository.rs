@@ -15,10 +15,7 @@ use sourcery::{
     Filters, Handle, HandleCreate, Projection, Repository, StorageKey,
     event::EventKind,
     repository::CommandError,
-    snapshot::{
-        OfferSnapshotError, Snapshot, SnapshotOffer, SnapshotStore,
-        inmemory::Store as InMemorySnapshotStore,
-    },
+    snapshot::{Snapshot, SnapshotPolicy, SnapshotStore, inmemory::Store as InMemorySnapshotStore},
     store::{
         CommitError, Committed, EventFilter, EventStore, NonEmpty, OptimisticCommitError,
         StoredEvent, inmemory,
@@ -368,24 +365,16 @@ impl SnapshotStore<String> for FailingLoadSnapshotStore {
         Err(SnapshotLoadError)
     }
 
-    #[allow(
-        clippy::unused_async_trait_impl,
-        reason = "async keeps this test double equivalent to the trait future contract; \
-                  revisit after https://github.com/rust-lang/rust/issues/109417"
-    )]
-    async fn offer_snapshot<CE, T, Create>(
+    fn save<T>(
         &self,
         _: &str,
         _: &String,
-        _: u64,
-        _: Create,
-    ) -> Result<SnapshotOffer, OfferSnapshotError<Self::Error, CE>>
+        _: Snapshot<Self::Position, T>,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send
     where
-        CE: std::error::Error + Send + Sync + 'static,
-        T: Serialize,
-        Create: FnOnce() -> Result<Snapshot<Self::Position, T>, CE>,
+        T: Serialize + Send,
     {
-        Ok(SnapshotOffer::Declined)
+        std::future::ready(Ok(()))
     }
 }
 
@@ -412,24 +401,16 @@ impl SnapshotStore<String> for CorruptSnapshotStore {
         Err(SnapshotLoadError)
     }
 
-    #[allow(
-        clippy::unused_async_trait_impl,
-        reason = "async keeps this test double equivalent to the trait future contract; \
-                  revisit after https://github.com/rust-lang/rust/issues/109417"
-    )]
-    async fn offer_snapshot<CE, T, Create>(
+    fn save<T>(
         &self,
         _: &str,
         _: &String,
-        _: u64,
-        _: Create,
-    ) -> Result<SnapshotOffer, OfferSnapshotError<Self::Error, CE>>
+        _: Snapshot<Self::Position, T>,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send
     where
-        CE: std::error::Error + Send + Sync + 'static,
-        T: Serialize,
-        Create: FnOnce() -> Result<Snapshot<Self::Position, T>, CE>,
+        T: Serialize + Send,
     {
-        Err(OfferSnapshotError::Snapshot(SnapshotLoadError))
+        std::future::ready(Err(SnapshotLoadError))
     }
 }
 
@@ -471,24 +452,16 @@ impl SnapshotStore<String> for TrackingSnapshotStore {
         Ok(None)
     }
 
-    #[allow(
-        clippy::unused_async_trait_impl,
-        reason = "async keeps this test double equivalent to the trait future contract; \
-                  revisit after https://github.com/rust-lang/rust/issues/109417"
-    )]
-    async fn offer_snapshot<CE, T, Create>(
+    fn save<T>(
         &self,
         _: &str,
         _: &String,
-        _: u64,
-        _: Create,
-    ) -> Result<SnapshotOffer, OfferSnapshotError<Self::Error, CE>>
+        _: Snapshot<Self::Position, T>,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send
     where
-        CE: std::error::Error + Send + Sync + 'static,
-        T: Serialize,
-        Create: FnOnce() -> Result<Snapshot<Self::Position, T>, CE>,
+        T: Serialize + Send,
     {
-        Ok(SnapshotOffer::Declined)
+        std::future::ready(Ok(()))
     }
 }
 
@@ -813,8 +786,8 @@ async fn scoped_projection_over_newtype_keyed_aggregate() {
 #[tokio::test]
 async fn per_aggregate_ids_share_snapshot_store() {
     let store = inmemory::Store::<String, ()>::new();
-    let snapshots = InMemorySnapshotStore::<u64>::always();
-    let repo = Repository::new(store).with_snapshots(snapshots);
+    let snapshots = InMemorySnapshotStore::<u64>::new();
+    let repo = Repository::new(store).with_snapshots(snapshots, SnapshotPolicy::Always);
 
     let product_id = ProductId("42".to_string());
     let order_id = OrderId(42);
@@ -889,8 +862,8 @@ async fn per_aggregate_ids_share_snapshot_store() {
 #[tokio::test]
 async fn saves_snapshot_and_exposes_snapshot_store() {
     let store = inmemory::Store::new();
-    let snapshots = InMemorySnapshotStore::<u64>::always();
-    let repo = Repository::new(store).with_snapshots(snapshots);
+    let snapshots = InMemorySnapshotStore::<u64>::new();
+    let repo = Repository::new(store).with_snapshots(snapshots, SnapshotPolicy::Always);
 
     let id = "c1".to_string();
     repo.create::<Counter, AddValue>(&id, &AddValue { amount: 5 }, &())
@@ -908,8 +881,8 @@ async fn saves_snapshot_and_exposes_snapshot_store() {
 #[tokio::test]
 async fn no_events_does_not_persist_or_snapshot() {
     let store = inmemory::Store::new();
-    let snapshots = InMemorySnapshotStore::<u64>::always();
-    let repo = Repository::new(store).with_snapshots(snapshots);
+    let snapshots = InMemorySnapshotStore::<u64>::new();
+    let repo = Repository::new(store).with_snapshots(snapshots, SnapshotPolicy::Always);
 
     let id = "c1".to_string();
     repo.create::<Counter, NoOp>(&id, &NoOp, &()).await.unwrap();
@@ -933,7 +906,8 @@ async fn no_events_does_not_persist_or_snapshot() {
 #[tokio::test]
 async fn snapshot_load_failure_falls_back_to_full_replay() {
     let store = inmemory::Store::new();
-    let repo = Repository::new(store).with_snapshots(FailingLoadSnapshotStore);
+    let repo =
+        Repository::new(store).with_snapshots(FailingLoadSnapshotStore, SnapshotPolicy::Always);
 
     let id = "c1".to_string();
     repo.create::<Counter, AddValue>(&id, &AddValue { amount: 10 }, &())
@@ -948,7 +922,7 @@ async fn snapshot_load_failure_falls_back_to_full_replay() {
 #[tokio::test]
 async fn corrupt_snapshot_ignores_error() {
     let store = inmemory::Store::new();
-    let repo = Repository::new(store).with_snapshots(CorruptSnapshotStore);
+    let repo = Repository::new(store).with_snapshots(CorruptSnapshotStore, SnapshotPolicy::Always);
 
     repo.create::<Counter, AddValue>(&"c1".to_string(), &AddValue { amount: 1 }, &())
         .await
@@ -1027,7 +1001,7 @@ async fn upsert_updates_when_stream_already_exists() {
 async fn load_consults_snapshot_store() {
     let store = inmemory::Store::<String, ()>::new();
     let snapshots = TrackingSnapshotStore::new();
-    let repo = Repository::new(store).with_snapshots(snapshots);
+    let repo = Repository::new(store).with_snapshots(snapshots, SnapshotPolicy::Always);
 
     // No events have been committed, so load returns None.
     let counter: Option<Counter> = repo.load(&"c1".to_string()).await.unwrap();
@@ -1039,7 +1013,7 @@ async fn load_consults_snapshot_store() {
 #[tokio::test]
 async fn load_projection_with_snapshot_stores_and_resumes_from_snapshot() {
     let store = inmemory::Store::<String, ()>::new();
-    let snapshots = InMemorySnapshotStore::<u64>::always();
+    let snapshots = InMemorySnapshotStore::<u64>::new();
     let repo = Repository::new(store);
 
     let id = "c1".to_string();
@@ -1050,9 +1024,9 @@ async fn load_projection_with_snapshot_stores_and_resumes_from_snapshot() {
         .await
         .unwrap();
 
-    // First load: no snapshot yet — replays from events and offers a snapshot.
+    // First load: no snapshot yet — replays from events and saves a snapshot.
     let total: CounterTotal = repo
-        .load_projection_with_snapshot(&id, &snapshots)
+        .load_projection_with_snapshot(&id, &snapshots, SnapshotPolicy::Always)
         .await
         .unwrap();
     assert_eq!(total.total, 10);
@@ -1073,7 +1047,7 @@ async fn load_projection_with_snapshot_stores_and_resumes_from_snapshot() {
 
     // Second load: resumes from the snapshot and applies only the new event.
     let total2: CounterTotal = repo
-        .load_projection_with_snapshot(&id, &snapshots)
+        .load_projection_with_snapshot(&id, &snapshots, SnapshotPolicy::Always)
         .await
         .unwrap();
     assert_eq!(
@@ -1112,7 +1086,8 @@ async fn update_with_retry_retries_on_concurrency_conflict() {
 
 #[tokio::test]
 async fn snapshot_store_failure_does_not_fail_a_committed_command() {
-    let repo = Repository::new(inmemory::Store::new()).with_snapshots(CorruptSnapshotStore);
+    let repo = Repository::new(inmemory::Store::new())
+        .with_snapshots(CorruptSnapshotStore, SnapshotPolicy::Always);
     let id = "c1".to_string();
 
     // Both commands commit, so both must report success: an error here would
@@ -1126,4 +1101,21 @@ async fn snapshot_store_failure_does_not_fail_a_committed_command() {
 
     let counter = repo.load::<Counter>(&id).await.unwrap().unwrap();
     assert_eq!(counter.value, 11);
+}
+
+/// The future must be `Send`, so it can be awaited inside `tokio::spawn`.
+#[tokio::test]
+async fn load_projection_with_snapshot_can_be_spawned() {
+    let repo = Repository::new(inmemory::Store::<String, ()>::new());
+    let snapshots = InMemorySnapshotStore::<u64>::new();
+
+    let projection: CounterTotal = tokio::spawn(async move {
+        repo.load_projection_with_snapshot(&"c1".to_string(), &snapshots, SnapshotPolicy::Always)
+            .await
+    })
+    .await
+    .unwrap()
+    .unwrap();
+
+    assert_eq!(projection.total, 0);
 }

@@ -79,17 +79,18 @@ The `start()` method returns a `Subscription` handle. Call `stop()` for graceful
 subscription.stop().await?;
 ```
 
-The subscription processes any remaining events, offers a final snapshot, then terminates. Dropping the subscription sends a best-effort stop signal, but use `stop()` when you need deterministic shutdown and error handling.
+The subscription processes any remaining events, saves a snapshot if the policy says one is due, then terminates. Dropping the subscription sends a best-effort stop signal, but use `stop()` when you need deterministic shutdown and error handling.
 
 ## Subscription Snapshots
 
-By default, subscriptions don't persist snapshots. Use `subscribe_with_snapshots` to provide a snapshot store for faster restart:
+By default, subscriptions don't persist snapshots. Use `with_snapshots` to provide a snapshot store for faster restart:
 
 ```rust,ignore
-let snapshot_store = inmemory::Store::every(100);
+let snapshot_store = inmemory::Store::new();
 
 let subscription = repository
-    .subscribe_with_snapshots::<Dashboard>((), snapshot_store)
+    .subscribe::<Dashboard>(())
+    .with_snapshots(snapshot_store, SnapshotPolicy::Every(100))
     .start()
     .await?;
 
@@ -100,7 +101,7 @@ while let Some(dashboard) = updates.next().await {
 }
 ```
 
-The subscription loads the most recent snapshot on startup and periodically offers new snapshots as events are processed. The snapshot's stored checkpoint becomes the resume point. For PostgreSQL, use `store::postgres::CheckpointStore` to persist the cursor and projection state across restarts.
+The subscription loads the most recent snapshot on startup and saves new ones as events are processed, following the policy. The snapshot's stored checkpoint becomes the resume point. For PostgreSQL, use `store::postgres::CheckpointStore` to persist the cursor and projection state across restarts.
 
 ## Read-Your-Writes Consistency
 

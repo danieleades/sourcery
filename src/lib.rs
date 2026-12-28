@@ -54,7 +54,7 @@ pub mod store {
 pub mod snapshot {
 
     pub use sourcery_core::snapshot::{
-        NoSnapshots, OfferSnapshotError, Snapshot, SnapshotOffer, SnapshotStore, inmemory,
+        NoSnapshots, Snapshot, SnapshotPolicy, SnapshotStore, inmemory,
     };
 
     #[cfg(feature = "postgres")]

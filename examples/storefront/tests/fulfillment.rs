@@ -5,7 +5,10 @@
 
 use std::time::Duration;
 
-use sourcery::{ConsistencyToken, ReactorHandle, snapshot::inmemory as snapshot};
+use sourcery::{
+    ConsistencyToken, ReactorHandle,
+    snapshot::{SnapshotPolicy, inmemory as snapshot},
+};
 use storefront::{
     app::{AppError, AppRepo, build_repo},
     coordinator::FulfillmentCoordinator,
@@ -22,7 +25,7 @@ use storefront::{
 /// Start a coordinator over the repository with an in-memory checkpoint store.
 async fn start_coordinator(repo: &AppRepo) -> ReactorHandle<u64, AppError> {
     repo.react(FulfillmentCoordinator::new(repo.clone()))
-        .with_checkpoints(snapshot::Store::<u64>::always())
+        .with_checkpoints(snapshot::Store::<u64>::new(), SnapshotPolicy::Always)
         .start()
         .await
         .expect("coordinator starts")
@@ -115,9 +118,13 @@ async fn happy_path_reserves_authorizes_captures_and_confirms() {
     assert_eq!(order_state.status(), OrderStatus::Confirmed);
 
     // Inventory reflects the committed stock: 100 - 3 sold, nothing reserved.
-    let snapshots = snapshot::Store::<u64>::always();
+    let snapshots = snapshot::Store::<u64>::new();
     let inventory = repo
-        .load_projection_with_snapshot::<InventoryAvailability, _>(&(), &snapshots)
+        .load_projection_with_snapshot::<InventoryAvailability, _>(
+            &(),
+            &snapshots,
+            SnapshotPolicy::Always,
+        )
         .await
         .unwrap();
     let level = inventory.level(widget).expect("widget tracked");

@@ -4,9 +4,7 @@
 //! [`sourcery_core::snapshot::SnapshotStore`] for `PostgreSQL`.
 
 use serde::{Serialize, de::DeserializeOwned};
-use sourcery_core::snapshot::{
-    OfferSnapshotError, Snapshot, SnapshotOffer, SnapshotStore, inmemory::SnapshotPolicy,
-};
+use sourcery_core::snapshot::{Snapshot, SnapshotStore};
 use sqlx::{PgPool, Row};
 
 /// Error type for `PostgreSQL` snapshot operations.
@@ -23,7 +21,7 @@ pub enum Error {
     Deserialization(#[source] Box<dyn std::error::Error + Send + Sync + 'static>),
 }
 
-/// A PostgreSQL-backed snapshot store with configurable policy.
+/// A PostgreSQL-backed snapshot store.
 ///
 /// This implementation stores snapshots in a dedicated `PostgreSQL` table
 /// (`es_snapshots`), using the same database as the event store for
@@ -60,64 +58,31 @@ pub enum Error {
 ///
 /// let pool = PgPool::connect("postgres://...").await?;
 /// let event_store = EventStore::new(pool.clone());
-/// let snapshot_store = SnapshotStore::every(pool, 100);
+/// let snapshot_store = SnapshotStore::new(pool);
 ///
 /// // Run migrations
 /// event_store.migrate().await?;
 /// snapshot_store.migrate().await?;
 ///
-/// let repo = Repository::new(event_store).with_snapshots(snapshot_store);
+/// let repo = Repository::new(event_store)
+///     .with_snapshots(snapshot_store, SnapshotPolicy::Every(100));
 /// ```
 #[derive(Clone)]
 pub struct Store {
     pool: PgPool,
-    policy: SnapshotPolicy,
 }
 
 impl std::fmt::Debug for Store {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SnapshotStore")
-            .field("policy", &self.policy)
-            .finish_non_exhaustive()
+        f.debug_struct("Store").finish_non_exhaustive()
     }
 }
 
 impl Store {
-    /// Create a snapshot store that saves after every command.
-    ///
-    /// Best for aggregates with expensive replay or many events.
-    /// See the policy guidelines in [`SnapshotPolicy`] for choosing an
-    /// appropriate cadence.
+    /// Create a store using this connection pool.
     #[must_use]
-    pub const fn always(pool: PgPool) -> Self {
-        Self {
-            pool,
-            policy: SnapshotPolicy::Always,
-        }
-    }
-
-    /// Create a snapshot store that saves every N events.
-    ///
-    /// Recommended for most use cases. Start with `n = 50-100` and tune
-    /// based on your aggregate's replay cost.
-    #[must_use]
-    pub const fn every(pool: PgPool, n: u64) -> Self {
-        Self {
-            pool,
-            policy: SnapshotPolicy::EveryNEvents(n),
-        }
-    }
-
-    /// Create a snapshot store that never saves (load-only).
-    ///
-    /// Use for read replicas, short-lived aggregates, or when managing
-    /// snapshots externally.
-    #[must_use]
-    pub const fn never(pool: PgPool) -> Self {
-        Self {
-            pool,
-            policy: SnapshotPolicy::Never,
-        }
+    pub const fn new(pool: PgPool) -> Self {
+        Self { pool }
     }
 
     /// Apply the snapshot schema (idempotent).
@@ -204,40 +169,18 @@ where
         Ok(snapshot)
     }
 
-    #[tracing::instrument(skip(self, id, create_snapshot))]
-    async fn offer_snapshot<CE, T, Create>(
-        &self,
-        kind: &str,
-        id: &Id,
-        events_since_last_snapshot: u64,
-        create_snapshot: Create,
-    ) -> Result<SnapshotOffer, OfferSnapshotError<Self::Error, CE>>
+    #[tracing::instrument(skip(self, id, snapshot))]
+    async fn save<T>(&self, kind: &str, id: &Id, snapshot: Snapshot<i64, T>) -> Result<(), Error>
     where
-        CE: std::error::Error + Send + Sync + 'static,
-        T: Serialize,
-        Create: FnOnce() -> Result<Snapshot<Self::Position, T>, CE>,
+        T: Serialize + Send,
     {
-        let prepared = if self.policy.should_snapshot(events_since_last_snapshot) {
-            match create_snapshot() {
-                Ok(snapshot) => serde_json::to_value(&snapshot.data)
-                    .map(|data| Some((snapshot.position, data)))
-                    .map_err(|e| OfferSnapshotError::Snapshot(Error::Serialization(Box::new(e)))),
-                Err(e) => Err(OfferSnapshotError::Create(e)),
-            }
-        } else {
-            Ok(None)
-        }?;
+        let key = snapshot_key(id)?;
+        let data =
+            serde_json::to_value(&snapshot.data).map_err(|e| Error::Serialization(Box::new(e)))?;
 
-        let Some((position, data)) = prepared else {
-            return Ok(SnapshotOffer::Declined);
-        };
-
-        let aggregate_id = snapshot_key(id).map_err(OfferSnapshotError::Snapshot)?;
-
-        // Use ON CONFLICT to upsert, but only if the new position is greater
-        // than the existing one. This prevents race conditions where an older
-        // snapshot could overwrite a newer one.
-        let result = sqlx::query(
+        // The `WHERE` clause keeps a slower concurrent writer from replacing a
+        // later snapshot with an earlier one.
+        sqlx::query(
             r"
             INSERT INTO es_snapshots (aggregate_kind, aggregate_id, position, data)
             VALUES ($1, $2, $3, $4)
@@ -247,56 +190,11 @@ where
             ",
         )
         .bind(kind)
-        .bind(&aggregate_id)
-        .bind(position)
+        .bind(&key)
+        .bind(snapshot.position)
         .bind(sqlx::types::Json(data))
         .execute(&self.pool)
-        .await
-        .map_err(|e| OfferSnapshotError::Snapshot(Error::Database(e)))?;
-
-        // rows_affected() will be 1 if inserted or updated, 0 if the existing
-        // snapshot has a >= position (declined due to staleness)
-        let offer = if result.rows_affected() > 0 {
-            SnapshotOffer::Stored
-        } else {
-            SnapshotOffer::Declined
-        };
-
-        tracing::debug!(
-            events_since_last_snapshot,
-            ?offer,
-            "snapshot offer evaluated"
-        );
-        Ok(offer)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn policy_always_should_snapshot() {
-        let policy = SnapshotPolicy::Always;
-        assert!(policy.should_snapshot(0));
-        assert!(policy.should_snapshot(1));
-        assert!(policy.should_snapshot(100));
-    }
-
-    #[test]
-    fn policy_every_n_events_should_snapshot() {
-        let policy = SnapshotPolicy::EveryNEvents(50);
-        assert!(!policy.should_snapshot(0));
-        assert!(!policy.should_snapshot(49));
-        assert!(policy.should_snapshot(50));
-        assert!(policy.should_snapshot(100));
-    }
-
-    #[test]
-    fn policy_never_should_snapshot() {
-        let policy = SnapshotPolicy::Never;
-        assert!(!policy.should_snapshot(0));
-        assert!(!policy.should_snapshot(1));
-        assert!(!policy.should_snapshot(1000));
+        .await?;
+        Ok(())
     }
 }

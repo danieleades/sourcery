@@ -46,7 +46,8 @@ use tokio_stream::{StreamExt, wrappers::WatchStream};
 use crate::{
     event::EventDecodeError,
     projection::{EventHandler, Projection, Routes},
-    snapshot::{Snapshot, SnapshotStore},
+    repository::Snapshots,
+    snapshot::{Snapshot, SnapshotPolicy, SnapshotStore},
     store::{EventFilter, EventStore, StoredEvent},
 };
 
@@ -567,7 +568,7 @@ where
     P: Projection,
 {
     store: S,
-    snapshots: SS,
+    snapshots: Snapshots<SS>,
     instance_id: P::InstanceId,
 }
 
@@ -586,13 +587,35 @@ where
     P::Metadata: Send,
     SS: SnapshotStore<P::InstanceId, Position = S::Checkpoint> + Send + Sync + 'static,
 {
-    /// Create a builder. Called internally by [`Repository::subscribe`] and
-    /// [`Repository::subscribe_with_snapshots`].
-    pub(crate) const fn new(store: S, snapshots: SS, instance_id: P::InstanceId) -> Self {
+    /// Create a builder. Called internally by [`Repository::subscribe`].
+    pub(crate) const fn new(
+        store: S,
+        snapshots: Snapshots<SS>,
+        instance_id: P::InstanceId,
+    ) -> Self {
         Self {
             store,
             snapshots,
             instance_id,
+        }
+    }
+
+    /// Persist the projection and its progress to `store` when `policy` says
+    /// so, for a faster restart.
+    ///
+    /// The store is keyed by `P::InstanceId`.
+    pub fn with_snapshots<SS2>(
+        self,
+        store: SS2,
+        policy: SnapshotPolicy,
+    ) -> SubscriptionBuilder<S, P, SS2>
+    where
+        SS2: SnapshotStore<P::InstanceId, Position = S::Checkpoint>,
+    {
+        SubscriptionBuilder {
+            store: self.store,
+            snapshots: Snapshots::new(store, policy),
+            instance_id: self.instance_id,
         }
     }
 
@@ -628,7 +651,8 @@ where
         } = self;
 
         // Resume from the persisted checkpoint, if any.
-        let (projection, from_checkpoint) = load_snapshot::<P, SS>(&snapshots, &instance_id).await;
+        let (projection, from_checkpoint) =
+            load_snapshot::<P, SS>(&snapshots.store, &instance_id).await;
 
         let (state_tx, state) = watch::channel(projection.clone());
 
@@ -726,18 +750,13 @@ where
         stop_rx: &'a mut tokio::sync::oneshot::Receiver<()>,
     ) -> impl Future<Output = Result<RunEventOutcome, Self::Error>> + Send + 'a;
 
-    /// Persist progress after a successful event. Strategies decide whether
+    /// Persist progress if the snapshot policy says so. Called after each
+    /// successful event and once more on shutdown. Strategies decide whether
     /// persistence failures are fatal.
     fn persist<'a>(
         &'a mut self,
         checkpoint: &'a S::Checkpoint,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send + 'a;
-
-    /// Final persistence on shutdown.
-    fn on_shutdown(
-        self,
-        last_checkpoint: Option<S::Checkpoint>,
-    ) -> impl Future<Output = Result<(), Self::Error>> + Send;
 }
 
 /// Shared background runner for catch-up + live subscriptions.
@@ -802,12 +821,15 @@ where
             }
         }
 
-        self.strategy.on_shutdown(self.last_checkpoint).await
+        if let Some(checkpoint) = &self.last_checkpoint {
+            self.strategy.persist(checkpoint).await?;
+        }
+        Ok(())
     }
 
     /// Apply one stream item: advance the global cursor on a frontier, or
     /// deduplicate, dispatch, advance progress, signal catch-up readiness, and
-    /// offer a snapshot on a matching event.
+    /// persist progress on a matching event.
     async fn handle_delivery(
         &mut self,
         result: Result<Delivery<S>, S::Error>,
@@ -864,7 +886,7 @@ where
     S: EventStore,
     P: Projection<Id = S::Id>,
 {
-    snapshots: SS,
+    snapshots: Snapshots<SS>,
     instance_id: P::InstanceId,
     routes: Routes<S, EventHandler<P, S>>,
     projection: P,
@@ -917,31 +939,24 @@ where
         checkpoint: &'a S::Checkpoint,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send + 'a {
         async move {
-            maintain_snapshot(
-                &self.snapshots,
-                &self.instance_id,
-                Some(checkpoint),
-                &mut self.events_since_snapshot,
-                &self.projection,
-            )
-            .await;
-            Ok(())
-        }
-    }
-
-    fn on_shutdown(
-        mut self,
-        last_checkpoint: Option<S::Checkpoint>,
-    ) -> impl Future<Output = Result<(), Self::Error>> + Send {
-        async move {
-            maintain_snapshot(
-                &self.snapshots,
-                &self.instance_id,
-                last_checkpoint.as_ref(),
-                &mut self.events_since_snapshot,
-                &self.projection,
-            )
-            .await;
+            let snapshot = Snapshot {
+                position: checkpoint.clone(),
+                data: &self.projection,
+            };
+            // A failed save only means more replay after a restart, so the
+            // subscription carries on and retries at the next event.
+            if let Err(error) = self
+                .snapshots
+                .save_if_due(
+                    P::KIND,
+                    &self.instance_id,
+                    &mut self.events_since_snapshot,
+                    snapshot,
+                )
+                .await
+            {
+                tracing::warn!(%error, "failed to store projection snapshot");
+            }
             Ok(())
         }
     }
@@ -1014,76 +1029,6 @@ where
 {
     (handler)(projection, stored, store)
         .map_err(|error| RunnerError::EventDecode(error.into_decode_error()))
-}
-
-/// Offer a snapshot for the current projection state, resetting the pending
-/// counter when the store accepts it. No-op when no events are pending.
-async fn maintain_snapshot<P, SS>(
-    snapshots: &SS,
-    instance_id: &P::InstanceId,
-    last_checkpoint: Option<&SS::Position>,
-    events_since_snapshot: &mut u64,
-    projection: &P,
-) where
-    P: Projection + Serialize + Sync,
-    P::InstanceId: Sync,
-    SS: SnapshotStore<P::InstanceId>,
-    SS::Position: Clone,
-{
-    if *events_since_snapshot > 0
-        && let Some(cp) = last_checkpoint
-        && offer_projection_snapshot(
-            snapshots,
-            instance_id,
-            *events_since_snapshot,
-            cp,
-            projection,
-        )
-        .await
-    {
-        *events_since_snapshot = 0;
-    }
-}
-
-/// Offer a projection snapshot and report whether it was stored.
-///
-/// Errors are logged and treated as "not stored" so the caller remains live.
-pub(crate) async fn offer_projection_snapshot<P, SS>(
-    snapshots: &SS,
-    instance_id: &P::InstanceId,
-    events_since_snapshot: u64,
-    position: &SS::Position,
-    projection: &P,
-) -> bool
-where
-    P: Projection + Serialize + Sync,
-    P::InstanceId: Sync,
-    SS: SnapshotStore<P::InstanceId>,
-    SS::Position: Clone,
-{
-    let pos = position.clone();
-    let result = snapshots
-        .offer_snapshot(
-            P::KIND,
-            instance_id,
-            events_since_snapshot,
-            move || -> Result<Snapshot<SS::Position, &P>, std::convert::Infallible> {
-                Ok(Snapshot {
-                    position: pos,
-                    data: projection,
-                })
-            },
-        )
-        .await;
-
-    match result {
-        Ok(crate::snapshot::SnapshotOffer::Stored) => true,
-        Ok(crate::snapshot::SnapshotOffer::Declined) => false,
-        Err(e) => {
-            tracing::warn!(error = %e, "failed to store projection snapshot");
-            false
-        }
-    }
 }
 
 #[cfg(test)]

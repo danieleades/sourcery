@@ -14,7 +14,7 @@ use sourcery::{
     Aggregate, Apply, Create, DomainEvent, EventContext, Handle, HandleCreate, React, ReactError,
     ReactFilters, Reactor, ReactorError, Repository, RetryPolicy,
     repository::CommandError,
-    snapshot::{OfferSnapshotError, Snapshot, SnapshotOffer, SnapshotStore},
+    snapshot::{Snapshot, SnapshotPolicy, SnapshotStore},
     store::inmemory,
 };
 
@@ -200,7 +200,7 @@ async fn reactor_wait_for_resolves_after_live_event() {
 async fn reactor_with_checkpoints_resumes_after_persisted_checkpoint() {
     let store = inmemory::Store::new();
     let repo = Repository::new(store);
-    let checkpoints = sourcery::snapshot::inmemory::Store::<u64>::always();
+    let checkpoints = sourcery::snapshot::inmemory::Store::<u64>::new();
 
     add_item(&repo, "inv1", "apple").await;
     add_item(&repo, "inv1", "banana").await;
@@ -208,7 +208,7 @@ async fn reactor_with_checkpoints_resumes_after_persisted_checkpoint() {
     let first_seen = Arc::new(Mutex::new(Vec::new()));
     let first = repo
         .react(RecordingReactor::new(Arc::clone(&first_seen)))
-        .with_checkpoints(checkpoints.clone())
+        .with_checkpoints(checkpoints.clone(), SnapshotPolicy::Always)
         .start()
         .await
         .unwrap();
@@ -219,7 +219,7 @@ async fn reactor_with_checkpoints_resumes_after_persisted_checkpoint() {
     let second_seen = Arc::new(Mutex::new(Vec::new()));
     let second = repo
         .react(RecordingReactor::new(Arc::clone(&second_seen)))
-        .with_checkpoints(checkpoints)
+        .with_checkpoints(checkpoints, SnapshotPolicy::Always)
         .start()
         .await
         .unwrap();
@@ -241,7 +241,7 @@ async fn reactor_with_batched_checkpoints_resumes_from_last_persisted_batch() {
     let store = inmemory::Store::new();
     let repo = Repository::new(store);
     // `every(2)` persists a checkpoint only on every second processed event.
-    let checkpoints = sourcery::snapshot::inmemory::Store::<u64>::every(2);
+    let checkpoints = sourcery::snapshot::inmemory::Store::<u64>::new();
 
     // Three historical events. With `every(2)`, the checkpoint advances to the
     // second event ("banana"); the third ("cherry") is processed but left in an
@@ -253,7 +253,7 @@ async fn reactor_with_batched_checkpoints_resumes_from_last_persisted_batch() {
     let first_seen = Arc::new(Mutex::new(Vec::new()));
     let first = repo
         .react(RecordingReactor::new(Arc::clone(&first_seen)))
-        .with_checkpoints(checkpoints.clone())
+        .with_checkpoints(checkpoints.clone(), SnapshotPolicy::Every(2))
         .start()
         .await
         .unwrap();
@@ -264,7 +264,7 @@ async fn reactor_with_batched_checkpoints_resumes_from_last_persisted_batch() {
     let second_seen = Arc::new(Mutex::new(Vec::new()));
     let second = repo
         .react(RecordingReactor::new(Arc::clone(&second_seen)))
-        .with_checkpoints(checkpoints)
+        .with_checkpoints(checkpoints, SnapshotPolicy::Every(2))
         .start()
         .await
         .unwrap();
@@ -559,24 +559,16 @@ impl SnapshotStore<String> for UnreachableCheckpointStore {
         Err(io::Error::other("checkpoint store unreachable"))
     }
 
-    #[allow(
-        clippy::unused_async_trait_impl,
-        reason = "async keeps this test double equivalent to the trait future contract; \
-                  revisit after https://github.com/rust-lang/rust/issues/109417"
-    )]
-    async fn offer_snapshot<CE, T, Create>(
+    fn save<T>(
         &self,
-        _kind: &str,
-        _id: &String,
-        _events_since_last_snapshot: u64,
-        _create_snapshot: Create,
-    ) -> Result<SnapshotOffer, OfferSnapshotError<Self::Error, CE>>
+        _: &str,
+        _: &String,
+        _: Snapshot<Self::Position, T>,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send
     where
-        CE: std::error::Error + Send + Sync + 'static,
-        T: Serialize,
-        Create: FnOnce() -> Result<Snapshot<Self::Position, T>, CE> + Send,
+        T: Serialize + Send,
     {
-        Ok(SnapshotOffer::Declined)
+        std::future::ready(Ok(()))
     }
 }
 
@@ -587,7 +579,7 @@ async fn reactor_checkpoint_load_failure_surfaces_as_checkpoint_error() {
 
     let result = repo
         .react(RecordingReactor::new(Arc::new(Mutex::new(Vec::new()))))
-        .with_checkpoints(UnreachableCheckpointStore)
+        .with_checkpoints(UnreachableCheckpointStore, SnapshotPolicy::Always)
         .start()
         .await;
 

@@ -10,7 +10,10 @@
 
 use std::{error::Error, time::Duration};
 
-use sourcery::{ConsistencyToken, ReactorHandle, snapshot::inmemory as snapshot};
+use sourcery::{
+    ConsistencyToken, ReactorHandle,
+    snapshot::{SnapshotPolicy, inmemory as snapshot},
+};
 use storefront::{
     app::{AppError, AppRepo, build_repo},
     coordinator::FulfillmentCoordinator,
@@ -70,10 +73,10 @@ async fn main() -> Result<(), DynError> {
     // Start the coordinator with a persistent checkpoint store so a restart
     // resumes instead of replaying the whole workflow.
     let coordinator = FulfillmentCoordinator::new(repo.clone());
-    let checkpoints = snapshot::Store::<u64>::always();
+    let checkpoints = snapshot::Store::<u64>::new();
     let reactor = repo
         .react(coordinator)
-        .with_checkpoints(checkpoints)
+        .with_checkpoints(checkpoints, SnapshotPolicy::Always)
         .start()
         .await?;
 
@@ -294,9 +297,13 @@ async fn print_reports(
     println!("\n== read models ==");
 
     // Inventory: a snapshot-backed singleton rebuilt on demand.
-    let inventory_snapshots = snapshot::Store::<u64>::always();
+    let inventory_snapshots = snapshot::Store::<u64>::new();
     let inventory = repo
-        .load_projection_with_snapshot::<InventoryAvailability, _>(&(), &inventory_snapshots)
+        .load_projection_with_snapshot::<InventoryAvailability, _>(
+            &(),
+            &inventory_snapshots,
+            SnapshotPolicy::Always,
+        )
         .await?;
     for (key, level) in inventory.levels() {
         println!(

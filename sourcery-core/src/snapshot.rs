@@ -5,11 +5,12 @@
 //! provides:
 //!
 //! - [`Snapshot`] - Point-in-time aggregate state
-//! - [`SnapshotStore`] - Trait for snapshot persistence with policy
+//! - [`SnapshotStore`] - Trait for snapshot persistence: *how* to save
+//! - [`SnapshotPolicy`] - *When* to save
 //! - [`NoSnapshots`] - No-op implementation; this is the default when
 //!   [`Repository::with_snapshots`](crate::repository::Repository::with_snapshots)
 //!   is not called
-//! - [`inmemory`] - In-memory reference implementation with configurable policy
+//! - [`inmemory`] - In-memory reference implementation
 
 use std::convert::Infallible;
 
@@ -38,18 +39,44 @@ pub struct Snapshot<Pos, Data> {
     pub data: Data,
 }
 
-/// Trait for snapshot persistence with built-in policy.
+/// When to save a snapshot.
 ///
-/// Implementations decide both *how* to store snapshots and *when* to store
-/// them. The repository calls [`offer_snapshot`](SnapshotStore::offer_snapshot)
-/// after each successful command execution to decide whether to create and
-/// persist a new snapshot.
+/// Passed alongside a [`SnapshotStore`], so one store can serve several uses at
+/// different cadences.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum SnapshotPolicy {
+    /// Save whenever there are new events: after every command, or after every
+    /// event in a subscription or reactor.
+    Always,
+    /// Save once at least this many events have accumulated since the last
+    /// snapshot.
+    ///
+    /// Start at 50-100 and tune it by profiling. A lower number costs more
+    /// writes; a higher one replays more events on load.
+    Every(u64),
+    /// Load existing snapshots but never save, e.g. on a read replica.
+    Never,
+}
+
+impl SnapshotPolicy {
+    /// Whether to save, given the number of events since the last snapshot.
+    ///
+    /// Never true without new events, as the snapshot would be unchanged.
+    pub(crate) const fn is_due(self, events_since: u64) -> bool {
+        events_since > 0
+            && match self {
+                Self::Always => true,
+                Self::Every(threshold) => events_since >= threshold,
+                Self::Never => false,
+            }
+    }
+}
+
+/// Trait for snapshot persistence.
 ///
-/// # Example Implementations
-///
-/// - Always save: useful for aggregates with expensive replay
-/// - Every N events: balance between storage and replay cost
-/// - Never save: read-only replicas that only load snapshots created elsewhere
+/// Implementations only load and save. The caller decides when to save, using a
+/// [`SnapshotPolicy`].
 // ANCHOR: snapshot_store_trait
 pub trait SnapshotStore<Id: Sync>: Send + Sync {
     /// Position type for tracking snapshot positions.
@@ -75,67 +102,31 @@ pub trait SnapshotStore<Id: Sync>: Send + Sync {
     where
         T: DeserializeOwned;
 
-    /// Whether to store a snapshot, with lazy snapshot creation.
+    /// Save a snapshot, replacing any older one.
     ///
-    /// The repository calls this after successfully appending new events,
-    /// passing `events_since_last_snapshot` and a `create_snapshot`
-    /// callback. Implementations may decline without invoking
-    /// `create_snapshot`, avoiding unnecessary snapshot creation cost
-    /// (serialisation, extra I/O, etc.).
-    ///
-    /// Returning [`SnapshotOffer::Stored`] indicates that the snapshot was
-    /// persisted. Returning [`SnapshotOffer::Declined`] indicates that no
-    /// snapshot was stored.
+    /// Concurrent writers can save out of order, so an implementation must keep
+    /// the stored snapshot if its position is the same or later. That is not an
+    /// error.
     ///
     /// # Errors
     ///
-    /// Returns [`OfferSnapshotError::Create`] if `create_snapshot` fails.
-    /// Returns [`OfferSnapshotError::Snapshot`] if persistence fails.
-    fn offer_snapshot<CE, T, Create>(
+    /// Returns an error if serialisation or the underlying storage fails.
+    fn save<T>(
         &self,
         kind: &str,
         id: &Id,
-        events_since_last_snapshot: u64,
-        create_snapshot: Create,
-    ) -> impl std::future::Future<
-        Output = Result<SnapshotOffer, OfferSnapshotError<Self::Error, CE>>,
-    > + Send
+        snapshot: Snapshot<Self::Position, T>,
+    ) -> impl std::future::Future<Output = Result<(), Self::Error>> + Send
     where
-        CE: std::error::Error + Send + Sync + 'static,
-        T: Serialize,
-        Create: FnOnce() -> Result<Snapshot<Self::Position, T>, CE> + Send;
+        T: Serialize + Send;
 }
 // ANCHOR_END: snapshot_store_trait
 
-/// Result of offering a snapshot to a store.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SnapshotOffer {
-    /// The snapshot store declined to store a snapshot.
-    Declined,
-    /// The snapshot store stored the snapshot.
-    Stored,
-}
-
-/// Error returned by [`SnapshotStore::offer_snapshot`].
-#[derive(Debug, thiserror::Error)]
-pub enum OfferSnapshotError<SnapshotError, CreateError>
-where
-    SnapshotError: std::error::Error + 'static,
-    CreateError: std::error::Error + 'static,
-{
-    /// Snapshot creation failed (e.g., serialisation, extra I/O, etc.).
-    #[error("failed to create snapshot: {0}")]
-    Create(#[source] CreateError),
-    /// Snapshot persistence failed.
-    #[error("snapshot operation failed: {0}")]
-    Snapshot(#[source] SnapshotError),
-}
-
-/// No-op snapshot store for backwards compatibility.
+/// No-op snapshot store.
 ///
 /// This implementation:
 /// - Always returns `None` from `load()`
-/// - Silently discards all offered snapshots
+/// - Discards all saved snapshots
 ///
 /// Use this as the default when snapshots are not needed.
 ///
@@ -171,31 +162,21 @@ where
         Ok(None)
     }
 
-    #[allow(
-        clippy::unused_async_trait_impl,
-        reason = "async keeps this no-op implementation equivalent to the trait future contract; \
-                  revisit after https://github.com/rust-lang/rust/issues/109417"
-    )]
-    async fn offer_snapshot<CE, T, Create>(
+    fn save<T>(
         &self,
         _kind: &str,
         _id: &Id,
-        _events_since_last_snapshot: u64,
-        _create_snapshot: Create,
-    ) -> Result<SnapshotOffer, OfferSnapshotError<Self::Error, CE>>
+        _snapshot: Snapshot<Pos, T>,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send
     where
-        CE: std::error::Error + Send + Sync + 'static,
-        T: Serialize,
-        Create: FnOnce() -> Result<Snapshot<Pos, T>, CE>,
+        T: Serialize + Send,
     {
-        Ok(SnapshotOffer::Declined)
+        std::future::ready(Ok(()))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{error::Error, io};
-
     use super::*;
 
     #[tokio::test]
@@ -205,37 +186,14 @@ mod tests {
         assert!(result.is_none());
     }
 
-    #[tokio::test]
-    async fn no_snapshots_offer_declines() {
-        let store = NoSnapshots::<u64>::new();
-        let result = store
-            .offer_snapshot::<io::Error, _, _>("test", &"id", 100, || {
-                Ok(Snapshot {
-                    position: 1,
-                    data: "data",
-                })
-            })
-            .await
-            .unwrap();
-
-        assert_eq!(result, SnapshotOffer::Declined);
-    }
-
     #[test]
-    fn offer_error_create_displays_source() {
-        let err: OfferSnapshotError<io::Error, io::Error> =
-            OfferSnapshotError::Create(io::Error::other("create failed"));
-        let msg = err.to_string();
-        assert!(msg.contains("failed to create snapshot"));
-        assert!(err.source().is_some());
-    }
-
-    #[test]
-    fn offer_error_snapshot_displays_source() {
-        let err: OfferSnapshotError<io::Error, io::Error> =
-            OfferSnapshotError::Snapshot(io::Error::other("snapshot failed"));
-        let msg = err.to_string();
-        assert!(msg.contains("snapshot operation failed"));
-        assert!(err.source().is_some());
+    fn policy_saves_only_when_due() {
+        let due = |policy: SnapshotPolicy| [0, 1, 2, 3, 100].map(|n| policy.is_due(n));
+        assert_eq!(due(SnapshotPolicy::Always), [false, true, true, true, true]);
+        assert_eq!(
+            due(SnapshotPolicy::Every(3)),
+            [false, false, false, true, true]
+        );
+        assert_eq!(due(SnapshotPolicy::Never), [false; 5]);
     }
 }
