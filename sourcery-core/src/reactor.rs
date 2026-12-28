@@ -13,7 +13,7 @@ use crate::{
     aggregate::Aggregate,
     event::{DomainEvent, EventDecodeError, ProjectionEvent},
     key::StorageKey,
-    projection::{EventContext, event_spec, events_specs},
+    projection::{EventContext, Route, event_filters, find_handler},
     snapshot::{Snapshot, SnapshotOffer, SnapshotStore},
     store::{EventFilter, EventStore, StoredEvent},
     subscription::{
@@ -177,19 +177,12 @@ type ReactHandler<R, S> = Box<
         + Sync,
 >;
 
-/// Positioned filters and async handler map, ready for reactor execution.
-pub(crate) type PositionedReactFilters<S, R> = (
-    Vec<EventFilter<<S as EventStore>::Id, <S as EventStore>::Position>>,
-    std::collections::HashMap<&'static str, ReactHandler<R, S>>,
-);
-
 /// Combined filter configuration and async handler map for a reactor.
 pub struct ReactFilters<S, R>
 where
     S: EventStore,
 {
-    pub(crate) specs: Vec<EventFilter<S::Id, S::Position>>,
-    pub(crate) handlers: std::collections::HashMap<&'static str, ReactHandler<R, S>>,
+    pub(crate) routes: Vec<Route<S, ReactHandler<R, S>>>,
 }
 
 impl<S, R> Default for ReactFilters<S, R>
@@ -210,10 +203,7 @@ where
     /// Create an empty filter set.
     #[must_use]
     pub fn new() -> Self {
-        Self {
-            specs: Vec::new(),
-            handlers: std::collections::HashMap::new(),
-        }
+        Self { routes: Vec::new() }
     }
 
     fn push_domain_event<E>(&mut self, spec: EventFilter<S::Id, S::Position>)
@@ -221,9 +211,8 @@ where
         E: DomainEvent + DeserializeOwned + Send + Sync + 'static,
         R: React<E>,
     {
-        self.specs.push(spec);
-        self.handlers.insert(
-            E::KIND,
+        self.routes.push((
+            spec,
             Box::new(|reactor, stored, store| {
                 Box::pin(async move {
                     let event: E = store.decode_event(stored).map_err(|error| {
@@ -235,7 +224,7 @@ where
                         .map_err(ReactDispatchError::Reaction)
                 })
             }),
-        );
+        ));
     }
 
     fn push_projection_event<E>(
@@ -245,10 +234,9 @@ where
         E: ProjectionEvent + Send + Sync + 'static,
         R: React<E>,
     {
-        for (kind, spec) in events_specs::<S, E>(spec) {
-            self.specs.push(spec);
-            self.handlers.insert(
-                kind,
+        for &kind in E::EVENT_KINDS {
+            self.routes.push((
+                spec(kind),
                 Box::new(|reactor, stored, store| {
                     Box::pin(async move {
                         let event = E::from_stored(stored, store)
@@ -259,7 +247,7 @@ where
                             .map_err(ReactDispatchError::Reaction)
                     })
                 }),
-            );
+            ));
         }
     }
 
@@ -270,7 +258,7 @@ where
         E: DomainEvent + DeserializeOwned + Send + Sync + 'static,
         R: React<E>,
     {
-        self.push_domain_event::<E>(event_spec::<S, E>());
+        self.push_domain_event::<E>(EventFilter::for_event(E::KIND));
         self
     }
 
@@ -325,21 +313,6 @@ where
             EventFilter::for_aggregate(kind, A::KIND, aggregate_id.clone())
         });
         self
-    }
-
-    pub(crate) fn into_event_filters(
-        self,
-        after: Option<&S::Position>,
-    ) -> PositionedReactFilters<S, R> {
-        let filters = self
-            .specs
-            .into_iter()
-            .map(|mut spec| {
-                spec.after_position = after.cloned();
-                spec
-            })
-            .collect();
-        (filters, self.handlers)
     }
 }
 
@@ -424,8 +397,8 @@ where
                 .await?;
         let (progress_tx, progress_rx) = tokio::sync::watch::channel(from_checkpoint.clone());
 
-        let filters = reactor.filters::<S>();
-        let (event_filters, handlers) = filters.into_event_filters(None);
+        let routes = reactor.filters::<S>().routes;
+        let event_filters = event_filters::<S, _>(&routes);
         let catchup_target = store
             .current_checkpoint(&event_filters)
             .await
@@ -439,7 +412,7 @@ where
             reactor,
             checkpoint_id,
             checkpoints,
-            handlers,
+            routes,
             retry_policy,
             events_since_checkpoint: 0,
         };
@@ -539,7 +512,7 @@ where
     reactor: R,
     checkpoint_id: String,
     checkpoints: CS,
-    handlers: std::collections::HashMap<&'static str, ReactHandler<R, S>>,
+    routes: Vec<Route<S, ReactHandler<R, S>>>,
     retry_policy: RetryPolicy,
     events_since_checkpoint: u64,
 }
@@ -570,7 +543,7 @@ where
             // Matching events without a registered handler (filters may be
             // wider than the handler set) need no work, but still advance the
             // cursor.
-            let Some(handler) = self.handlers.get(event.kind()) else {
+            let Some(handler) = find_handler::<S, _>(&self.routes, event) else {
                 return Ok(RunEventOutcome::Processed);
             };
 

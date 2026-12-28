@@ -32,7 +32,7 @@
 //! See the [quickstart example](https://github.com/danieleades/sourcery/blob/main/examples/quickstart.rs)
 //! for a complete working example.
 
-use std::{collections::HashMap, convert::Infallible};
+use std::convert::Infallible;
 
 use nonempty::NonEmpty;
 use serde::{Serialize, de::DeserializeOwned};
@@ -43,7 +43,7 @@ use crate::{
     concurrency::ConcurrencyConflict,
     event::{EventKind, ProjectionEvent},
     key::StorageKey,
-    projection::{Projection, ProjectionError},
+    projection::{EventHandler, Projection, ProjectionError, Route, event_filters, find_handler},
     reactor::{Reactor, ReactorBuilder},
     snapshot::{OfferSnapshotError, Snapshot, SnapshotOffer, SnapshotStore},
     store::{EventFilter, EventStore, GloballyOrderedStore, OptimisticCommitError, StoredEvents},
@@ -232,7 +232,7 @@ where
 fn replay_projection_events<P, S>(
     projection: &mut P,
     events: &StoredEvents<S::Id, S::Position, S::Data, S::Metadata>,
-    handlers: &HashMap<&'static str, crate::projection::EventHandler<P, S>>,
+    routes: &[Route<S, EventHandler<P, S>>],
     store: &S,
 ) -> Result<Option<S::Position>, ProjectionError<S::Error>>
 where
@@ -243,9 +243,7 @@ where
     let mut last_position = None;
 
     for stored in events {
-        let kind = stored.kind();
-
-        if let Some(handler) = handlers.get(kind) {
+        if let Some(handler) = find_handler::<S, _>(routes, stored) {
             (handler)(projection, stored, store)
                 .map_err(|error| ProjectionError::EventDecode(error.into_decode_error()))?;
         }
@@ -569,8 +567,8 @@ where
     {
         tracing::debug!("loading projection");
 
-        let filters = P::filters::<S>(instance_id);
-        let (event_filters, handlers) = filters.into_event_filters(None);
+        let routes = P::filters::<S>(instance_id).routes;
+        let event_filters = event_filters::<S, _>(&routes);
 
         let events = self
             .store
@@ -585,7 +583,7 @@ where
             "replaying events into projection"
         );
 
-        let _ = replay_projection_events(&mut projection, &events, &handlers, &self.store)?;
+        replay_projection_events(&mut projection, &events, &routes, &self.store)?;
 
         tracing::info!(events_applied = event_count, "projection loaded");
         Ok(projection)
@@ -1067,8 +1065,11 @@ where
         let (mut projection, snapshot_position) =
             crate::subscription::load_snapshot::<P, PS>(snapshots, instance_id).await;
 
-        let filters = P::filters::<S>(instance_id);
-        let (event_filters, handlers) = filters.into_event_filters(snapshot_position.as_ref());
+        let routes = P::filters::<S>(instance_id).routes;
+        let mut event_filters = event_filters::<S, _>(&routes);
+        for filter in &mut event_filters {
+            filter.after_position.clone_from(&snapshot_position);
+        }
 
         let events = self
             .store
@@ -1078,7 +1079,7 @@ where
 
         let event_count = events.len();
         let last_position =
-            replay_projection_events(&mut projection, &events, &handlers, &self.store)?;
+            replay_projection_events(&mut projection, &events, &routes, &self.store)?;
 
         if event_count > 0
             && let Some(position) = last_position

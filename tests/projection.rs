@@ -625,3 +625,107 @@ async fn projection_with_snapshot_offers_snapshot_after_load() {
     assert_eq!(projection.total, 12);
     assert_eq!(projection.event_count, 2);
 }
+
+// ============================================================================
+// Aggregates sharing an event kind
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct DoorOpened {
+    door: u32,
+}
+
+impl DomainEvent for DoorOpened {
+    const KIND: &'static str = "opened";
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct TicketOpened {
+    title: String,
+}
+
+impl DomainEvent for TicketOpened {
+    const KIND: &'static str = "opened";
+}
+
+#[derive(Default, Aggregate)]
+#[aggregate(id = String, error = String, events(DoorOpened))]
+struct Door;
+
+impl Apply<DoorOpened> for Door {
+    fn apply(&mut self, _: &DoorOpened) {}
+}
+
+#[derive(Default, Aggregate)]
+#[aggregate(id = String, error = String, events(TicketOpened))]
+struct Ticket;
+
+impl Apply<TicketOpened> for Ticket {
+    fn apply(&mut self, _: &TicketOpened) {}
+}
+
+#[derive(Debug, Default)]
+struct Opened {
+    doors: Vec<u32>,
+    tickets: Vec<String>,
+}
+
+impl Projection for Opened {
+    type Id = String;
+    type InstanceId = ();
+    type Metadata = ();
+
+    const KIND: &'static str = "opened";
+
+    fn init((): &()) -> Self {
+        Self::default()
+    }
+
+    fn filters<S>((): &()) -> Filters<S, Self>
+    where
+        S: EventStore<Id = Self::Id, Metadata = Self::Metadata>,
+    {
+        Filters::new()
+            .events_for::<Door>(&"d1".to_string())
+            .events_for::<Ticket>(&"t1".to_string())
+    }
+}
+
+impl ApplyProjection<DoorEvent> for Opened {
+    fn apply_projection(&mut self, _: EventContext<'_, String, ()>, event: &DoorEvent) {
+        let DoorEvent::DoorOpened(event) = event;
+        self.doors.push(event.door);
+    }
+}
+
+impl ApplyProjection<TicketEvent> for Opened {
+    fn apply_projection(&mut self, _: EventContext<'_, String, ()>, event: &TicketEvent) {
+        let TicketEvent::TicketOpened(event) = event;
+        self.tickets.push(event.title.clone());
+    }
+}
+
+#[tokio::test]
+async fn events_sharing_a_kind_reach_their_own_aggregates_handler() {
+    let mut repo = Repository::new(inmemory::Store::<String, ()>::new());
+    repo.seed_events::<Door>(&"d1".to_string(), vec![DoorOpened { door: 7 }.into()])
+        .await
+        .unwrap();
+    let title = "broken hinge".to_string();
+    repo.seed_events::<Ticket>(
+        &"t1".to_string(),
+        vec![
+            TicketOpened {
+                title: title.clone(),
+            }
+            .into(),
+        ],
+    )
+    .await
+    .unwrap();
+
+    let opened: Opened = repo.load_projection(&()).await.unwrap();
+
+    assert_eq!(opened.doors, [7]);
+    assert_eq!(opened.tickets, [title]);
+}
