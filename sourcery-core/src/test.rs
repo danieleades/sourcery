@@ -43,22 +43,23 @@
 //! // Seed initial events (e.g., for projection tests)
 //! repo.seed_events::<Product>(&product_id, vec![
 //!     ProductRestocked { sku: "SKU-001".into(), quantity: 100 }.into(),
-//! ])?;
+//! ])
+//! .await?;
 //!
 //! // Simulate concurrent writes (e.g., for optimistic concurrency tests)
-//! repo.inject_concurrent_event::<InventoryItem>(
-//!     &item_id,
-//!     ItemReserved { quantity: 20 }.into(),
-//! )?;
+//! repo.seed_events::<InventoryItem>(&item_id, vec![ItemReserved { quantity: 20 }.into()])
+//!     .await?;
 //! ```
 
 use std::{fmt, future::Future};
 
 use nonempty::NonEmpty;
-use thiserror::Error;
+use serde::Serialize;
 
 use crate::{
     aggregate::{Aggregate, Created, Handle, HandleCreate},
+    event::EventKind,
+    key::StorageKey,
     repository::Repository,
     store::{CommitError, EventStore},
 };
@@ -67,176 +68,127 @@ use crate::{
 // Repository Test Extension Trait
 // =============================================================================
 
-/// Error type for seeding operations.
-#[derive(Debug, Error)]
-pub enum SeedError<StoreError>
-where
-    StoreError: std::error::Error + 'static,
-{
-    /// Failed to persist events to the store.
-    #[error("failed to persist event: {0}")]
-    Store(#[source] StoreError),
-}
-
-type SeedResult<S> = Result<(), SeedError<<S as EventStore>::Error>>;
-
-/// Extension trait providing test utilities for [`Repository`].
+/// Test helpers for a [`Repository`].
 ///
-/// These methods are designed for testing scenarios where you need to:
-/// - Seed initial event history before testing commands or projections
-/// - Simulate concurrent modifications from other processes
-///
-/// All methods bypass the normal command handling flow, allowing you to
-/// set up test fixtures without going through aggregate business logic.
-///
-/// # Example
+/// They save events directly, without running commands, so that a test can set
+/// up history or act as another writer.
 ///
 /// ```ignore
 /// use sourcery::test::RepositoryTestExt;
 ///
-/// // Seed initial state for a projection test
-/// repo.seed_events::<Product>(&product_id, vec![
-///     ProductRestocked { sku: "SKU-001".into(), quantity: 100 }.into(),
-/// ])?;
-///
-/// // Simulate a concurrent write for optimistic concurrency testing
-/// repo.inject_concurrent_event::<Product>(
-///     &product_id,
-///     ProductEvent::from(ProductRestocked { sku: "SKU-001".into(), quantity: 50 }),
-/// )?;
+/// repo.seed_events::<Product>(&product_id, vec![Restocked { quantity: 100 }.into()])
+///     .await?;
 /// ```
-pub trait StoreAccess {
+pub trait RepositoryTestExt {
+    /// The repository's event store.
     type Store: EventStore;
 
-    fn store(&self) -> &Self::Store;
-}
-
-impl<S, M> StoreAccess for Repository<S, M>
-where
-    S: EventStore,
-{
-    type Store = S;
-
-    fn store(&self) -> &Self::Store {
-        &self.store
-    }
-}
-
-pub trait RepositoryTestExt: StoreAccess + Send {
-    /// Seed events for an aggregate, bypassing command handlers.
+    /// Append events to an aggregate's stream, whatever its version.
     ///
-    /// Events are serialised through the store, ensuring they can be loaded
-    /// correctly. This is useful for setting up test fixtures without
-    /// executing commands.
-    ///
-    /// # Arguments
-    ///
-    /// * `id` - The aggregate instance identifier
-    /// * `events` - Events to append (must implement
-    ///   [`crate::event::EventKind`] and [`serde::Serialize`])
+    /// To simulate a conflict, call this between loading an aggregate and
+    /// saving it.
     ///
     /// # Errors
     ///
-    /// Returns [`SeedError::Store`] if persistence fails.
+    /// Returns the store's error if the events can't be saved.
     fn seed_events<'a, A>(
-        &'a mut self,
-        id: &<Self::Store as EventStore>::Id,
+        &'a self,
+        id: &'a A::Id,
         events: Vec<A::Event>,
-    ) -> impl Future<Output = SeedResult<Self::Store>> + Send + 'a
+    ) -> impl Future<Output = Result<(), <Self::Store as EventStore>::Error>> + Send + 'a
     where
-        A: Aggregate<Id = <Self::Store as EventStore>::Id>,
-        A::Event: crate::event::EventKind + serde::Serialize + Send + Sync + 'a,
-        <Self::Store as EventStore>::Metadata: Default + Clone,
-    {
-        let id = id.clone();
-        async move {
-            let Some(events) = NonEmpty::from_vec(events) else {
-                return Ok(());
-            };
+        A: Aggregate + 'a,
+        A::Id: StorageKey<<Self::Store as EventStore>::Id> + Sync,
+        A::Event: EventKind + Serialize + Send + Sync,
+        <Self::Store as EventStore>::Metadata: Default + Clone;
 
-            let metadata = <Self::Store as EventStore>::Metadata::default();
-            self.store()
-                .commit_events(A::KIND, &id, events, &metadata)
-                .await
-                .map(|_| ())
-                .map_err(|e| match e {
-                    CommitError::Store(err) | CommitError::Serialization { source: err, .. } => {
-                        SeedError::Store(err)
-                    }
-                })
-        }
-    }
-
-    /// Inject a single event as if from a concurrent writer.
+    /// Append one event to any stream, given its raw kind and key.
     ///
-    /// This simulates what happens when another process appends events
-    /// to the same aggregate stream. The event goes through the store's
-    /// serialisation path.
-    ///
-    /// Use this to test optimistic concurrency conflict detection.
-    ///
-    /// # Arguments
-    ///
-    /// * `id` - The aggregate instance identifier
-    /// * `event` - The event to inject
+    /// Use this for events that the aggregate wouldn't produce. To simulate a
+    /// malformed one, use a custom `Serialize` impl.
     ///
     /// # Errors
     ///
-    /// Returns [`SeedError::Store`] if persistence fails.
-    fn inject_concurrent_event<'a, A>(
-        &'a mut self,
-        id: &<Self::Store as EventStore>::Id,
-        event: A::Event,
-    ) -> impl Future<Output = SeedResult<Self::Store>> + Send + 'a
-    where
-        A: Aggregate<Id = <Self::Store as EventStore>::Id>,
-        A::Event: crate::event::EventKind + serde::Serialize + Send + Sync + 'a,
-        <Self::Store as EventStore>::Metadata: Default + Clone,
-    {
-        self.seed_events::<A>(id, vec![event])
-    }
-
-    /// Inject an event directly into the store using its serialisation.
-    ///
-    /// This bypasses repository logic and appends a single event to the
-    /// aggregate stream. To simulate malformed payloads, use a custom
-    /// `Serialize` implementation with the desired JSON shape.
-    ///
-    /// # Arguments
-    ///
-    /// * `aggregate_kind` - The aggregate type identifier (e.g.,
-    ///   `Aggregate::KIND`)
-    /// * `id` - The aggregate instance identifier
-    /// * `event` - Event to serialise and persist
-    /// * `metadata` - Event metadata to persist
-    ///
-    /// # Errors
-    ///
-    /// Returns a store error if persistence fails.
+    /// Returns the store's error if the event can't be saved.
     fn inject_event<'a, E>(
-        &'a mut self,
+        &'a self,
         aggregate_kind: &'a str,
         id: &'a <Self::Store as EventStore>::Id,
         event: E,
         metadata: <Self::Store as EventStore>::Metadata,
     ) -> impl Future<Output = Result<(), <Self::Store as EventStore>::Error>> + Send + 'a
     where
-        E: crate::event::EventKind + serde::Serialize + Send + Sync + 'a,
-        <Self::Store as EventStore>::Metadata: Clone,
+        E: EventKind + Serialize + Send + Sync + 'a,
+        <Self::Store as EventStore>::Metadata: Clone;
+}
+
+impl<S: EventStore, M: Sync> RepositoryTestExt for Repository<S, M> {
+    type Store = S;
+
+    async fn seed_events<'a, A>(
+        &'a self,
+        id: &'a A::Id,
+        events: Vec<A::Event>,
+    ) -> Result<(), S::Error>
+    where
+        A: Aggregate + 'a,
+        A::Id: StorageKey<S::Id> + Sync,
+        A::Event: EventKind + Serialize + Send + Sync,
+        S::Metadata: Default + Clone,
     {
-        async move {
-            self.store()
-                .commit_events(aggregate_kind, id, NonEmpty::singleton(event), &metadata)
+        match NonEmpty::from_vec(events) {
+            Some(events) => {
+                append(
+                    &self.store,
+                    A::KIND,
+                    &id.to_key(),
+                    events,
+                    &S::Metadata::default(),
+                )
                 .await
-                .map(|_| ())
-                .map_err(|e| match e {
-                    CommitError::Store(err) | CommitError::Serialization { source: err, .. } => err,
-                })
+            }
+            None => Ok(()),
         }
+    }
+
+    async fn inject_event<'a, E>(
+        &'a self,
+        aggregate_kind: &'a str,
+        id: &'a S::Id,
+        event: E,
+        metadata: S::Metadata,
+    ) -> Result<(), S::Error>
+    where
+        E: EventKind + Serialize + Send + Sync + 'a,
+        S::Metadata: Clone,
+    {
+        let events = NonEmpty::singleton(event);
+        append(&self.store, aggregate_kind, id, events, &metadata).await
     }
 }
 
-impl<T> RepositoryTestExt for T where T: StoreAccess + Send {}
+async fn append<S, E>(
+    store: &S,
+    aggregate_kind: &str,
+    id: &S::Id,
+    events: NonEmpty<E>,
+    metadata: &S::Metadata,
+) -> Result<(), S::Error>
+where
+    S: EventStore,
+    S::Metadata: Clone,
+    E: EventKind + Serialize + Send + Sync,
+{
+    match store
+        .commit_events(aggregate_kind, id, events, metadata)
+        .await
+    {
+        Ok(_) => Ok(()),
+        Err(CommitError::Store(error) | CommitError::Serialization { source: error, .. }) => {
+            Err(error)
+        }
+    }
+}
 
 // =============================================================================
 // Test Framework for Aggregate Unit Testing
@@ -488,7 +440,7 @@ impl<A: Aggregate> TestResult<A> {
     /// # Errors
     ///
     /// Returns any command handling error produced by the aggregate.
-    pub fn inspect_result(self) -> Result<Vec<A::Event>, A::Error> {
+    pub fn into_result(self) -> Result<Vec<A::Event>, A::Error> {
         self.result
     }
 }
@@ -640,10 +592,10 @@ mod tests {
     }
 
     #[test]
-    fn inspect_result_returns_raw_result() {
+    fn into_result_returns_raw_result() {
         let result = CounterTest::new()
             .when_create(&AddValue { amount: 10 })
-            .inspect_result();
+            .into_result();
 
         assert!(result.is_ok());
         assert_eq!(result.unwrap().len(), 1);
@@ -777,7 +729,7 @@ mod repository_test_ext_tests {
     #[tokio::test]
     async fn seed_events_appends_typed_events() {
         let store: inmemory::Store<String, ()> = inmemory::Store::new();
-        let mut repo = Repository::new(store);
+        let repo = Repository::new(store);
         let id = "s1".to_string();
 
         repo.seed_events::<Score>(
@@ -791,7 +743,10 @@ mod repository_test_ext_tests {
         .unwrap();
 
         assert_eq!(
-            repo.store().stream_version(Score::KIND, &id).await.unwrap(),
+            repo.event_store()
+                .stream_version(Score::KIND, &id)
+                .await
+                .unwrap(),
             Some(1)
         );
 
@@ -801,35 +756,9 @@ mod repository_test_ext_tests {
     }
 
     #[tokio::test]
-    async fn inject_concurrent_event_appends_single_event() {
-        let event_store: inmemory::Store<String, ()> = inmemory::Store::new();
-        let mut repo = Repository::new(event_store);
-        let id = "s1".to_string();
-
-        // Seed initial state
-        repo.seed_events::<Score>(&id, vec![PointsAdded { points: 100 }.into()])
-            .await
-            .unwrap();
-
-        // Inject concurrent event
-        repo.inject_concurrent_event::<Score>(&id, PointsAdded { points: 50 }.into())
-            .await
-            .unwrap();
-
-        assert_eq!(
-            repo.store().stream_version(Score::KIND, &id).await.unwrap(),
-            Some(1)
-        );
-
-        // Verify both events are reflected
-        let loaded: Score = repo.load(&id).await.unwrap().expect("score should exist");
-        assert_eq!(loaded.total, 150);
-    }
-
-    #[tokio::test]
     async fn inject_event_appends_serialized_payload() {
         let event_store: inmemory::Store<String, ()> = inmemory::Store::new();
-        let mut repo = Repository::new(event_store);
+        let repo = Repository::new(event_store);
 
         repo.inject_event(
             "score",

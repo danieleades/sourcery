@@ -20,7 +20,7 @@ use storefront::{
 
 #[tokio::test]
 async fn optimistic_conflict_is_detected_then_resolved_by_retry() {
-    let mut repo = Repository::new(AppStore::new());
+    let repo = Repository::new(AppStore::new());
     let product = ProductId::new();
     let key = <ProductId as StorageKey<String>>::to_key(&product);
     let md = RequestContext::new("test");
@@ -45,10 +45,9 @@ async fn optimistic_conflict_is_detected_then_resolved_by_retry() {
         .await
         .unwrap();
 
-    // A concurrent writer reserves stock, advancing the stream version. The
-    // `inject_event` helper takes the raw stream kind and key, so it works with
-    // an aggregate that keys on a domain newtype (unlike the typed
-    // `inject_concurrent_event`, which requires `A::Id == Store::Id`).
+    // A concurrent writer reserves stock, advancing the stream version.
+    // `RequestContext` has no default, so this uses `inject_event`, which takes
+    // the metadata, rather than `seed_events`.
     let order_a = OrderId::new();
     repo.inject_event(
         Product::KIND,

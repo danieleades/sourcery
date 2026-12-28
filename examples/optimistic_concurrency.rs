@@ -168,7 +168,7 @@ async fn part1_basic_usage() -> Result<(OptimisticRepo, String), Box<dyn std::er
 /// Demonstrates how concurrent modifications are detected when loading fresh
 /// state.
 async fn part2_conflict_detection(
-    repo: &mut OptimisticRepo,
+    repo: &OptimisticRepo,
     item_id: &String,
 ) -> Result<(), Box<dyn std::error::Error>> {
     println!("PART 2: Demonstrating conflict detection\n");
@@ -177,7 +177,7 @@ async fn part2_conflict_detection(
     // This is what would happen if another process/thread modified the
     // aggregate
     println!("3. Simulating concurrent modification (another process reserves 20 units)...");
-    repo.inject_concurrent_event::<InventoryItem>(item_id, ItemReserved { quantity: 20 }.into())
+    repo.seed_events::<InventoryItem>(item_id, vec![ItemReserved { quantity: 20 }.into()])
         .await?;
 
     let item: InventoryItem = repo.load(item_id).await?.expect("item exists");
@@ -208,7 +208,7 @@ async fn part3_retry_pattern() -> Result<(OptimisticRepo, String), Box<dyn std::
 
     // Create a fresh store to demonstrate retry more clearly
     let store: inmemory::Store<String, ()> = inmemory::Store::new();
-    let mut repo = Repository::new(store);
+    let repo = Repository::new(store);
     let item_id = "SKU-002".to_string();
 
     // Initialize
@@ -218,7 +218,7 @@ async fn part3_retry_pattern() -> Result<(OptimisticRepo, String), Box<dyn std::
 
     // Inject a conflict before the retry helper runs
     // In a real system, this might be another service instance
-    repo.inject_concurrent_event::<InventoryItem>(&item_id, ItemReserved { quantity: 5 }.into())
+    repo.seed_events::<InventoryItem>(&item_id, vec![ItemReserved { quantity: 5 }.into()])
         .await?;
     println!("   Injected concurrent reservation of 5 units (simulating race condition)");
 
@@ -281,8 +281,8 @@ fn print_summary() {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("=== Optimistic Concurrency Example ===\n");
 
-    let (mut repo1, item1_id) = part1_basic_usage().await?;
-    part2_conflict_detection(&mut repo1, &item1_id).await?;
+    let (repo1, item1_id) = part1_basic_usage().await?;
+    part2_conflict_detection(&repo1, &item1_id).await?;
 
     let (repo2, item2_id) = part3_retry_pattern().await?;
     part4_business_rules(&repo2, &item2_id).await;

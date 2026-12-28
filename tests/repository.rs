@@ -1195,7 +1195,7 @@ async fn creating_with_several_events_applies_each_once() {
 
 #[tokio::test]
 async fn loading_a_stream_with_the_wrong_first_event_is_an_error() {
-    let mut repo = Repository::new(inmemory::Store::<String, ()>::new());
+    let repo = Repository::new(inmemory::Store::<String, ()>::new());
     let id = "p1".to_string();
     let name = "new".to_string();
     repo.seed_events::<Listing>(&id, vec![ProductRenamed { name }.into()])
@@ -1208,4 +1208,21 @@ async fn loading_a_stream_with_the_wrong_first_event_is_an_error() {
         std::error::Error::source(&error).unwrap().to_string(),
         "unknown event kind `product-renamed`, expected one of [\"product-created\"]"
     );
+}
+
+#[tokio::test]
+async fn seed_events_accepts_the_aggregates_own_id_type() {
+    let repo = Repository::new(inmemory::Store::<String, ()>::new());
+    let id = ProductId("widget".to_string());
+    let created = ProductCreated {
+        product_id: "widget".to_string(),
+        name: "Widget".to_string(),
+    };
+
+    repo.seed_events::<Product>(&id, vec![created.into()])
+        .await
+        .unwrap();
+
+    let product: Product = repo.load(&id).await.unwrap().expect("product exists");
+    assert_eq!(product.name, "Widget");
 }
