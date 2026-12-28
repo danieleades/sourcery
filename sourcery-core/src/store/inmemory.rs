@@ -188,38 +188,18 @@ where
             let mut inner = self.inner.write().expect("in-memory store lock poisoned");
             let stream_key = StreamKey::new(aggregate_kind, aggregate_id.clone());
 
-            // Check version
             let current = inner
                 .streams
                 .get(&stream_key)
                 .and_then(|s| s.last().map(|e| e.position));
 
-            match expected_version {
-                Some(expected) => {
-                    // Expected specific version
-                    if current != Some(expected) {
-                        tracing::debug!(?expected, ?current, "version mismatch, rejecting commit");
-                        return Err(ConcurrencyConflict {
-                            expected: Some(expected),
-                            actual: current,
-                        }
-                        .into());
-                    }
+            if current != expected_version {
+                tracing::debug!(?expected_version, ?current, "version mismatch");
+                return Err(ConcurrencyConflict {
+                    expected: expected_version,
+                    actual: current,
                 }
-                None => {
-                    // Expected new stream (no events)
-                    if let Some(actual) = current {
-                        tracing::debug!(
-                            ?actual,
-                            "stream already exists, rejecting new aggregate commit"
-                        );
-                        return Err(ConcurrencyConflict {
-                            expected: None,
-                            actual: Some(actual),
-                        }
-                        .into());
-                    }
-                }
+                .into());
             }
 
             let (last_position, notify_tx) =

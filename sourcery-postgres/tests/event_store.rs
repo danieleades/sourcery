@@ -658,3 +658,65 @@ async fn non_uuid_newtype_id_round_trips() {
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].aggregate_id(), &id);
 }
+
+/// An unchecked commit that waits behind another writer must take a position
+/// after that writer's, or the stream's version would move backwards and every
+/// later optimistic commit would conflict.
+#[tokio::test]
+async fn unchecked_commit_draws_positions_after_locking_the_stream() {
+    const KIND: &str = "test.aggregate";
+    let db = TestDb::new().await;
+    let store: Store<Uuid, TestMetadata> = Store::new(db.pool.clone());
+    store.migrate().await.unwrap();
+    let id = Uuid::new_v4();
+    let metadata = test_metadata("user1");
+    let event = || NonEmpty::singleton(test_event("data"));
+    store
+        .commit_events(KIND, &id, event(), &metadata)
+        .await
+        .unwrap();
+
+    // Another writer holds the stream...
+    let mut first = db.pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM es_streams FOR UPDATE")
+        .execute(&mut *first)
+        .await
+        .unwrap();
+
+    // ...while an unchecked commit queues behind it...
+    let second = tokio::spawn({
+        let (store, metadata) = (store.clone(), metadata.clone());
+        async move { store.commit_events(KIND, &id, event(), &metadata).await }
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while sqlx::query_scalar::<_, i64>("SELECT count(*) FROM pg_locks WHERE NOT granted")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap()
+            == 0
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("second commit blocks on the stream lock");
+
+    // ...and only then writes its event.
+    let first_position: i64 = sqlx::query_scalar(
+        "WITH e AS (INSERT INTO es_events (aggregate_kind, aggregate_id, event_kind, data, \
+         metadata) SELECT aggregate_kind, aggregate_id, event_kind, data, metadata FROM es_events \
+         RETURNING position) UPDATE es_streams SET last_position = e.position FROM e RETURNING \
+         last_position",
+    )
+    .fetch_one(&mut *first)
+    .await
+    .unwrap();
+    first.commit().await.unwrap();
+
+    let second_position = second.await.unwrap().unwrap().last_position;
+    assert!(second_position > first_position);
+    store
+        .commit_events_optimistic(KIND, &id, Some(second_position), event(), &metadata)
+        .await
+        .unwrap();
+}
