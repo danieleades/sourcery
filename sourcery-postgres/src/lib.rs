@@ -108,21 +108,6 @@ where
     /// ALTER TABLE es_snapshots ALTER COLUMN aggregate_id TYPE TEXT USING aggregate_id::text;
     /// ```
     ///
-    /// # Repairing streams written by earlier versions
-    ///
-    /// Before 0.3, concurrent unchecked commits to one stream could leave its
-    /// recorded version behind its newest event, after which every optimistic
-    /// commit to that stream failed. To repair affected streams, run once while
-    /// no writers are active:
-    ///
-    /// ```sql
-    /// UPDATE es_streams s SET last_position = e.head
-    /// FROM (SELECT aggregate_kind, aggregate_id, max(position) AS head
-    ///       FROM es_events GROUP BY aggregate_kind, aggregate_id) e
-    /// WHERE (s.aggregate_kind, s.aggregate_id) = (e.aggregate_kind, e.aggregate_id)
-    ///   AND s.last_position IS DISTINCT FROM e.head;
-    /// ```
-    ///
     /// # Errors
     ///
     /// Returns a `sqlx::Error` if any of the schema creation queries fail.
