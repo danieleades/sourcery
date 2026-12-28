@@ -1048,29 +1048,35 @@ where
     /// Returns [`CommandError`] on the same conditions as
     /// [`update`](Self::update), or [`CommandError::Store`] if the commit's
     /// checkpoint cannot be resolved.
-    pub async fn update_tracked<A, Cmd>(
-        &self,
-        id: &A::Id,
-        command: &Cmd,
-        metadata: &S::Metadata,
-    ) -> Result<
-        Option<ConsistencyToken<S::Checkpoint>>,
-        CommandError<A::Error, S::Position, S::Error>,
-    >
+    #[allow(clippy::manual_async_fn, clippy::type_complexity)] // see `create`
+    pub fn update_tracked<'a, A, Cmd>(
+        &'a self,
+        id: &'a A::Id,
+        command: &'a Cmd,
+        metadata: &'a S::Metadata,
+    ) -> impl Future<
+        Output = Result<
+            Option<ConsistencyToken<S::Checkpoint>>,
+            CommandError<A::Error, S::Position, S::Error>,
+        >,
+    > + Send
+    + 'a
     where
         S: SubscribableStore,
-        A: Aggregate + Handle<Cmd> + Send,
+        A: Aggregate + Handle<Cmd> + Send + 'a,
         A::Id: StorageKey<S::Id> + Sync,
         A::Event: ProjectionEvent + EventKind + Serialize + Send + Sync,
         Cmd: Sync,
         S::Metadata: Clone,
         M: AggregateSnapshots<S, A> + Sync,
     {
-        let key = id.to_key();
-        let position = self
-            .update_committed::<A, Cmd>(&key, command, metadata)
-            .await?;
-        self.token_for(position).await.map_err(CommandError::Store)
+        async move {
+            let key = id.to_key();
+            let position = self
+                .update_committed::<A, Cmd>(&key, command, metadata)
+                .await?;
+            self.token_for(position).await.map_err(CommandError::Store)
+        }
     }
 
     /// Execute an upsert command and return an exact read-your-writes
@@ -1085,29 +1091,35 @@ where
     /// Returns [`CommandError`] on the same conditions as
     /// [`upsert`](Self::upsert), or [`CommandError::Store`] if the commit's
     /// checkpoint cannot be resolved.
-    pub async fn upsert_tracked<A, Cmd>(
-        &self,
-        id: &A::Id,
-        command: &Cmd,
-        metadata: &S::Metadata,
-    ) -> Result<
-        Option<ConsistencyToken<S::Checkpoint>>,
-        CommandError<A::Error, S::Position, S::Error>,
-    >
+    #[allow(clippy::manual_async_fn, clippy::type_complexity)] // see `create`
+    pub fn upsert_tracked<'a, A, Cmd>(
+        &'a self,
+        id: &'a A::Id,
+        command: &'a Cmd,
+        metadata: &'a S::Metadata,
+    ) -> impl Future<
+        Output = Result<
+            Option<ConsistencyToken<S::Checkpoint>>,
+            CommandError<A::Error, S::Position, S::Error>,
+        >,
+    > + Send
+    + 'a
     where
         S: SubscribableStore,
-        A: Aggregate + Handle<Cmd> + HandleCreate<Cmd> + Send,
+        A: Aggregate + Handle<Cmd> + HandleCreate<Cmd> + Send + 'a,
         A::Id: StorageKey<S::Id> + Sync,
         A::Event: ProjectionEvent + EventKind + Serialize + Send + Sync,
         Cmd: Sync,
         S::Metadata: Clone,
         M: AggregateSnapshots<S, A> + Sync,
     {
-        let key = id.to_key();
-        let position = self
-            .upsert_committed::<A, Cmd>(&key, command, metadata)
-            .await?;
-        self.token_for(position).await.map_err(CommandError::Store)
+        async move {
+            let key = id.to_key();
+            let position = self
+                .upsert_committed::<A, Cmd>(&key, command, metadata)
+                .await?;
+            self.token_for(position).await.map_err(CommandError::Store)
+        }
     }
 
     /// Execute a creation command and return an exact read-your-writes
@@ -1122,29 +1134,35 @@ where
     /// Returns [`CommandError`] on the same conditions as
     /// [`create`](Self::create), or [`CommandError::Store`] if the commit's
     /// checkpoint cannot be resolved.
-    pub async fn create_tracked<A, Cmd>(
-        &self,
-        id: &A::Id,
-        command: &Cmd,
-        metadata: &S::Metadata,
-    ) -> Result<
-        Option<ConsistencyToken<S::Checkpoint>>,
-        CommandError<A::Error, S::Position, S::Error>,
-    >
+    #[allow(clippy::manual_async_fn, clippy::type_complexity)] // see `create`
+    pub fn create_tracked<'a, A, Cmd>(
+        &'a self,
+        id: &'a A::Id,
+        command: &'a Cmd,
+        metadata: &'a S::Metadata,
+    ) -> impl Future<
+        Output = Result<
+            Option<ConsistencyToken<S::Checkpoint>>,
+            CommandError<A::Error, S::Position, S::Error>,
+        >,
+    > + Send
+    + 'a
     where
         S: SubscribableStore,
-        A: Aggregate + HandleCreate<Cmd> + Send,
+        A: Aggregate + HandleCreate<Cmd> + Send + 'a,
         A::Id: StorageKey<S::Id> + Sync,
         A::Event: EventKind + Serialize + Send + Sync,
         Cmd: Sync,
         S::Metadata: Clone,
         M: AggregateSnapshots<S, A> + Sync,
     {
-        let key = id.to_key();
-        let position = self
-            .create_committed::<A, Cmd>(&key, command, metadata)
-            .await?;
-        self.token_for(position).await.map_err(CommandError::Store)
+        async move {
+            let key = id.to_key();
+            let position = self
+                .create_committed::<A, Cmd>(&key, command, metadata)
+                .await?;
+            self.token_for(position).await.map_err(CommandError::Store)
+        }
     }
 
     /// Resolve the exact [`ConsistencyToken`] for a just-committed position,
