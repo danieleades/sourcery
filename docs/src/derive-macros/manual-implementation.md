@@ -29,7 +29,7 @@ impl DomainEvent for FundsWithdrawn {
 }
 
 #[derive(Debug, Default, Serialize, Deserialize, Aggregate)]
-#[aggregate(id = String, error = String, events(FundsDeposited, FundsWithdrawn))]
+#[aggregate(id = String, error = AccountError, events(FundsDeposited, FundsWithdrawn))]
 pub struct Account {
     balance: i64,
 }
@@ -142,7 +142,7 @@ pub struct Account {
 impl Aggregate for Account {
     const KIND: &'static str = "account";
     type Event = AccountEvent;
-    type Error = String;
+    type Error = AccountError;
     type Id = String;
 
     fn apply(&mut self, event: &Self::Event) {

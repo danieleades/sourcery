@@ -38,10 +38,18 @@ pub struct Deposit {
 // ANCHOR_END: commands
 
 // ANCHOR: aggregate
+/// Why an account can reject a command. Use an enum if there are several
+/// reasons.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[error("deposit amount must be positive, got {amount}")]
+pub struct NonPositiveDeposit {
+    pub amount: i64,
+}
+
 #[derive(Default, Serialize, Deserialize, sourcery::Aggregate)]
 #[aggregate(
     id = String,
-    error = String,
+    error = NonPositiveDeposit,
     events(AccountOpened, FundsDeposited),
     create(AccountOpened),
     derives(Debug, PartialEq, Eq)
@@ -93,31 +101,6 @@ impl HandleCreate<OpenAccount> for Account {
             }
             .into(),
         ])
-    }
-}
-
-/// Error returned when a deposit amount is not positive.
-///
-/// Returning a narrow, concrete error type (rather than `Self::Error`) lets
-/// callers handle only the cases that can actually occur. Here, the `Deposit`
-/// handler can only fail in one specific way, so that is expressed directly in
-/// the return type.
-#[derive(Debug)]
-pub struct NonPositiveDeposit {
-    pub amount: i64,
-}
-
-impl std::fmt::Display for NonPositiveDeposit {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "deposit amount must be positive, got {}", self.amount)
-    }
-}
-
-impl std::error::Error for NonPositiveDeposit {}
-
-impl From<NonPositiveDeposit> for String {
-    fn from(e: NonPositiveDeposit) -> Self {
-        e.to_string()
     }
 }
 

@@ -46,8 +46,16 @@ pub struct AdjustInventory {
     pub reason: String,
 }
 
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ProductError {
+    #[error("quantity must be positive")]
+    QuantityNotPositive,
+    #[error("adjustment would result in negative inventory: {0}")]
+    NegativeInventory(i64),
+}
+
 #[derive(Default, Serialize, Deserialize, Aggregate)]
-#[aggregate(id = String, error = String, events(ProductRestocked, InventoryAdjusted), create(ProductRestocked))]
+#[aggregate(id = String, error = ProductError, events(ProductRestocked, InventoryAdjusted), create(ProductRestocked))]
 pub struct Product {
     // No SKU field! The ID is external metadata
     quantity: i64,
@@ -97,7 +105,7 @@ impl Handle<Restock> for Product {
 
     fn handle(&self, command: &Restock) -> Result<Vec<Self::Event>, Self::Error> {
         if command.quantity <= 0 {
-            return Err("quantity must be positive".to_string());
+            return Err(ProductError::QuantityNotPositive);
         }
         Ok(vec![
             ProductRestocked {
@@ -114,7 +122,7 @@ impl HandleCreate<Restock> for Product {
 
     fn handle_create(command: &Restock) -> Result<Vec<Self::Event>, Self::HandleCreateError> {
         if command.quantity <= 0 {
-            return Err("quantity must be positive".to_string());
+            return Err(ProductError::QuantityNotPositive);
         }
         Ok(vec![
             ProductRestocked {
@@ -132,9 +140,7 @@ impl Handle<AdjustInventory> for Product {
     fn handle(&self, command: &AdjustInventory) -> Result<Vec<Self::Event>, Self::Error> {
         let new_quantity = self.quantity + command.quantity_delta;
         if new_quantity < 0 {
-            return Err(format!(
-                "adjustment would result in negative inventory: {new_quantity}"
-            ));
+            return Err(ProductError::NegativeInventory(new_quantity));
         }
         Ok(vec![
             InventoryAdjusted {
@@ -205,8 +211,16 @@ pub struct RefundSale {
     pub amount_cents: i64,
 }
 
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum SaleError {
+    #[error("sale quantity must be positive")]
+    QuantityNotPositive,
+    #[error("refund amount must be positive")]
+    RefundNotPositive,
+}
+
 #[derive(Default, Serialize, Deserialize, Aggregate)]
-#[aggregate(id = String, error = String, events(SaleCompleted, SaleRefunded), create(SaleCompleted))]
+#[aggregate(id = String, error = SaleError, events(SaleCompleted, SaleRefunded), create(SaleCompleted))]
 pub struct Sale {
     total_cents: i64,
 }
@@ -249,7 +263,7 @@ impl Handle<CompleteSale> for Sale {
 
     fn handle(&self, command: &CompleteSale) -> Result<Vec<Self::Event>, Self::Error> {
         if command.quantity <= 0 {
-            return Err("sale quantity must be positive".to_string());
+            return Err(SaleError::QuantityNotPositive);
         }
         Ok(vec![
             SaleCompleted {
@@ -266,7 +280,7 @@ impl HandleCreate<CompleteSale> for Sale {
 
     fn handle_create(command: &CompleteSale) -> Result<Vec<Self::Event>, Self::HandleCreateError> {
         if command.quantity <= 0 {
-            return Err("sale quantity must be positive".to_string());
+            return Err(SaleError::QuantityNotPositive);
         }
         Ok(vec![
             SaleCompleted {
@@ -283,7 +297,7 @@ impl Handle<RefundSale> for Sale {
 
     fn handle(&self, command: &RefundSale) -> Result<Vec<Self::Event>, Self::Error> {
         if command.amount_cents <= 0 {
-            return Err("refund amount must be positive".to_string());
+            return Err(SaleError::RefundNotPositive);
         }
         Ok(vec![
             SaleRefunded {

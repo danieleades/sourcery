@@ -79,7 +79,7 @@ trait CommandBus {
 ```rust,ignore
 // The Aggregate macro generates an event enum
 #[derive(Aggregate)]
-#[aggregate(id = String, error = String, events(FundsDeposited, FundsWithdrawn))]
+#[aggregate(id = String, error = AccountError, events(FundsDeposited, FundsWithdrawn))]
 struct Account { /* ... */ }
 
 // Generated code (simplified):

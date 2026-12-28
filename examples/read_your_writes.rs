@@ -27,10 +27,14 @@ pub struct FundsDeposited {
     pub amount: i64,
 }
 
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[error("deposit amount must be positive")]
+pub struct NonPositiveDeposit;
+
 #[derive(Default, Serialize, Deserialize, Aggregate)]
 #[aggregate(
     id = String,
-    error = String,
+    error = NonPositiveDeposit,
     events(AccountOpened, FundsDeposited),
     create(AccountOpened)
 )]
@@ -84,7 +88,7 @@ impl Handle<Deposit> for Account {
 
     fn handle(&self, command: &Deposit) -> Result<Vec<Self::Event>, Self::HandleError> {
         if command.amount <= 0 {
-            return Err("deposit amount must be positive".to_string());
+            return Err(NonPositiveDeposit);
         }
 
         Ok(vec![

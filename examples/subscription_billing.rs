@@ -50,10 +50,20 @@ pub struct EventMetadata {
 // Subscription Aggregate
 // =============================================================================
 
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum SubscriptionError {
+    #[error("subscription already active")]
+    AlreadyActive,
+    #[error("cancelled subscription cannot be restarted")]
+    Cancelled,
+    #[error("only active subscriptions can be cancelled")]
+    NotActive,
+}
+
 #[derive(Default, Serialize, Deserialize, Aggregate)]
 #[aggregate(
     id = String,
-    error = String,
+    error = SubscriptionError,
     events(SubscriptionStarted, SubscriptionCancelled),
     create(SubscriptionStarted),
     kind = "subscription"
@@ -125,10 +135,10 @@ impl Handle<StartSubscription> for Subscription {
 
     fn handle(&self, command: &StartSubscription) -> Result<Vec<Self::Event>, Self::Error> {
         if self.status == SubscriptionStatus::Active {
-            return Err("subscription already active".into());
+            return Err(SubscriptionError::AlreadyActive);
         }
         if self.status == SubscriptionStatus::Cancelled {
-            return Err("cancelled subscription cannot be restarted".into());
+            return Err(SubscriptionError::Cancelled);
         }
         Ok(vec![
             SubscriptionStarted {
@@ -161,7 +171,7 @@ impl Handle<CancelSubscription> for Subscription {
 
     fn handle(&self, command: &CancelSubscription) -> Result<Vec<Self::Event>, Self::Error> {
         if self.status != SubscriptionStatus::Active {
-            return Err("only active subscriptions can be cancelled".into());
+            return Err(SubscriptionError::NotActive);
         }
         Ok(vec![
             SubscriptionCancelled {
@@ -198,10 +208,26 @@ impl fmt::Display for InvoiceId {
     }
 }
 
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum InvoiceError {
+    #[error("invoice already issued")]
+    AlreadyIssued,
+    #[error("invoice amount must be positive")]
+    AmountNotPositive,
+    #[error("invoice not issued yet")]
+    NotIssued,
+    #[error("invoice already settled")]
+    AlreadySettled,
+    #[error("payment must be positive")]
+    PaymentNotPositive,
+    #[error("payment ({payment}) exceeds outstanding balance ({outstanding})")]
+    Overpayment { payment: i64, outstanding: i64 },
+}
+
 #[derive(Default, Serialize, Deserialize, Aggregate)]
 #[aggregate(
     id = String,
-    error = String,
+    error = InvoiceError,
     events(InvoiceIssued, PaymentRecorded, InvoiceSettled),
     create(InvoiceIssued),
     kind = "invoice"
@@ -284,10 +310,10 @@ impl Handle<IssueInvoice> for Invoice {
 
     fn handle(&self, command: &IssueInvoice) -> Result<Vec<Self::Event>, Self::Error> {
         if self.issued {
-            return Err("invoice already issued".into());
+            return Err(InvoiceError::AlreadyIssued);
         }
         if command.amount_cents <= 0 {
-            return Err("invoice amount must be positive".into());
+            return Err(InvoiceError::AmountNotPositive);
         }
         Ok(vec![
             InvoiceIssued {
@@ -305,7 +331,7 @@ impl HandleCreate<IssueInvoice> for Invoice {
 
     fn handle_create(command: &IssueInvoice) -> Result<Vec<Self::Event>, Self::HandleCreateError> {
         if command.amount_cents <= 0 {
-            return Err("invoice amount must be positive".to_string());
+            return Err(InvoiceError::AmountNotPositive);
         }
         Ok(vec![
             InvoiceIssued {
@@ -323,24 +349,21 @@ impl Handle<RecordPayment> for Invoice {
 
     fn handle(&self, command: &RecordPayment) -> Result<Vec<Self::Event>, Self::Error> {
         if !self.issued {
-            return Err("invoice not issued yet".into());
+            return Err(InvoiceError::NotIssued);
         }
         if self.settled {
-            return Err("invoice already settled".into());
+            return Err(InvoiceError::AlreadySettled);
         }
         if command.amount_cents <= 0 {
-            return Err("payment must be positive".into());
+            return Err(InvoiceError::PaymentNotPositive);
         }
-        let customer = self
-            .customer_id
-            .clone()
-            .ok_or_else(|| "invoice missing customer context".to_string())?;
+        let customer = self.customer_id.clone().ok_or(InvoiceError::NotIssued)?;
         let outstanding = self.amount_cents - self.paid_cents;
         if command.amount_cents > outstanding {
-            return Err(format!(
-                "payment ({}) exceeds outstanding balance ({outstanding})",
-                command.amount_cents
-            ));
+            return Err(InvoiceError::Overpayment {
+                payment: command.amount_cents,
+                outstanding,
+            });
         }
 
         let mut events = vec![
