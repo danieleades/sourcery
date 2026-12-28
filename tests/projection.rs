@@ -130,28 +130,10 @@ impl ApplyProjection<ValueAdded> for TotalsProjection {
 // Filtered projection for event_for tests
 // ============================================================================
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Projection)]
+#[projection(aggregate = Counter, events(ValueAdded))]
 struct FilteredTotalsProjection {
     totals: HashMap<String, i32>,
-}
-
-impl Projection for FilteredTotalsProjection {
-    type Id = String;
-    type InstanceId = String;
-    type Metadata = ();
-
-    const KIND: &'static str = "filtered-totals-projection";
-
-    fn init(_id: &String) -> Self {
-        Self::default()
-    }
-
-    fn filters<S>(aggregate_id: &String) -> Filters<S, Self>
-    where
-        S: EventStore<Id = String, Metadata = ()>,
-    {
-        Filters::new().event_for::<Counter, ValueAdded>(aggregate_id)
-    }
 }
 
 impl ApplyProjection<ValueAdded> for FilteredTotalsProjection {
@@ -362,30 +344,12 @@ impl ApplyProjection<MultiEventCounterEvent> for EnumProjection {
 }
 
 /// Projection using `events_for()` to load from a specific aggregate instance
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Projection)]
+#[projection(aggregate = MultiEventCounter)]
 struct EventsForProjection {
     additions: i32,
     resets: i32,
     last_value: Option<i32>,
-}
-
-impl Projection for EventsForProjection {
-    type Id = String;
-    type InstanceId = String;
-    type Metadata = ();
-
-    const KIND: &'static str = "events-for-projection";
-
-    fn init(_id: &String) -> Self {
-        Self::default()
-    }
-
-    fn filters<S>(aggregate_id: &String) -> Filters<S, Self>
-    where
-        S: EventStore<Id = String, Metadata = ()>,
-    {
-        Filters::new().events_for::<MultiEventCounter>(aggregate_id)
-    }
 }
 
 impl ApplyProjection<MultiEventCounterEvent> for EventsForProjection {
@@ -471,29 +435,11 @@ async fn events_for_loads_events_for_specific_aggregate_instance() {
 // ============================================================================
 
 /// One instance per counter, with Serialize/Deserialize for snapshot support.
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize, Projection)]
+#[projection(aggregate = Counter, events(ValueAdded))]
 struct SnapshotProjection {
     total: i32,
     event_count: u32,
-}
-
-impl Projection for SnapshotProjection {
-    type Id = String;
-    type InstanceId = String;
-    type Metadata = ();
-
-    const KIND: &'static str = "snapshot-projection";
-
-    fn init(_counter: &String) -> Self {
-        Self::default()
-    }
-
-    fn filters<S>(counter: &String) -> Filters<S, Self>
-    where
-        S: EventStore<Id = String, Metadata = ()>,
-    {
-        Filters::new().event_for::<Counter, ValueAdded>(counter)
-    }
 }
 
 impl ApplyProjection<ValueAdded> for SnapshotProjection {

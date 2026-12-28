@@ -1,0 +1,14 @@
+error[E0277]: the trait bound `AccountEvent: From<OrderPlaced>` is not satisfied
+  --> tests/ui/fail/projection_event_not_in_aggregate.rs:33:19
+   |
+33 | #[derive(Default, Projection)]
+   |                   ^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `From<OrderPlaced>` is not implemented for `AccountEvent`
+      but trait `From<Deposited>` is implemented for it
+  --> tests/ui/fail/projection_event_not_in_aggregate.rs:25:19
+   |
+25 | #[derive(Default, Aggregate)]
+   |                   ^^^^^^^^^
+   = help: for that trait implementation, expected `Deposited`, found `OrderPlaced`
+   = note: this error originates in the derive macro `Aggregate` (in Nightly builds, run with -Z macro-backtrace for more info)
