@@ -8,6 +8,12 @@ name: Continuous integration
 permissions:
   contents: read
 
+# A new push to a PR replaces its running checks. Other runs each get their own
+# group, so they are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 env:
   # renovate: datasource=rust-version depName=rust-nightly
   NIGHTLY_VERSION: nightly-2026-12-24
@@ -124,3 +130,24 @@ jobs:
           files: lcov.info
           use_oidc: true
           fail_ci_if_error: true
+
+  # The one check that `main` requires, so jobs can be added or renamed without
+  # changing the repository's settings.
+  ci-success:
+    needs:
+      - test
+      - integration-tests
+      - format
+      - lint
+      - msrv
+      - docs
+      - mdbook-test
+      - cargo-deny
+      - coverage
+    # Without this, a failed job would skip this one, and GitHub counts a skipped
+    # check as passed.
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: exit 1
+        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')
