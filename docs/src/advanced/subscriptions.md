@@ -4,7 +4,7 @@ While `load_projection` rebuilds a projection from scratch on each call, **subsc
 
 ## Basic Usage
 
-Use `Repository::subscribe` to create a `SubscriptionBuilder`, call `start()`, then read the current state and stream subsequent updates via `updates()`:
+Use `Repository::subscribe` to create a `subscription::Builder`, call `start()`, then read the current state and stream subsequent updates via `updates()`:
 
 ```rust,ignore
 use tokio_stream::StreamExt;
@@ -90,7 +90,7 @@ let snapshot_store = inmemory::Store::new();
 
 let subscription = repository
     .subscribe::<Dashboard>(())
-    .with_snapshots(snapshot_store, SnapshotPolicy::Every(100))
+    .with_snapshots(snapshot_store, snapshot::Policy::Every(100))
     .start()
     .await?;
 
@@ -119,7 +119,7 @@ let dashboard = subscription.read_after(token).await?;
 
 `read_after` is convenience sugar for `wait_for(token).await?` followed by `current()`. `current()` is a non-blocking read of the live projection that does **not** consume the update stream, so the lower-level pair is still useful when you need only a progress barrier, want to await several tokens before one read, or want multiple reads after a single wait.
 
-The `*_tracked` methods return `None` only when the command produced no events (nothing to wait for). Because the token is bound to your commit — not the global head — awaiting it never blocks on unrelated concurrent writes. `wait_for` is event-driven — it wakes when the runtime advances, without polling — and carries no timeout, so wrap it in `tokio::time::timeout` or `select!` to bound the wait. It returns `AwaitError::SubscriptionStopped` if the runtime stops before reaching the token, rather than hanging.
+The `*_tracked` methods return `None` only when the command produced no events (nothing to wait for). Because the token is bound to your commit — not the global head — awaiting it never blocks on unrelated concurrent writes. `wait_for` is event-driven — it wakes when the runtime advances, without polling — and carries no timeout, so wrap it in `tokio::time::timeout` or `select!` to bound the wait. It returns `subscription::WaitError::SubscriptionStopped` if the runtime stops before reaching the token, rather than hanging.
 
 For a non-blocking snapshot of progress, use `processed()`, which returns the latest checkpoint the subscription has applied (or `None`).
 

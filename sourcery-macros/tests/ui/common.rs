@@ -30,7 +30,7 @@ impl<A: Aggregate> Created<A> {
 
 // Re-export at root for macro-generated code
 #[allow(unused_imports)]
-pub use event::{DomainEvent, EventDecodeError, EventKind, ProjectionEvent};
+pub use event::{DomainEvent, DecodeError, EventKind, ProjectionEvent};
 
 pub mod event {
     pub trait EventKind {
@@ -48,7 +48,7 @@ pub mod event {
     }
 
     #[derive(Debug)]
-    pub enum EventDecodeError<E> {
+    pub enum DecodeError<E> {
         Store(E),
         UnknownKind {
             kind: String,
@@ -62,7 +62,7 @@ pub mod event {
         fn from_stored<S: super::store::EventStore>(
             stored: &super::store::StoredEvent<S::Id, S::Position, S::Data, S::Metadata>,
             store: &S,
-        ) -> Result<Self, EventDecodeError<S::Error>>;
+        ) -> Result<Self, DecodeError<S::Error>>;
     }
 }
 
@@ -136,7 +136,7 @@ pub mod store {
 
 pub mod codec {
     // Re-export event module items for backward compatibility with UI tests
-    pub use super::event::{EventDecodeError, ProjectionEvent};
+    pub use super::event::{DecodeError, ProjectionEvent};
 }
 
 pub trait Projection: Sized {

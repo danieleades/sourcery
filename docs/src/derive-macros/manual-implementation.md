@@ -46,9 +46,8 @@ impl Apply<FundsWithdrawn> for Account {
 ### Without Derive Macro
 
 ```rust,ignore
-use sourcery::{Aggregate, DomainEvent, ProjectionEvent};
-use sourcery::event::EventKind;
-use sourcery::event::EventDecodeError;
+use sourcery::{Aggregate, DomainEvent};
+use sourcery::event::{self, EventKind, ProjectionEvent};
 use sourcery::store::{EventStore, StoredEvent};
 use serde::{Deserialize, Serialize};
 
@@ -116,15 +115,15 @@ impl ProjectionEvent for AccountEvent {
     fn from_stored<S: EventStore>(
         stored: &StoredEvent<S::Id, S::Position, S::Data, S::Metadata>,
         store: &S,
-    ) -> Result<Self, EventDecodeError<S::Error>> {
+    ) -> Result<Self, event::DecodeError<S::Error>> {
         match stored.kind() {
             FundsDeposited::KIND => Ok(Self::Deposited(
-                store.decode_event(stored).map_err(EventDecodeError::Store)?
+                store.decode_event(stored).map_err(event::DecodeError::Store)?
             )),
             FundsWithdrawn::KIND => Ok(Self::Withdrawn(
-                store.decode_event(stored).map_err(EventDecodeError::Store)?
+                store.decode_event(stored).map_err(event::DecodeError::Store)?
             )),
-            _ => Err(EventDecodeError::UnknownKind {
+            _ => Err(event::DecodeError::UnknownKind {
                 kind: stored.kind().to_string(),
                 expected: Self::EVENT_KINDS,
             }),

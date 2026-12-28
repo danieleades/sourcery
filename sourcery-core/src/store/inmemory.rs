@@ -90,7 +90,7 @@ impl<Id, M> Default for Store<Id, M> {
 
 /// Error type for in-memory store.
 #[derive(Debug, thiserror::Error)]
-pub enum InMemoryError {
+pub enum Error {
     #[error("serialization error: {0}")]
     Serialization(#[source] Box<dyn std::error::Error + Send + Sync + 'static>),
     #[error("deserialization error: {0}")]
@@ -106,7 +106,7 @@ where
     // work as the cursor.
     type Checkpoint = u64;
     type Data = serde_json::Value;
-    type Error = InMemoryError;
+    type Error = Error;
     type Id = Id;
     type Metadata = M;
     type Position = u64;
@@ -119,7 +119,7 @@ where
         E: crate::event::DomainEvent + serde::de::DeserializeOwned,
     {
         serde::Deserialize::deserialize(&stored.data)
-            .map_err(|e| InMemoryError::Deserialization(Box::new(e)))
+            .map_err(|e| Error::Deserialization(Box::new(e)))
     }
 
     #[tracing::instrument(skip(self, aggregate_id))]
@@ -373,16 +373,14 @@ where
 
 /// Serialise events to `(kind, json)` pairs, reporting the offending index on
 /// failure so callers can build their commit-specific `Serialization` variant.
-fn stage_events<E>(
-    events: &NonEmpty<E>,
-) -> Result<Vec<(String, serde_json::Value)>, (usize, InMemoryError)>
+fn stage_events<E>(events: &NonEmpty<E>) -> Result<Vec<(String, serde_json::Value)>, (usize, Error)>
 where
     E: crate::event::EventKind + serde::Serialize,
 {
     let mut staged = Vec::with_capacity(events.len());
     for (index, event) in events.iter().enumerate() {
-        let data = serde_json::to_value(event)
-            .map_err(|e| (index, InMemoryError::Serialization(Box::new(e))))?;
+        let data =
+            serde_json::to_value(event).map_err(|e| (index, Error::Serialization(Box::new(e))))?;
         staged.push((event.kind().to_string(), data));
     }
     Ok(staged)
@@ -521,13 +519,13 @@ mod tests {
 
     #[test]
     fn error_display_serialization() {
-        let err = InMemoryError::Serialization(Box::new(std::io::Error::other("test")));
+        let err = Error::Serialization(Box::new(std::io::Error::other("test")));
         assert!(err.to_string().contains("serialization error"));
     }
 
     #[test]
     fn error_display_deserialization() {
-        let err = InMemoryError::Deserialization(Box::new(std::io::Error::other("test")));
+        let err = Error::Deserialization(Box::new(std::io::Error::other("test")));
         assert!(err.to_string().contains("deserialization error"));
     }
 

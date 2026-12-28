@@ -5,9 +5,11 @@
 use serde::{Deserialize, Serialize};
 use sourcery::{
     Aggregate, Apply, ApplyProjection, Create, Created, DomainEvent, EventContext, Handle,
-    HandleCreate, Projection, Repository, RunnerError,
+    HandleCreate, Projection, Repository,
     repository::CommandError,
+    snapshot,
     store::{EventStore, NonEmpty, inmemory},
+    subscription,
 };
 use tokio_stream::StreamExt;
 
@@ -213,7 +215,7 @@ async fn subscription_start_returns_when_no_events() {
 
 #[tokio::test]
 async fn subscription_with_snapshot_resumes() {
-    use sourcery::snapshot::{SnapshotPolicy, inmemory::Store as SnapshotStore};
+    use sourcery::snapshot::inmemory::Store as SnapshotStore;
 
     let store = inmemory::Store::new();
     let repo = Repository::new(store);
@@ -227,7 +229,7 @@ async fn subscription_with_snapshot_resumes() {
     // First subscription: catches up and creates a snapshot on stop
     let sub1 = repo
         .subscribe::<ItemCount>(())
-        .with_snapshots(snapshots.clone(), SnapshotPolicy::Always)
+        .with_snapshots(snapshots.clone(), snapshot::Policy::Always)
         .start()
         .await
         .unwrap();
@@ -241,7 +243,7 @@ async fn subscription_with_snapshot_resumes() {
     // Second subscription: should resume from snapshot
     let sub2 = repo
         .subscribe::<ItemCount>(())
-        .with_snapshots(snapshots, SnapshotPolicy::Always)
+        .with_snapshots(snapshots, snapshot::Policy::Always)
         .start()
         .await
         .unwrap();
@@ -554,6 +556,6 @@ async fn updates_stream_ends_when_subscription_fails() {
     assert!(subscription.updates().1.next().await.is_none());
     assert!(matches!(
         subscription.stop().await,
-        Err(RunnerError::EventDecode(_))
+        Err(subscription::Error::EventDecode(_))
     ));
 }

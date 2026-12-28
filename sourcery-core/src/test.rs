@@ -684,7 +684,7 @@ mod tests {
 mod repository_test_ext_tests {
     use super::*;
     use crate::{
-        event::{DomainEvent, EventDecodeError, EventKind, ProjectionEvent},
+        event::{DomainEvent, EventKind, ProjectionEvent},
         store::inmemory,
     };
 
@@ -727,14 +727,14 @@ mod repository_test_ext_tests {
         fn from_stored<S: crate::store::EventStore>(
             stored: &crate::store::StoredEvent<S::Id, S::Position, S::Data, S::Metadata>,
             store: &S,
-        ) -> Result<Self, EventDecodeError<S::Error>> {
+        ) -> Result<Self, crate::event::DecodeError<S::Error>> {
             match stored.kind() {
                 "points-added" => Ok(Self::Added(
                     store
                         .decode_event(stored)
-                        .map_err(EventDecodeError::Store)?,
+                        .map_err(crate::event::DecodeError::Store)?,
                 )),
-                _ => Err(EventDecodeError::UnknownKind {
+                _ => Err(crate::event::DecodeError::UnknownKind {
                     kind: stored.kind().to_string(),
                     expected: Self::EVENT_KINDS,
                 }),
