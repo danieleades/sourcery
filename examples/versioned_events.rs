@@ -439,7 +439,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     repository
-        .create::<Order, PlaceOrder>(
+        .create::<Order>(
             &order_id,
             &PlaceOrder {
                 product_sku: "DOOHICKEY-003".to_string(),
@@ -449,6 +449,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
             &metadata,
         )
+        .execute()
         .await?;
 
     println!("   Order created: {order_id}");
@@ -475,13 +476,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("\n4. Shipping the order...");
 
     repository
-        .update::<Order, ShipOrder>(
+        .update::<Order>(
             &order_id,
             &ShipOrder {
                 tracking_number: "TRACK-123456".to_string(),
             },
             &metadata,
         )
+        .execute()
         .await?;
 
     println!("   Order shipped with tracking: TRACK-123456");

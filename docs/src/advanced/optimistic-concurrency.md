@@ -25,10 +25,11 @@ loading and committing:
 use sourcery::repository::CommandError;
 
 // Ensure stream exists first
-repo.create::<MyAggregate, CreateCommand>(&id, &create, &metadata).await?;
+repo.create::<MyAggregate>(&id, &create, &metadata).execute().await?;
 
 match repo
-    .update::<MyAggregate, MyCommand>(&id, &command, &metadata)
+    .update::<MyAggregate>(&id, &command, &metadata)
+    .execute()
     .await
 {
     Ok(()) => println!("Success!"),
@@ -47,18 +48,14 @@ match repo
 
 The most common pattern for handling conflicts is to **retry** the operation.
 
-The repository provides a helper for this: `update_with_retry`.
+Call `retry_conflicts` on an `update` or `upsert` to do this:
 
 ```rust,ignore
-use sourcery::repository::RetryResult;
-
-let attempts: RetryResult<MyAggregate, MyStore> =
-    repo.update_with_retry::<MyAggregate, MyCommand>(&id, &command, &metadata, 3).await?;
-println!("Succeeded after {attempts} attempt(s)");
+repo.update::<MyAggregate>(&id, &command, &metadata)
+    .retry_conflicts(3)
+    .execute()
+    .await?;
 ```
-
-`update_with_retry` retries existing-stream commands. Use `create` for
-the initial command.
 
 Each retry loads fresh state from the event store, so business rules are always validated
 against the current aggregate state.
@@ -69,7 +66,7 @@ operation is attempted up to `max_retries + 1` times total.
 ## Commands That Always Apply
 
 Some commands don't depend on current state, such as adding stock. They can still
-conflict with another writer, so use `update_with_retry` for them too, with enough
+conflict with another writer, so use `retry_conflicts` for them too, with enough
 retries for the contention you expect.
 
 ## How It Works

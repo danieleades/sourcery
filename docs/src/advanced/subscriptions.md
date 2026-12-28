@@ -108,11 +108,11 @@ The subscription loads the most recent snapshot on startup and saves new ones as
 
 Subscription-fed read models are **eventually consistent**: after a command commits, the background subscription needs a moment to observe and apply the new event, so a read immediately after a write may not yet reflect it. Consistency tokens bridge that gap into an on-demand **read-your-writes** guarantee.
 
-The one-shot path is the `*_tracked` command methods (`update_tracked`, `upsert_tracked`, `create_tracked`). They perform the write and hand back a token naming *exactly* that commit. Pass it to `read_after`, which awaits the token when present and returns the live read model.
+The one-shot path is to call `tracked()` on a `create`, `update` or `upsert`. Executing it performs the write and hands back a token naming *exactly* that commit. Pass it to `read_after`, which awaits the token when present and returns the live read model.
 
 ```rust,ignore
 // 1. Write and get back an exact token for this commit.
-let token = repository.update_tracked::<Account, Deposit>(&id, &deposit, &metadata).await?;
+let token = repository.update::<Account>(&id, &deposit, &metadata).tracked().execute().await?;
 
 // 2. Await the token, then read the live read model.
 let dashboard = subscription.read_after(token).await?;
@@ -120,7 +120,7 @@ let dashboard = subscription.read_after(token).await?;
 
 `read_after` is convenience sugar for `wait_for(token).await?` followed by `current()`. `current()` is a non-blocking read of the live projection that does **not** consume the update stream, so the lower-level pair is still useful when you need only a progress barrier, want to await several tokens before one read, or want multiple reads after a single wait.
 
-The `*_tracked` methods return `None` only when the command produced no events (nothing to wait for). Because the token is bound to your commit — not the global head — awaiting it never blocks on unrelated concurrent writes. `wait_for` is event-driven — it wakes when the runtime advances, without polling — and carries no timeout, so wrap it in `tokio::time::timeout` or `select!` to bound the wait. It returns `subscription::WaitError::SubscriptionStopped` if the runtime stops before reaching the token, rather than hanging.
+The token is `None` only when the command produced no events (nothing to wait for). Because the token is bound to your commit — not the global head — awaiting it never blocks on unrelated concurrent writes. `wait_for` is event-driven — it wakes when the runtime advances, without polling — and carries no timeout, so wrap it in `tokio::time::timeout` or `select!` to bound the wait. It returns `subscription::WaitError::SubscriptionStopped` if the runtime stops before reaching the token, rather than hanging.
 
 For a non-blocking snapshot of progress, use `processed()`, which returns the latest checkpoint the subscription has applied (or `None`).
 
@@ -132,7 +132,7 @@ When there is no single write to hang a token on, `repository.consistency_token(
 - **Batching writes** — perform many cheap `update`s, then mint *one* token covering all of them instead of collecting and `max()`-ing per-write tokens.
 - **Out-of-band writes** — the write happened through a path that didn't return a token (another service, a migration, a raw retry loop).
 
-`consistency_token()` returns `None` only when the store is empty. Since it captures the global head, awaiting it may block on unrelated concurrent writes — prefer `update_tracked` for the plain "wait for the write I just made" case.
+`consistency_token()` returns `None` only when the store is empty. Since it captures the global head, awaiting it may block on unrelated concurrent writes — prefer `tracked()` for the plain "wait for the write I just made" case.
 
 ### Why filtered-out writes still resolve
 
@@ -161,7 +161,7 @@ Each stream item is a `Delivery`:
 - `Delivery::Event` — a filter-matching event at its delivery checkpoint.
 - `Delivery::Frontier` — no event, just a stable global checkpoint through which the store guarantees no further matching event will arrive. Frontiers let a subscription advance a *global* progress cursor across events it filters out; this is what makes [read-your-writes](#read-your-writes-consistency) resolve for writes that don't touch the projection. Stores that can't cheaply compute a frontier may omit it.
 
-`latest_checkpoint` returns the newest committed checkpoint across *all* events, ignoring filters; it backs [`consistency_token`](#minting-a-token-without-a-write-consistency_token). Every commit also returns the checkpoint of its last event, which is how the `*_tracked` command methods mint a token bound to a single write rather than the global head.
+`latest_checkpoint` returns the newest committed checkpoint across *all* events, ignoring filters; it backs [`consistency_token`](#minting-a-token-without-a-write-consistency_token). Every commit also returns the checkpoint of its last event, which is how `tracked()` mints a token bound to a single write rather than the global head.
 
 Both built-in stores implement the trait:
 
@@ -177,7 +177,7 @@ Both built-in stores implement the trait:
 | Real-time dashboard | `subscribe` |
 | Pre-computed read model | `subscribe` with snapshots |
 | Guard condition from live state | `subscribe` + `current()` |
-| Read-your-writes on a live read model | `subscribe` + `update_tracked` / `read_after` |
+| Read-your-writes on a live read model | `subscribe` + `tracked` / `read_after` |
 | Batch reporting | `load_projection` |
 
 ## Example

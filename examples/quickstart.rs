@@ -141,16 +141,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Open a new account — this is the creation event, handled by
     // Create<AccountOpened>
     repository
-        .create::<Account, OpenAccount>(
+        .create::<Account>(
             &"ACC-001".to_string(),
             &OpenAccount { initial_balance: 0 },
             &(),
         )
+        .execute()
         .await?;
 
     // Execute a deposit command
     repository
-        .update::<Account, Deposit>(&"ACC-001".to_string(), &Deposit { amount: 100 }, &())
+        .update::<Account>(&"ACC-001".to_string(), &Deposit { amount: 100 }, &())
+        .execute()
         .await?;
 
     // Load a projection

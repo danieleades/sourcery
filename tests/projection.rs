@@ -155,10 +155,12 @@ async fn event_for_filters_by_aggregate() {
     let store = inmemory::Store::new();
     let repo = Repository::new(store);
 
-    repo.create::<Counter, AddValue>(&"c1".to_string(), &AddValue { amount: 10 }, &())
+    repo.create::<Counter>(&"c1".to_string(), &AddValue { amount: 10 }, &())
+        .execute()
         .await
         .unwrap();
-    repo.create::<Counter, AddValue>(&"c2".to_string(), &AddValue { amount: 20 }, &())
+    repo.create::<Counter>(&"c2".to_string(), &AddValue { amount: 20 }, &())
+        .execute()
         .await
         .unwrap();
 
@@ -376,19 +378,18 @@ async fn events_loads_all_events_from_aggregate_enum() {
     let repo = Repository::new(store);
 
     // Execute commands that produce different event types
-    repo.create::<MultiEventCounter, AddValue>(&"c1".to_string(), &AddValue { amount: 10 }, &())
+    repo.create::<MultiEventCounter>(&"c1".to_string(), &AddValue { amount: 10 }, &())
+        .execute()
         .await
         .unwrap();
 
-    repo.update::<MultiEventCounter, ResetValue>(
-        &"c1".to_string(),
-        &ResetValue { new_value: 5 },
-        &(),
-    )
-    .await
-    .unwrap();
+    repo.update::<MultiEventCounter>(&"c1".to_string(), &ResetValue { new_value: 5 }, &())
+        .execute()
+        .await
+        .unwrap();
 
-    repo.update::<MultiEventCounter, AddValue>(&"c1".to_string(), &AddValue { amount: 3 }, &())
+    repo.update::<MultiEventCounter>(&"c1".to_string(), &AddValue { amount: 3 }, &())
+        .execute()
         .await
         .unwrap();
 
@@ -406,21 +407,20 @@ async fn events_for_loads_events_for_specific_aggregate_instance() {
     let repo = Repository::new(store);
 
     // Create events for two different aggregate instances
-    repo.create::<MultiEventCounter, AddValue>(&"c1".to_string(), &AddValue { amount: 10 }, &())
+    repo.create::<MultiEventCounter>(&"c1".to_string(), &AddValue { amount: 10 }, &())
+        .execute()
         .await
         .unwrap();
 
-    repo.create::<MultiEventCounter, AddValue>(&"c2".to_string(), &AddValue { amount: 20 }, &())
+    repo.create::<MultiEventCounter>(&"c2".to_string(), &AddValue { amount: 20 }, &())
+        .execute()
         .await
         .unwrap();
 
-    repo.update::<MultiEventCounter, ResetValue>(
-        &"c1".to_string(),
-        &ResetValue { new_value: 5 },
-        &(),
-    )
-    .await
-    .unwrap();
+    repo.update::<MultiEventCounter>(&"c1".to_string(), &ResetValue { new_value: 5 }, &())
+        .execute()
+        .await
+        .unwrap();
 
     // Use events_for() via the EventsForProjection's Projection impl
     let projection: EventsForProjection = repo.load_projection(&"c1".to_string()).await.unwrap();
@@ -479,10 +479,12 @@ async fn one_repo_snapshots_projections_of_different_instance_id_types() {
     let store = inmemory::Store::new();
     let repo = Repository::new(store);
 
-    repo.create::<Counter, AddValue>(&"c1".to_string(), &AddValue { amount: 10 }, &())
+    repo.create::<Counter>(&"c1".to_string(), &AddValue { amount: 10 }, &())
+        .execute()
         .await
         .unwrap();
-    repo.update::<Counter, AddValue>(&"c1".to_string(), &AddValue { amount: 5 }, &())
+    repo.update::<Counter>(&"c1".to_string(), &AddValue { amount: 5 }, &())
+        .execute()
         .await
         .unwrap();
 
@@ -507,7 +509,8 @@ async fn one_repo_snapshots_projections_of_different_instance_id_types() {
 
     // Both snapshots coexist in the one store under distinct (kind, key) pairs;
     // re-loading the String-keyed projection resumes from its snapshot.
-    repo.update::<Counter, AddValue>(&"c1".to_string(), &AddValue { amount: 7 }, &())
+    repo.update::<Counter>(&"c1".to_string(), &AddValue { amount: 7 }, &())
+        .execute()
         .await
         .unwrap();
     let resumed: SnapshotProjection = repo
@@ -528,10 +531,12 @@ async fn projection_with_snapshot_exercises_snapshots_wrapper_load() {
     let repo = Repository::new(store);
 
     // Add some events
-    repo.create::<Counter, AddValue>(&"c1".to_string(), &AddValue { amount: 10 }, &())
+    repo.create::<Counter>(&"c1".to_string(), &AddValue { amount: 10 }, &())
+        .execute()
         .await
         .unwrap();
-    repo.update::<Counter, AddValue>(&"c1".to_string(), &AddValue { amount: 20 }, &())
+    repo.update::<Counter>(&"c1".to_string(), &AddValue { amount: 20 }, &())
+        .execute()
         .await
         .unwrap();
 
@@ -554,7 +559,8 @@ async fn projection_with_snapshot_saves_snapshot_after_load() {
     let repo = Repository::new(store);
 
     // Add events
-    repo.create::<Counter, AddValue>(&"c1".to_string(), &AddValue { amount: 5 }, &())
+    repo.create::<Counter>(&"c1".to_string(), &AddValue { amount: 5 }, &())
+        .execute()
         .await
         .unwrap();
 
@@ -568,7 +574,8 @@ async fn projection_with_snapshot_saves_snapshot_after_load() {
     assert_eq!(projection.total, 5);
 
     // Add more events
-    repo.update::<Counter, AddValue>(&"c1".to_string(), &AddValue { amount: 7 }, &())
+    repo.update::<Counter>(&"c1".to_string(), &AddValue { amount: 7 }, &())
+        .execute()
         .await
         .unwrap();
 

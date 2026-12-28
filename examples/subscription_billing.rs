@@ -18,9 +18,9 @@
 //!   zero per-query replay cost and without draining the update stream.
 //! - **Catch-up on start** – `start()` returns only after historical events are
 //!   replayed, so the projection is current before commands execute.
-//! - **Read-your-writes consistency** – writes use `*_tracked` repository
-//!   methods and await the returned token, then read `current()`, which is then
-//!   guaranteed to reflect the write.
+//! - **Read-your-writes consistency** – writes ask for a token with `tracked()`
+//!   and await it, then read `current()`, which is then guaranteed to reflect
+//!   the write.
 //! - **Guard conditions from live state** – the command side reads `current()`
 //!   to decide whether cancellation is safe — no event replay, no tracking how
 //!   many events each command emitted.
@@ -540,7 +540,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // 1. Activate the subscription
     let token = repository
-        .create_tracked::<Subscription, StartSubscription>(
+        .create::<Subscription>(
             &customer_id,
             &StartSubscription {
                 plan_name: "Pro Annual".into(),
@@ -551,6 +551,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 user_id: "crm-system".to_owned(),
             },
         )
+        .tracked()
+        .execute()
         .await?;
     print_dashboard(&subscription.read_after(token).await?, "  [live]");
 
@@ -560,7 +562,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let invoice_corr = format!("invoice/{}", invoice_id.invoice_number);
 
     let token = repository
-        .create_tracked::<Invoice, IssueInvoice>(
+        .create::<Invoice>(
             &invoice_stream_id,
             &IssueInvoice {
                 customer_id: customer_id.clone(),
@@ -572,12 +574,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 user_id: "billing-engine".to_owned(),
             },
         )
+        .tracked()
+        .execute()
         .await?;
     print_dashboard(&subscription.read_after(token).await?, "  [live]");
 
     // 3. Record a partial payment
     let token = repository
-        .update_tracked::<Invoice, RecordPayment>(
+        .update::<Invoice>(
             &invoice_stream_id,
             &RecordPayment {
                 amount_cents: 5_000,
@@ -587,12 +591,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 user_id: "payments-service".to_owned(),
             },
         )
+        .tracked()
+        .execute()
         .await?;
     print_dashboard(&subscription.read_after(token).await?, "  [live]");
 
     // 4. Record remaining balance (triggers InvoiceSettled)
     let token = repository
-        .update_tracked::<Invoice, RecordPayment>(
+        .update::<Invoice>(
             &invoice_stream_id,
             &RecordPayment {
                 amount_cents: 7_000,
@@ -602,6 +608,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 user_id: "payments-service".to_owned(),
             },
         )
+        .tracked()
+        .execute()
         .await?;
     // The final payment appends `PaymentRecorded` and `InvoiceSettled`, but the
     // caller never has to know that: awaiting the token covers the whole
@@ -623,7 +631,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if can_cancel {
         println!("\nBalance is zero – proceeding with cancellation.");
         let token = repository
-            .update_tracked::<Subscription, CancelSubscription>(
+            .update::<Subscription>(
                 &customer_id,
                 &CancelSubscription {
                     reason: "customer requested cancellation".into(),
@@ -634,6 +642,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     user_id: "crm-system".to_owned(),
                 },
             )
+            .tracked()
+            .execute()
             .await?;
         print_dashboard(&subscription.read_after(token).await?, "  [live]");
     } else {

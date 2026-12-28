@@ -24,7 +24,8 @@
 //!
 //! // Read your own write: await the write's token, then read the live model.
 //! let token = repository
-//!     .update_tracked::<Account, Deposit>(&id, &deposit, &metadata)
+//!     .update::<Account>(&id, &deposit, &metadata).tracked()
+//!     .execute()
 //!     .await?;
 //! let dashboard = subscription.read_after(token).await?;
 //! println!("{dashboard:?}");
@@ -471,8 +472,9 @@ where
     /// Wait for `token`, then return the latest projection state.
     ///
     /// This is the convenience read-your-writes path for subscription-fed read
-    /// models: pass the optional token returned by `create_tracked`,
-    /// `update_tracked`, `upsert_tracked`, or `consistency_token`, and this
+    /// models: pass the optional token returned by a
+    /// [`tracked`](crate::command::Command::tracked) command or by
+    /// `consistency_token`, and this
     /// method waits only when there is something to wait for. It then returns
     /// [`current`](Self::current) without consuming the update stream.
     ///

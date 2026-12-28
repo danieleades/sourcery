@@ -140,7 +140,8 @@ async fn part1_basic_usage() -> Result<(OptimisticRepo, String), Box<dyn std::er
 
     // Initialize inventory
     println!("1. Restocking item with 100 units...");
-    repo.create::<InventoryItem, RestockItem>(&item_id, &RestockItem { quantity: 100 }, &())
+    repo.create::<InventoryItem>(&item_id, &RestockItem { quantity: 100 }, &())
+        .execute()
         .await?;
 
     let item: InventoryItem = repo
@@ -151,7 +152,8 @@ async fn part1_basic_usage() -> Result<(OptimisticRepo, String), Box<dyn std::er
 
     // Normal reservation (no conflict)
     println!("2. Reserving 30 units (no concurrent modification)...");
-    repo.update::<InventoryItem, ReserveItem>(&item_id, &ReserveItem { quantity: 30 }, &())
+    repo.update::<InventoryItem>(&item_id, &ReserveItem { quantity: 30 }, &())
+        .execute()
         .await?;
 
     let item: InventoryItem = repo
@@ -190,7 +192,8 @@ async fn part2_conflict_detection(
     // state The conflict would only occur if we had pre-loaded state before the
     // concurrent modification
     println!("4. Reserving 10 more units (loads fresh state, so no conflict)...");
-    repo.update::<InventoryItem, ReserveItem>(item_id, &ReserveItem { quantity: 10 }, &())
+    repo.update::<InventoryItem>(item_id, &ReserveItem { quantity: 10 }, &())
+        .execute()
         .await?;
 
     let item: InventoryItem = repo.load(item_id).await?.expect("item exists");
@@ -201,7 +204,7 @@ async fn part2_conflict_detection(
 
 /// Part 3: Retry pattern for handling conflicts.
 ///
-/// Demonstrates the built-in `update_with_retry` method for automatic conflict
+/// Demonstrates the `retry_conflicts` option for automatic conflict
 /// handling.
 async fn part3_retry_pattern() -> Result<(OptimisticRepo, String), Box<dyn std::error::Error>> {
     println!("PART 3: Retry pattern for handling conflicts\n");
@@ -212,7 +215,8 @@ async fn part3_retry_pattern() -> Result<(OptimisticRepo, String), Box<dyn std::
     let item_id = "SKU-002".to_string();
 
     // Initialize
-    repo.create::<InventoryItem, RestockItem>(&item_id, &RestockItem { quantity: 50 }, &())
+    repo.create::<InventoryItem>(&item_id, &RestockItem { quantity: 50 }, &())
+        .execute()
         .await?;
     println!("5. Initialized SKU-002 with 50 units");
 
@@ -222,13 +226,14 @@ async fn part3_retry_pattern() -> Result<(OptimisticRepo, String), Box<dyn std::
         .await?;
     println!("   Injected concurrent reservation of 5 units (simulating race condition)");
 
-    // Use the built-in update_with_retry method.
+    // Ask for conflicts to be retried.
     // This automatically reloads and retries on ConcurrencyConflict errors.
-    println!("\n6. Attempting to reserve 10 units with update_with_retry...");
-    let attempts = repo
-        .update_with_retry::<InventoryItem, _>(&item_id, &ReserveItem { quantity: 10 }, &(), 3)
+    println!("\n6. Attempting to reserve 10 units with retry_conflicts...");
+    repo.update::<InventoryItem>(&item_id, &ReserveItem { quantity: 10 }, &())
+        .retry_conflicts(3)
+        .execute()
         .await?;
-    println!("   Succeeded on attempt {attempts}");
+    println!("   Succeeded");
 
     let item: InventoryItem = repo.load(&item_id).await?.expect("item exists");
     println!(
@@ -246,10 +251,9 @@ async fn part4_business_rules(repo: &OptimisticRepo, item_id: &String) {
     println!("PART 4: Business rules with optimistic concurrency\n");
 
     println!("7. Attempting to reserve 40 units (should fail - only 35 available)...");
-    let result =
-        repo.update::<InventoryItem, ReserveItem>(item_id, &ReserveItem { quantity: 40 }, &());
+    let result = repo.update::<InventoryItem>(item_id, &ReserveItem { quantity: 40 }, &());
 
-    match result.await {
+    match result.execute().await {
         Err(CommandError::Aggregate(InventoryError::InsufficientStock {
             requested,
             available,
@@ -271,7 +275,7 @@ fn print_summary() {
     println!("\nKey takeaways:");
     println!("  1. Every write is checked for conflicts");
     println!("  2. Conflicts are detected when the stream version changes between load and commit");
-    println!("  3. Use update_with_retry() for automatic retry on ConcurrencyConflict");
+    println!("  3. Use retry_conflicts() for automatic retry on ConcurrencyConflict");
     println!(
         "  4. Business rules are always evaluated against fresh state after conflict resolution"
     );

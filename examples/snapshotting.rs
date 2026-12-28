@@ -255,7 +255,7 @@ async fn run_repository_without_snapshots() -> ExampleResult {
 
     for i in 1..=10 {
         if i == 1 {
-            repo.create::<LoyaltyAccount, EarnPoints>(
+            repo.create::<LoyaltyAccount>(
                 &customer_id,
                 &EarnPoints {
                     amount: 100,
@@ -263,9 +263,10 @@ async fn run_repository_without_snapshots() -> ExampleResult {
                 },
                 &(),
             )
+            .execute()
             .await?;
         } else {
-            repo.update::<LoyaltyAccount, EarnPoints>(
+            repo.update::<LoyaltyAccount>(
                 &customer_id,
                 &EarnPoints {
                     amount: 100,
@@ -273,6 +274,7 @@ async fn run_repository_without_snapshots() -> ExampleResult {
                 },
                 &(),
             )
+            .execute()
             .await?;
         }
     }
@@ -302,7 +304,7 @@ async fn run_always_snapshot_policy() -> ExampleResult {
 
     for i in 1..=5 {
         if i == 1 {
-            repo.create::<LoyaltyAccount, EarnPoints>(
+            repo.create::<LoyaltyAccount>(
                 &customer_id,
                 &EarnPoints {
                     amount: 200,
@@ -310,9 +312,10 @@ async fn run_always_snapshot_policy() -> ExampleResult {
                 },
                 &(),
             )
+            .execute()
             .await?;
         } else {
-            repo.update::<LoyaltyAccount, EarnPoints>(
+            repo.update::<LoyaltyAccount>(
                 &customer_id,
                 &EarnPoints {
                     amount: 200,
@@ -320,6 +323,7 @@ async fn run_always_snapshot_policy() -> ExampleResult {
                 },
                 &(),
             )
+            .execute()
             .await?;
         }
         println!("   After purchase #{i}: snapshot saved");
@@ -350,7 +354,7 @@ async fn run_every_n_snapshot_policy() -> ExampleResult {
 
     for i in 1..=12 {
         if i == 1 {
-            repo.create::<LoyaltyAccount, EarnPoints>(
+            repo.create::<LoyaltyAccount>(
                 &customer_id,
                 &EarnPoints {
                     amount: 50,
@@ -358,9 +362,10 @@ async fn run_every_n_snapshot_policy() -> ExampleResult {
                 },
                 &(),
             )
+            .execute()
             .await?;
         } else {
-            repo.update::<LoyaltyAccount, EarnPoints>(
+            repo.update::<LoyaltyAccount>(
                 &customer_id,
                 &EarnPoints {
                     amount: 50,
@@ -368,6 +373,7 @@ async fn run_every_n_snapshot_policy() -> ExampleResult {
                 },
                 &(),
             )
+            .execute()
             .await?;
         }
     }
@@ -401,7 +407,7 @@ async fn run_snapshot_restoration() -> ExampleResult {
 
     for i in 1..=5 {
         if i == 1 {
-            repo.create::<LoyaltyAccount, EarnPoints>(
+            repo.create::<LoyaltyAccount>(
                 &customer_id,
                 &EarnPoints {
                     amount: 100,
@@ -409,9 +415,10 @@ async fn run_snapshot_restoration() -> ExampleResult {
                 },
                 &(),
             )
+            .execute()
             .await?;
         } else {
-            repo.update::<LoyaltyAccount, EarnPoints>(
+            repo.update::<LoyaltyAccount>(
                 &customer_id,
                 &EarnPoints {
                     amount: 100,
@@ -419,6 +426,7 @@ async fn run_snapshot_restoration() -> ExampleResult {
                 },
                 &(),
             )
+            .execute()
             .await?;
         }
     }
@@ -429,7 +437,7 @@ async fn run_snapshot_restoration() -> ExampleResult {
         .expect("account exists after earning points");
     println!("   After 5 earnings: {} points", account.points());
 
-    repo.update::<LoyaltyAccount, RedeemPoints>(
+    repo.update::<LoyaltyAccount>(
         &customer_id,
         &RedeemPoints {
             amount: 200,
@@ -437,6 +445,7 @@ async fn run_snapshot_restoration() -> ExampleResult {
         },
         &(),
     )
+    .execute()
     .await?;
 
     let account: LoyaltyAccount = repo
@@ -461,7 +470,7 @@ async fn run_never_snapshot_policy() -> ExampleResult {
 
     for i in 1..=3 {
         if i == 1 {
-            repo.create::<LoyaltyAccount, EarnPoints>(
+            repo.create::<LoyaltyAccount>(
                 &customer_id,
                 &EarnPoints {
                     amount: 100,
@@ -469,9 +478,10 @@ async fn run_never_snapshot_policy() -> ExampleResult {
                 },
                 &(),
             )
+            .execute()
             .await?;
         } else {
-            repo.update::<LoyaltyAccount, EarnPoints>(
+            repo.update::<LoyaltyAccount>(
                 &customer_id,
                 &EarnPoints {
                     amount: 100,
@@ -479,6 +489,7 @@ async fn run_never_snapshot_policy() -> ExampleResult {
                 },
                 &(),
             )
+            .execute()
             .await?;
         }
     }
@@ -508,7 +519,7 @@ async fn run_projection_snapshotting() -> ExampleResult {
     let customer_a = "CUST-P1".to_string();
     let customer_b = "CUST-P2".to_string();
 
-    repo.create::<LoyaltyAccount, EarnPoints>(
+    repo.create::<LoyaltyAccount>(
         &customer_a,
         &EarnPoints {
             amount: 120,
@@ -516,8 +527,9 @@ async fn run_projection_snapshotting() -> ExampleResult {
         },
         &(),
     )
+    .execute()
     .await?;
-    repo.create::<LoyaltyAccount, EarnPoints>(
+    repo.create::<LoyaltyAccount>(
         &customer_b,
         &EarnPoints {
             amount: 75,
@@ -525,8 +537,9 @@ async fn run_projection_snapshotting() -> ExampleResult {
         },
         &(),
     )
+    .execute()
     .await?;
-    repo.update::<LoyaltyAccount, RedeemPoints>(
+    repo.update::<LoyaltyAccount>(
         &customer_a,
         &RedeemPoints {
             amount: 50,
@@ -534,6 +547,7 @@ async fn run_projection_snapshotting() -> ExampleResult {
         },
         &(),
     )
+    .execute()
     .await?;
 
     let projection: LoyaltySummary = repo

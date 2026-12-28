@@ -15,11 +15,13 @@
 //! let repo = Repository::new(store);
 //!
 //! // Create stream
-//! repo.create::<Account, OpenAccount>(&id, &open, &metadata)
+//! repo.create::<Account>(&id, &open, &metadata)
+//!     .execute()
 //!     .await?;
 //!
 //! // Execute command on existing stream
-//! repo.update::<Account, Deposit>(&id, &deposit, &metadata)
+//! repo.update::<Account>(&id, &deposit, &metadata)
+//!     .execute()
 //!     .await?;
 //!
 //! // Load aggregate state
@@ -38,6 +40,7 @@ use thiserror::Error;
 
 use crate::{
     aggregate::{Aggregate, Created, Handle, HandleCreate},
+    command::{Command, CommandFor, Create, Update, Upsert},
     concurrency::ConcurrencyConflict,
     event,
     event::{EventKind, ProjectionEvent},
@@ -357,11 +360,13 @@ pub type SnapshotRepository<S, SS> = Repository<S, Snapshots<SS>>;
 /// let repo = Repository::new(store);
 ///
 /// // Create stream
-/// repo.create::<Account, OpenAccount>(&id, &open, &metadata)
+/// repo.create::<Account>(&id, &open, &metadata)
+///     .execute()
 ///     .await?;
 ///
 /// // Execute command on existing stream
-/// repo.update::<Account, Deposit>(&id, &deposit, &metadata)
+/// repo.update::<Account>(&id, &deposit, &metadata)
+///     .execute()
 ///     .await?;
 ///
 /// // Load aggregate state
@@ -378,7 +383,7 @@ pub type SnapshotRepository<S, SS> = Repository<S, Snapshots<SS>>;
 ///
 /// Every write checks that the stream has not changed since it was loaded, and
 /// fails with [`CommandError::Concurrency`] if it has. Use
-/// [`update_with_retry()`](Self::update_with_retry) to retry on conflicts.
+/// [`retry_conflicts()`](Command::retry_conflicts) to retry on conflicts.
 ///
 /// # See Also
 ///
@@ -655,36 +660,18 @@ where
     /// Returns [`CommandError`] when the aggregate rejects the command, events
     /// cannot be encoded, or the store fails to persist. Returns
     /// [`LifecycleError::AggregateAlreadyExists`] if the stream already exists.
-    // Returns `impl Future + Send` rather than `async fn` so command futures are
-    // `Send` in the signature and can be spawned (e.g. from a reactor); see
-    // rust-lang/rust#100013. The full error type is irreducibly generic.
-    #[allow(clippy::manual_async_fn, clippy::type_complexity)]
-    pub fn create<'a, A, Cmd>(
+    pub fn create<'a, A: Aggregate>(
         &'a self,
         id: &'a A::Id,
-        command: &'a Cmd,
+        command: &'a impl CommandFor<A, Create>,
         metadata: &'a S::Metadata,
-    ) -> impl Future<Output = Result<(), CommandError<A::Error, S::Position, S::Error>>> + Send + 'a
-    where
-        A: Aggregate + HandleCreate<Cmd> + Send + 'a,
-        A::Id: StorageKey<S::Id> + Sync,
-        A::Event: EventKind + Serialize + Send + Sync,
-        Cmd: Sync,
-        S::Metadata: Clone,
-        M: AggregateSnapshots<S, A> + Sync,
-    {
-        async move {
-            let key = id.to_key();
-            self.create_committed::<A, Cmd>(&key, command, metadata)
-                .await
-                .map(|_| ())
-        }
+    ) -> Command<'a, S, M, A, impl CommandFor<A, Create>, Create> {
+        Command::new(self, id, command, metadata)
     }
 
-    /// Shared body of [`create`](Self::create) and
-    /// [`create_tracked`](Self::create_tracked). Returns the commit's
-    /// checkpoint, or `None` when the command produced no events.
-    async fn create_committed<A, Cmd>(
+    /// Execute a command once. Returns the commit's checkpoint, or `None` when
+    /// the command produced no events.
+    pub(crate) async fn create_committed<A, Cmd>(
         &self,
         id: &S::Id,
         command: &Cmd,
@@ -717,34 +704,18 @@ where
     /// be rebuilt. Returns
     /// [`CommandError::Concurrency`] on conflicts. Returns
     /// [`LifecycleError::AggregateNotFound`] if the stream does not yet exist.
-    #[allow(clippy::manual_async_fn, clippy::type_complexity)] // see `create`
-    pub fn update<'a, A, Cmd>(
+    pub fn update<'a, A: Aggregate>(
         &'a self,
         id: &'a A::Id,
-        command: &'a Cmd,
+        command: &'a impl CommandFor<A, Update>,
         metadata: &'a S::Metadata,
-    ) -> impl Future<Output = Result<(), CommandError<A::Error, S::Position, S::Error>>> + Send + 'a
-    where
-        A: Aggregate + Handle<Cmd> + Send + 'a,
-        A::Id: StorageKey<S::Id> + Sync,
-        A::CreationEvent: ProjectionEvent,
-        A::Event: ProjectionEvent + EventKind + Serialize + Send + Sync,
-        Cmd: Sync,
-        S::Metadata: Clone,
-        M: AggregateSnapshots<S, A> + Sync,
-    {
-        async move {
-            let key = id.to_key();
-            self.update_committed::<A, Cmd>(&key, command, metadata)
-                .await
-                .map(|_| ())
-        }
+    ) -> Command<'a, S, M, A, impl CommandFor<A, Update>, Update> {
+        Command::new(self, id, command, metadata)
     }
 
-    /// Shared body of [`update`](Self::update) and
-    /// [`update_tracked`](Self::update_tracked). Returns the commit's
-    /// checkpoint, or `None` when the command produced no events.
-    async fn update_committed<A, Cmd>(
+    /// Execute a command once. Returns the commit's checkpoint, or `None` when
+    /// the command produced no events.
+    pub(crate) async fn update_committed<A, Cmd>(
         &self,
         id: &S::Id,
         command: &Cmd,
@@ -790,34 +761,18 @@ where
     /// cannot be encoded, the store fails to persist, or the aggregate cannot
     /// be rebuilt. Returns
     /// [`CommandError::Concurrency`] on conflicts.
-    #[allow(clippy::manual_async_fn, clippy::type_complexity)] // see `create`
-    pub fn upsert<'a, A, Cmd>(
+    pub fn upsert<'a, A: Aggregate>(
         &'a self,
         id: &'a A::Id,
-        command: &'a Cmd,
+        command: &'a impl CommandFor<A, Upsert>,
         metadata: &'a S::Metadata,
-    ) -> impl Future<Output = Result<(), CommandError<A::Error, S::Position, S::Error>>> + Send + 'a
-    where
-        A: Aggregate + Handle<Cmd> + HandleCreate<Cmd> + Send + 'a,
-        A::Id: StorageKey<S::Id> + Sync,
-        A::CreationEvent: ProjectionEvent,
-        A::Event: ProjectionEvent + EventKind + Serialize + Send + Sync,
-        Cmd: Sync,
-        S::Metadata: Clone,
-        M: AggregateSnapshots<S, A> + Sync,
-    {
-        async move {
-            let key = id.to_key();
-            self.upsert_committed::<A, Cmd>(&key, command, metadata)
-                .await
-                .map(|_| ())
-        }
+    ) -> Command<'a, S, M, A, impl CommandFor<A, Upsert>, Upsert> {
+        Command::new(self, id, command, metadata)
     }
 
-    /// Shared body of [`upsert`](Self::upsert) and
-    /// [`upsert_tracked`](Self::upsert_tracked). Returns the commit's
-    /// checkpoint, or `None` when the command produced no events.
-    async fn upsert_committed<A, Cmd>(
+    /// Execute a command once. Returns the commit's checkpoint, or `None` when
+    /// the command produced no events.
+    pub(crate) async fn upsert_committed<A, Cmd>(
         &self,
         id: &S::Id,
         command: &Cmd,
@@ -1012,152 +967,11 @@ where
         reactor::Builder::new(self.store.clone(), reactor, Snapshots::disabled())
     }
 
-    /// Execute a command against an existing aggregate stream and return an
-    /// exact read-your-writes [`ConsistencyToken`] for the resulting commit.
-    ///
-    /// This is the one-shot read-your-writes path: it performs the same write
-    /// as [`update`](Self::update), then hands back a token naming
-    /// *precisely* this commit. Pass it to
-    /// [`Subscription::wait_for`](crate::subscription::Subscription::wait_for)
-    /// before querying a subscription-fed read model and that model is
-    /// guaranteed to reflect the write. Returns `Ok(None)` when the command
-    /// produced no events (nothing to wait for).
-    ///
-    /// Unlike [`consistency_token`](Self::consistency_token), the token is
-    /// bound to your write rather than the global commit head, so awaiting
-    /// it never blocks on unrelated concurrent writes — and there is no
-    /// "call it immediately after" convention to honour. The token is still
-    /// [`Serialize`]/[`DeserializeOwned`] for handing to a client to extend
-    /// read-your-writes across a process boundary.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CommandError`] on the same conditions as
-    /// [`update`](Self::update).
-    #[allow(clippy::manual_async_fn, clippy::type_complexity)] // see `create`
-    pub fn update_tracked<'a, A, Cmd>(
-        &'a self,
-        id: &'a A::Id,
-        command: &'a Cmd,
-        metadata: &'a S::Metadata,
-    ) -> impl Future<
-        Output = Result<
-            Option<ConsistencyToken<S::Checkpoint>>,
-            CommandError<A::Error, S::Position, S::Error>,
-        >,
-    > + Send
-    + 'a
-    where
-        S: SubscribableStore,
-        A: Aggregate + Handle<Cmd> + Send + 'a,
-        A::Id: StorageKey<S::Id> + Sync,
-        A::CreationEvent: ProjectionEvent,
-        A::Event: ProjectionEvent + EventKind + Serialize + Send + Sync,
-        Cmd: Sync,
-        S::Metadata: Clone,
-        M: AggregateSnapshots<S, A> + Sync,
-    {
-        async move {
-            let key = id.to_key();
-            let checkpoint = self
-                .update_committed::<A, Cmd>(&key, command, metadata)
-                .await?;
-            Ok(checkpoint.map(ConsistencyToken::new))
-        }
-    }
-
-    /// Execute an upsert command and return an exact read-your-writes
-    /// [`ConsistencyToken`] for the resulting commit.
-    ///
-    /// The token-returning counterpart of [`upsert`](Self::upsert); see
-    /// [`update_tracked`](Self::update_tracked) for the read-your-writes
-    /// semantics. Returns `Ok(None)` when the command produced no events.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CommandError`] on the same conditions as
-    /// [`upsert`](Self::upsert).
-    #[allow(clippy::manual_async_fn, clippy::type_complexity)] // see `create`
-    pub fn upsert_tracked<'a, A, Cmd>(
-        &'a self,
-        id: &'a A::Id,
-        command: &'a Cmd,
-        metadata: &'a S::Metadata,
-    ) -> impl Future<
-        Output = Result<
-            Option<ConsistencyToken<S::Checkpoint>>,
-            CommandError<A::Error, S::Position, S::Error>,
-        >,
-    > + Send
-    + 'a
-    where
-        S: SubscribableStore,
-        A: Aggregate + Handle<Cmd> + HandleCreate<Cmd> + Send + 'a,
-        A::Id: StorageKey<S::Id> + Sync,
-        A::CreationEvent: ProjectionEvent,
-        A::Event: ProjectionEvent + EventKind + Serialize + Send + Sync,
-        Cmd: Sync,
-        S::Metadata: Clone,
-        M: AggregateSnapshots<S, A> + Sync,
-    {
-        async move {
-            let key = id.to_key();
-            let checkpoint = self
-                .upsert_committed::<A, Cmd>(&key, command, metadata)
-                .await?;
-            Ok(checkpoint.map(ConsistencyToken::new))
-        }
-    }
-
-    /// Execute a creation command and return an exact read-your-writes
-    /// [`ConsistencyToken`] for the resulting commit.
-    ///
-    /// The token-returning counterpart of [`create`](Self::create); see
-    /// [`update_tracked`](Self::update_tracked) for the read-your-writes
-    /// semantics. Returns `Ok(None)` when the command produced no events.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CommandError`] on the same conditions as
-    /// [`create`](Self::create).
-    #[allow(clippy::manual_async_fn, clippy::type_complexity)] // see `create`
-    pub fn create_tracked<'a, A, Cmd>(
-        &'a self,
-        id: &'a A::Id,
-        command: &'a Cmd,
-        metadata: &'a S::Metadata,
-    ) -> impl Future<
-        Output = Result<
-            Option<ConsistencyToken<S::Checkpoint>>,
-            CommandError<A::Error, S::Position, S::Error>,
-        >,
-    > + Send
-    + 'a
-    where
-        S: SubscribableStore,
-        A: Aggregate + HandleCreate<Cmd> + Send + 'a,
-        A::Id: StorageKey<S::Id> + Sync,
-        A::Event: EventKind + Serialize + Send + Sync,
-        Cmd: Sync,
-        S::Metadata: Clone,
-        M: AggregateSnapshots<S, A> + Sync,
-    {
-        async move {
-            let key = id.to_key();
-            let checkpoint = self
-                .create_committed::<A, Cmd>(&key, command, metadata)
-                .await?;
-            Ok(checkpoint.map(ConsistencyToken::new))
-        }
-    }
-
     /// Mint a global read-your-writes [`ConsistencyToken`] capturing the log's
     /// latest committed point, independent of any single write.
     ///
     /// For the common "wait for the write I just made" case, prefer the
-    /// one-shot [`update_tracked`](Self::update_tracked) /
-    /// [`upsert_tracked`](Self::upsert_tracked) /
-    /// [`create_tracked`](Self::create_tracked), which return a token bound to
+    /// one-shot [`tracked()`](Command::tracked), which returns a token bound to
     /// the commit. Reach for this method when there is no single write to hang
     /// a token on:
     ///
@@ -1176,7 +990,7 @@ where
     /// by frontiers across filtered-out events), so `wait_for` returns even
     /// when the captured point does not touch that projection's filter, rather
     /// than stalling. Because it is the global head, awaiting it may block on
-    /// unrelated concurrent writes — `update_tracked` avoids that. Returns
+    /// unrelated concurrent writes — `tracked()` avoids that. Returns
     /// `None` only when the store is empty.
     ///
     /// The returned token is [`Serialize`]/[`DeserializeOwned`]: return it to a
@@ -1205,55 +1019,6 @@ where
             .latest_checkpoint()
             .await?
             .map(ConsistencyToken::new))
-    }
-}
-
-impl<S, M> Repository<S, M>
-where
-    S: EventStore,
-{
-    /// Execute a command against an existing aggregate stream, retrying
-    /// automatically on concurrency conflicts.
-    ///
-    /// Returns the number of attempts made (1-based). Immediately surfaces any
-    /// non-concurrency error.
-    ///
-    /// # Errors
-    ///
-    /// Returns the last error if all retries are exhausted, or a
-    /// non-concurrency error on the first such failure.
-    #[allow(clippy::manual_async_fn, clippy::type_complexity)] // see `create`
-    pub fn update_with_retry<'a, A, Cmd>(
-        &'a self,
-        id: &'a A::Id,
-        command: &'a Cmd,
-        metadata: &'a S::Metadata,
-        max_retries: usize,
-    ) -> impl Future<Output = Result<usize, CommandError<A::Error, S::Position, S::Error>>> + Send + 'a
-    where
-        A: Aggregate + Handle<Cmd> + Send + 'a,
-        A::Id: StorageKey<S::Id> + Sync,
-        A::CreationEvent: ProjectionEvent,
-        A::Event: ProjectionEvent + EventKind + serde::Serialize + Send + Sync,
-        Cmd: Sync,
-        S::Metadata: Clone,
-        M: AggregateSnapshots<S, A> + Sync,
-    {
-        async move {
-            let key = id.to_key();
-            let mut attempt = 0;
-            loop {
-                attempt += 1;
-                match self
-                    .update_committed::<A, Cmd>(&key, command, metadata)
-                    .await
-                {
-                    Ok(_) => return Ok(attempt),
-                    Err(CommandError::Concurrency(_)) if attempt <= max_retries => {}
-                    Err(e) => return Err(e),
-                }
-            }
-        }
     }
 }
 

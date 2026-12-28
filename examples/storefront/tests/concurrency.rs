@@ -1,7 +1,7 @@
 //! Integration test for optimistic concurrency on `Product` reservations.
 //!
 //! A writer loads a stream version, a concurrent writer advances it, and the
-//! first writer's commit is rejected. `update_with_retry` then reloads fresh
+//! first writer's commit is rejected. `retry_conflicts` then reloads fresh
 //! state and succeeds.
 
 use sourcery::{
@@ -25,7 +25,7 @@ async fn optimistic_conflict_is_detected_then_resolved_by_retry() {
     let key = <ProductId as StorageKey<String>>::to_key(&product);
     let md = RequestContext::new("test");
 
-    repo.create::<Product, ListProduct>(
+    repo.create::<Product>(
         &product,
         &ListProduct {
             sku: "SKU-1".to_string(),
@@ -35,6 +35,7 @@ async fn optimistic_conflict_is_detected_then_resolved_by_retry() {
         },
         &md,
     )
+    .execute()
     .await
     .unwrap();
 
@@ -81,20 +82,19 @@ async fn optimistic_conflict_is_detected_then_resolved_by_retry() {
         "stale commit must be rejected"
     );
 
-    // The retry helper reloads fresh state and succeeds in a single attempt.
-    let attempts = repo
-        .update_with_retry::<Product, Reserve>(
-            &product,
-            &Reserve {
-                order_id: order_b,
-                quantity: 1,
-            },
-            &md,
-            3,
-        )
-        .await
-        .unwrap();
-    assert_eq!(attempts, 1);
+    // The retry helper reloads fresh state and succeeds.
+    repo.update::<Product>(
+        &product,
+        &Reserve {
+            order_id: order_b,
+            quantity: 1,
+        },
+        &md,
+    )
+    .retry_conflicts(3)
+    .execute()
+    .await
+    .unwrap();
 
     let product = repo
         .load::<Product>(&product)

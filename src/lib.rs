@@ -5,7 +5,7 @@
 pub use sourcery_core::test;
 pub use sourcery_core::{
     aggregate::{Aggregate, Apply, Create, Created, Handle, HandleCreate},
-    event,
+    command, event,
     event::DomainEvent,
     key::StorageKey,
     projection,

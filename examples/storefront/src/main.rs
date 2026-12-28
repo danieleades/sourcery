@@ -165,7 +165,9 @@ async fn happy_path(
     // and commits the reservations in reaction.
     let payment_id = PaymentId::for_order(order_id);
     let captured = repo
-        .update_tracked::<Payment, Capture>(&payment_id, &Capture, &RequestContext::new("gateway"))
+        .update::<Payment>(&payment_id, &Capture, &RequestContext::new("gateway"))
+        .tracked()
+        .execute()
         .await?;
     settle(reactor, captured).await?;
 
@@ -173,7 +175,7 @@ async fn happy_path(
     assert_eq!(order.status(), OrderStatus::Confirmed, "order confirmed");
 
     // Ship the confirmed order.
-    repo.update::<Order, ShipOrder>(
+    repo.update::<Order>(
         &order_id,
         &ShipOrder {
             carrier: "Royal Mail".to_string(),
@@ -181,6 +183,7 @@ async fn happy_path(
         },
         &RequestContext::new("warehouse"),
     )
+    .execute()
     .await?;
     println!("[happy] order confirmed, captured, and shipped");
     Ok(())
@@ -229,13 +232,15 @@ async fn payment_failure(
     // The gateway declines the authorized payment.
     let payment_id = PaymentId::for_order(order_id);
     let failed = repo
-        .update_tracked::<Payment, FailPayment>(
+        .update::<Payment>(
             &payment_id,
             &FailPayment {
                 reason: "card declined".to_string(),
             },
             &RequestContext::new("gateway"),
         )
+        .tracked()
+        .execute()
         .await?;
     settle(reactor, failed).await?;
 
@@ -256,12 +261,13 @@ async fn payment_failure(
 /// Replenish stock, retrying if another writer touches the product meanwhile.
 async fn replenish(repo: &AppRepo, catalogue: &Catalogue) -> Result<(), DynError> {
     println!("\n== replenishment ==");
-    repo.update_with_retry::<Product, Replenish>(
+    repo.update::<Product>(
         &catalogue.gadget,
         &Replenish { quantity: 20 },
         &RequestContext::new("warehouse"),
-        3,
     )
+    .retry_conflicts(3)
+    .execute()
     .await?;
     println!("[replenish] added 20 gadgets");
     Ok(())
@@ -375,7 +381,7 @@ async fn list_product(
     unit_price_cents: u64,
     actor: &RequestContext,
 ) -> Result<(), DynError> {
-    repo.create::<Product, ListProduct>(
+    repo.create::<Product>(
         &id,
         &ListProduct {
             sku: sku.to_string(),
@@ -385,6 +391,7 @@ async fn list_product(
         },
         actor,
     )
+    .execute()
     .await?;
     Ok(())
 }
@@ -397,7 +404,7 @@ async fn place_order(
     lines: Vec<OrderLine>,
 ) -> Result<Option<ConsistencyToken<u64>>, DynError> {
     let token = repo
-        .create_tracked::<Order, PlaceOrder>(
+        .create::<Order>(
             &order_id,
             &PlaceOrder {
                 customer_id: customer_id.clone(),
@@ -405,6 +412,8 @@ async fn place_order(
             },
             &RequestContext::new("storefront"),
         )
+        .tracked()
+        .execute()
         .await?;
     Ok(token)
 }
