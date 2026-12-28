@@ -1,0 +1,7 @@
+error: Missing field `kind`
+ --> tests/ui/fail/domain_event_missing_kind.rs:3:10
+  |
+3 | #[derive(DomainEvent)]
+  |          ^^^^^^^^^^^
+  |
+  = note: this error originates in the derive macro `DomainEvent` (in Nightly builds, run with -Z macro-backtrace for more info)

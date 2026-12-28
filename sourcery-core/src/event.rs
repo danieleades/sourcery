@@ -28,8 +28,7 @@ pub enum EventDecodeError<StoreError> {
 /// route stored bytes back to the correct type when rebuilding aggregates or
 /// projections.
 ///
-/// Most projects implement this trait by hand, but the `#[derive(Aggregate)]`
-/// macro generates it automatically for the aggregate event enums it creates.
+/// Derive it with `#[derive(DomainEvent)]` and `#[event(kind = "...")]`.
 pub trait DomainEvent {
     const KIND: &'static str;
 }

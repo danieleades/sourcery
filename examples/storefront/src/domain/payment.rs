@@ -30,7 +30,8 @@ fn default_currency() -> String {
 /// `currency` carries `#[serde(default)]`, so older events stored as
 /// `{ order_id, customer_id, amount_cents }` still deserialise (currency =
 /// `"USD"`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, DomainEvent)]
+#[event(kind = "store.payment.authorized")]
 pub struct PaymentAuthorized {
     pub order_id: OrderId,
     pub customer_id: CustomerId,
@@ -39,24 +40,18 @@ pub struct PaymentAuthorized {
     pub currency: String,
 }
 
-impl DomainEvent for PaymentAuthorized {
-    const KIND: &'static str = "store.payment.authorized";
-}
-
 /// Funds were captured.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, DomainEvent)]
+#[event(kind = "store.payment.captured")]
 pub struct PaymentCaptured {
     pub order_id: OrderId,
     pub customer_id: CustomerId,
     pub amount_cents: u64,
 }
 
-impl DomainEvent for PaymentCaptured {
-    const KIND: &'static str = "store.payment.captured";
-}
-
 /// Captured funds were refunded.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, DomainEvent)]
+#[event(kind = "store.payment.refunded")]
 pub struct PaymentRefunded {
     pub order_id: OrderId,
     pub customer_id: CustomerId,
@@ -64,19 +59,12 @@ pub struct PaymentRefunded {
     pub reason: String,
 }
 
-impl DomainEvent for PaymentRefunded {
-    const KIND: &'static str = "store.payment.refunded";
-}
-
 /// The payment failed (declined, expired authorisation, etc.).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, DomainEvent)]
+#[event(kind = "store.payment.failed")]
 pub struct PaymentFailed {
     pub order_id: OrderId,
     pub reason: String,
-}
-
-impl DomainEvent for PaymentFailed {
-    const KIND: &'static str = "store.payment.failed";
 }
 
 // ---------------------------------------------------------------------------

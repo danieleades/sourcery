@@ -64,24 +64,18 @@ impl Create<ProductRestocked> for Product {
 }
 
 // Pure domain events - no infrastructure data
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, DomainEvent)]
+#[event(kind = "inventory.product.restocked")]
 pub struct ProductRestocked {
     pub quantity: i64,
     pub unit_price_cents: i64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, DomainEvent)]
+#[event(kind = "inventory.product.adjusted")]
 pub struct InventoryAdjusted {
     pub quantity_delta: i64,
     pub reason: String,
-}
-
-impl DomainEvent for ProductRestocked {
-    const KIND: &'static str = "inventory.product.restocked";
-}
-
-impl DomainEvent for InventoryAdjusted {
-    const KIND: &'static str = "inventory.product.adjusted";
 }
 
 impl Apply<ProductRestocked> for Product {
@@ -225,23 +219,17 @@ impl Create<SaleCompleted> for Sale {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, DomainEvent)]
+#[event(kind = "sales.sale.completed")]
 pub struct SaleCompleted {
     pub quantity: i64,
     pub sale_price_cents: i64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, DomainEvent)]
+#[event(kind = "sales.sale.refunded")]
 pub struct SaleRefunded {
     pub amount_cents: i64,
-}
-
-impl DomainEvent for SaleCompleted {
-    const KIND: &'static str = "sales.sale.completed";
-}
-
-impl DomainEvent for SaleRefunded {
-    const KIND: &'static str = "sales.sale.refunded";
 }
 
 impl Apply<SaleCompleted> for Sale {

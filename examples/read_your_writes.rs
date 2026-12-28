@@ -15,22 +15,16 @@ use sourcery::{
     Projection, Repository, store::inmemory,
 };
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, DomainEvent)]
+#[event(kind = "account.opened")]
 pub struct AccountOpened {
     pub owner: String,
 }
 
-impl DomainEvent for AccountOpened {
-    const KIND: &'static str = "account.opened";
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, DomainEvent)]
+#[event(kind = "account.deposited")]
 pub struct FundsDeposited {
     pub amount: i64,
-}
-
-impl DomainEvent for FundsDeposited {
-    const KIND: &'static str = "account.deposited";
 }
 
 #[derive(Default, Serialize, Deserialize, Aggregate)]

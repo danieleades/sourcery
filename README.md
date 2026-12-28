@@ -26,12 +26,9 @@ Building blocks for pragmatic event-sourced systems in Rust.
 use sourcery::{Apply, DomainEvent, Handle};
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, DomainEvent)]
+#[event(kind = "bank.account.deposited")]
 pub struct FundsDeposited { pub amount_cents: i64 }
-
-impl DomainEvent for FundsDeposited {
-    const KIND: &'static str = "bank.account.deposited";
-}
 
 #[derive(Debug, Default, sourcery::Aggregate)]
 #[aggregate(id = String, error = String, events(FundsDeposited))]
