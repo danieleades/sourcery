@@ -79,7 +79,7 @@ Assert outcomes with these methods:
 .then_expect_error_eq(&AccountError::InsufficientFunds)
 ```
 
-Additional methods: `then_expect_error_message(substring)` for substring matching, `inspect_result()` to get the raw `Result` for custom assertions.
+Additional methods: `then_expect_error_message(substring)` for substring matching, `into_result()` to get the raw `Result` for custom assertions.
 
 ## Complete Test Suite Example
 

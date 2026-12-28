@@ -190,7 +190,7 @@ async fn event_for_filters_by_aggregate() {
 #[tokio::test]
 async fn load_surfaces_deserialization_error() {
     let store = inmemory::Store::new();
-    let mut repo = Repository::new(store);
+    let repo = Repository::new(store);
 
     // Inject malformed JSON data that won't deserialize to ValueAdded
     repo.inject_event(Counter::KIND, &"c1".to_string(), InvalidValueAdded, ())
@@ -705,7 +705,7 @@ impl ApplyProjection<TicketEvent> for Opened {
 
 #[tokio::test]
 async fn events_sharing_a_kind_reach_their_own_aggregates_handler() {
-    let mut repo = Repository::new(inmemory::Store::<String, ()>::new());
+    let repo = Repository::new(inmemory::Store::<String, ()>::new());
     repo.seed_events::<Door>(&"d1".to_string(), vec![DoorOpened { door: 7 }.into()])
         .await
         .unwrap();
@@ -778,7 +778,7 @@ impl ApplyProjection<DoorEvent> for Overlapping {
 
 #[tokio::test]
 async fn overlapping_filters_reach_each_handler_once() {
-    let mut repo = Repository::new(inmemory::Store::<String, ()>::new());
+    let repo = Repository::new(inmemory::Store::<String, ()>::new());
     for (id, door) in [("d1", 1), ("d2", 2)] {
         repo.seed_events::<Door>(&id.to_string(), vec![DoorOpened { door }.into()])
             .await

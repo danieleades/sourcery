@@ -214,7 +214,7 @@ impl ApplyProjection<PromotionApplied> for ProductSummary {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let store: inmemory::Store<String, ()> = inmemory::Store::new();
-    let mut repository = Repository::new(store);
+    let repository = Repository::new(store);
 
     let product_id = String::from("SKU-007");
     let sale_id = String::from("sale-123");
