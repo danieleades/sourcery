@@ -26,9 +26,7 @@
 //!
 //! #[test]
 //! fn cannot_subtract_more_than_balance() {
-//!     TestFramework::<Counter>::given(&[
-//!         CounterEvent::Added(ValueAdded { amount: 10 })
-//!     ])
+//!     TestFramework::<Counter>::given(Created::new(ValueAdded { amount: 10 }))
 //!     .when(&SubtractValue { amount: 20 })
 //!     .then_expect_error_message("insufficient value");
 //! }
@@ -60,7 +58,7 @@ use nonempty::NonEmpty;
 use thiserror::Error;
 
 use crate::{
-    aggregate::{Aggregate, Handle, HandleCreate},
+    aggregate::{Aggregate, Created, Handle, HandleCreate},
     repository::Repository,
     store::{CommitError, EventStore},
 };
@@ -267,25 +265,17 @@ impl<A: Aggregate> TestFramework<A> {
 
     /// Start a test scenario with previous events already applied.
     ///
-    /// The first event is applied via [`Aggregate::create`], then the
-    /// remaining events are applied in order with [`Aggregate::apply`]
-    /// before the command is executed.
-    ///
-    /// Pass an empty slice `&[]` to represent a stream that does not yet
-    /// exist. In that case, use [`when_create`](Self::when_create) to test
-    /// creation commands.
+    /// Use [`new`](Self::new) for a stream that does not exist yet.
     #[must_use]
-    pub fn given(events: &[A::Event]) -> Self {
-        let mut iter = events.iter();
-        let aggregate = iter.next().map(|first| {
-            let mut aggregate = A::create(first);
-            for event in iter {
-                aggregate.apply(event);
-            }
-            aggregate
-        });
-
-        Self { aggregate }
+    pub fn given(events: Created<A>) -> Self {
+        let Created { first, rest } = events;
+        let mut aggregate = A::create(&first);
+        for event in rest {
+            aggregate.apply(&event);
+        }
+        Self {
+            aggregate: Some(aggregate),
+        }
     }
 }
 
@@ -314,7 +304,13 @@ impl<A: Aggregate> TestFramework<A> {
             "cannot execute creation command: aggregate state already exists"
         );
 
-        let result = <A as HandleCreate<C>>::handle_create(command).map_err(Into::into);
+        let result = <A as HandleCreate<C>>::handle_create(command)
+            .map(|created| {
+                std::iter::once(created.first.into())
+                    .chain(created.rest)
+                    .collect()
+            })
+            .map_err(Into::into);
         TestResult { result }
     }
 
@@ -343,13 +339,19 @@ impl<A: Aggregate> TestFramework<A> {
     /// Add more events to the aggregate state before executing a command.
     ///
     /// Useful for building up complex state in multiple steps.
+    ///
+    /// # Panics
+    ///
+    /// Panics if no aggregate exists. Start with [`given`](Self::given).
     #[must_use]
+    #[track_caller]
     pub fn and(mut self, events: Vec<A::Event>) -> Self {
+        let aggregate = self
+            .aggregate
+            .as_mut()
+            .expect("cannot add events without aggregate state; start with given()");
         for event in events {
-            match self.aggregate.as_mut() {
-                Some(aggregate) => aggregate.apply(&event),
-                None => self.aggregate = Some(A::create(&event)),
-            }
+            aggregate.apply(&event);
         }
         self
     }
@@ -520,6 +522,7 @@ mod tests {
     }
 
     impl Aggregate for Counter {
+        type CreationEvent = CounterEvent;
         type Error = String;
         type Event = CounterEvent;
         type Id = String;
@@ -565,13 +568,13 @@ mod tests {
     impl HandleCreate<AddValue> for Counter {
         type HandleCreateError = Self::Error;
 
-        fn handle_create(command: &AddValue) -> Result<Vec<Self::Event>, Self::HandleCreateError> {
+        fn handle_create(command: &AddValue) -> Result<Created<Self>, Self::HandleCreateError> {
             if command.amount <= 0 {
                 return Err("amount must be positive".to_string());
             }
-            Ok(vec![CounterEvent::Added(ValueAdded {
+            Ok(Created::new(CounterEvent::Added(ValueAdded {
                 amount: command.amount,
-            })])
+            })))
         }
     }
 
@@ -602,28 +605,28 @@ mod tests {
 
     #[test]
     fn given_events_when_subtract_then_produces_event() {
-        CounterTest::given(&[CounterEvent::Added(ValueAdded { amount: 20 })])
+        CounterTest::given(Created::new(CounterEvent::Added(ValueAdded { amount: 20 })))
             .when(&SubtractValue { amount: 5 })
             .then_expect_events(&[CounterEvent::Subtracted(ValueSubtracted { amount: 5 })]);
     }
 
     #[test]
     fn given_insufficient_balance_when_subtract_then_error() {
-        CounterTest::given(&[CounterEvent::Added(ValueAdded { amount: 10 })])
+        CounterTest::given(Created::new(CounterEvent::Added(ValueAdded { amount: 10 })))
             .when(&SubtractValue { amount: 20 })
             .then_expect_error();
     }
 
     #[test]
     fn given_insufficient_balance_when_subtract_then_error_message() {
-        CounterTest::given(&[CounterEvent::Added(ValueAdded { amount: 10 })])
+        CounterTest::given(Created::new(CounterEvent::Added(ValueAdded { amount: 10 })))
             .when(&SubtractValue { amount: 20 })
             .then_expect_error_message("insufficient value");
     }
 
     #[test]
     fn given_events_and_more_events_when_command() {
-        CounterTest::given(&[CounterEvent::Added(ValueAdded { amount: 10 })])
+        CounterTest::given(Created::new(CounterEvent::Added(ValueAdded { amount: 10 })))
             .and(vec![CounterEvent::Added(ValueAdded { amount: 5 })])
             .when(&SubtractValue { amount: 12 })
             .then_expect_events(&[CounterEvent::Subtracted(ValueSubtracted { amount: 12 })]);
@@ -658,7 +661,7 @@ mod tests {
 
     #[test]
     fn no_op_command_produces_no_events() {
-        CounterTest::given(&[CounterEvent::Added(ValueAdded { amount: 10 })])
+        CounterTest::given(Created::new(CounterEvent::Added(ValueAdded { amount: 10 })))
             .when(&NoOp)
             .then_expect_no_events();
     }
@@ -751,6 +754,7 @@ mod repository_test_ext_tests {
     }
 
     impl Aggregate for Score {
+        type CreationEvent = ScoreEvent;
         type Error = String;
         type Event = ScoreEvent;
         type Id = String;

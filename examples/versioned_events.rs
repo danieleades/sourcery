@@ -21,7 +21,8 @@
 use serde::{Deserialize, Serialize};
 use serde_evolve::Versioned;
 use sourcery::{
-    Aggregate, Apply, Create, DomainEvent, Handle, HandleCreate, ProjectionEvent, Repository,
+    Aggregate, Apply, Create, Created, DomainEvent, Handle, HandleCreate, ProjectionEvent,
+    Repository,
     store::{EventFilter, EventStore, inmemory},
 };
 
@@ -337,16 +338,13 @@ impl Handle<PlaceOrder> for Order {
 impl HandleCreate<PlaceOrder> for Order {
     type HandleCreateError = Self::Error;
 
-    fn handle_create(command: &PlaceOrder) -> Result<Vec<Self::Event>, Self::HandleCreateError> {
-        Ok(vec![
-            OrderPlaced {
-                product_sku: command.product_sku.clone(),
-                quantity: command.quantity,
-                customer_id: command.customer_id.clone(),
-                delivery_address: command.delivery_address.clone(),
-            }
-            .into(),
-        ])
+    fn handle_create(command: &PlaceOrder) -> Result<Created<Self>, Self::HandleCreateError> {
+        Ok(Created::new(OrderPlaced {
+            product_sku: command.product_sku.clone(),
+            quantity: command.quantity,
+            customer_id: command.customer_id.clone(),
+            delivery_address: command.delivery_address.clone(),
+        }))
     }
 }
 

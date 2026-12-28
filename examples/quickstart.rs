@@ -7,8 +7,8 @@
 // ANCHOR: full_example
 use serde::{Deserialize, Serialize};
 use sourcery::{
-    Apply, ApplyProjection, Create, DomainEvent, EventContext, Handle, HandleCreate, Repository,
-    store::inmemory,
+    Apply, ApplyProjection, Create, Created, DomainEvent, EventContext, Handle, HandleCreate,
+    Repository, store::inmemory,
 };
 
 // ANCHOR: events
@@ -94,13 +94,10 @@ impl Handle<OpenAccount> for Account {
 impl HandleCreate<OpenAccount> for Account {
     type HandleCreateError = Self::Error;
 
-    fn handle_create(cmd: &OpenAccount) -> Result<Vec<Self::Event>, Self::HandleCreateError> {
-        Ok(vec![
-            AccountOpened {
-                initial_balance: cmd.initial_balance,
-            }
-            .into(),
-        ])
+    fn handle_create(cmd: &OpenAccount) -> Result<Created<Self>, Self::HandleCreateError> {
+        Ok(Created::new(AccountOpened {
+            initial_balance: cmd.initial_balance,
+        }))
     }
 }
 

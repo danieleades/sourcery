@@ -12,7 +12,7 @@
 //! existed still deserialise.
 
 use serde::{Deserialize, Serialize};
-use sourcery::{Aggregate, Apply, Create, DomainEvent, Handle, HandleCreate};
+use sourcery::{Aggregate, Apply, Create, Created, DomainEvent, Handle, HandleCreate};
 
 use super::ids::{CustomerId, OrderId, PaymentId};
 
@@ -211,19 +211,16 @@ pub struct FailPayment {
 impl HandleCreate<Authorize> for Payment {
     type HandleCreateError = PaymentError;
 
-    fn handle_create(command: &Authorize) -> Result<Vec<Self::Event>, Self::HandleCreateError> {
+    fn handle_create(command: &Authorize) -> Result<Created<Self>, Self::HandleCreateError> {
         if command.amount_cents == 0 {
             return Err(PaymentError::NonPositiveAmount);
         }
-        Ok(vec![
-            PaymentAuthorized {
-                order_id: command.order_id,
-                customer_id: command.customer_id.clone(),
-                amount_cents: command.amount_cents,
-                currency: command.currency.clone(),
-            }
-            .into(),
-        ])
+        Ok(Created::new(PaymentAuthorized {
+            order_id: command.order_id,
+            customer_id: command.customer_id.clone(),
+            amount_cents: command.amount_cents,
+            currency: command.currency.clone(),
+        }))
     }
 }
 
@@ -341,7 +338,7 @@ mod tests {
     #[test]
     fn capturing_an_authorized_payment_emits_captured() {
         let auth = authorized();
-        PaymentTest::given(&[auth.clone().into()])
+        PaymentTest::given(Created::new(auth.clone()))
             .when(&Capture)
             .then_expect_events(&[PaymentCaptured {
                 order_id: auth.order_id,
@@ -354,15 +351,11 @@ mod tests {
     #[test]
     fn capturing_twice_is_rejected() {
         let auth = authorized();
-        PaymentTest::given(&[
-            auth.clone().into(),
-            PaymentCaptured {
-                order_id: auth.order_id,
-                customer_id: auth.customer_id.clone(),
-                amount_cents: auth.amount_cents,
-            }
-            .into(),
-        ])
+        PaymentTest::given(Created::new(auth.clone()).and(PaymentCaptured {
+            order_id: auth.order_id,
+            customer_id: auth.customer_id.clone(),
+            amount_cents: auth.amount_cents,
+        }))
         .when(&Capture)
         .then_expect_error_eq(&PaymentError::InvalidTransition {
             action: "capture",
@@ -373,15 +366,11 @@ mod tests {
     #[test]
     fn refunding_a_captured_payment_emits_refunded() {
         let auth = authorized();
-        PaymentTest::given(&[
-            auth.clone().into(),
-            PaymentCaptured {
-                order_id: auth.order_id,
-                customer_id: auth.customer_id.clone(),
-                amount_cents: auth.amount_cents,
-            }
-            .into(),
-        ])
+        PaymentTest::given(Created::new(auth.clone()).and(PaymentCaptured {
+            order_id: auth.order_id,
+            customer_id: auth.customer_id.clone(),
+            amount_cents: auth.amount_cents,
+        }))
         .when(&Refund {
             reason: "returned".to_string(),
         })
@@ -396,7 +385,7 @@ mod tests {
 
     #[test]
     fn refunding_before_capture_is_rejected() {
-        PaymentTest::given(&[authorized().into()])
+        PaymentTest::given(Created::new(authorized()))
             .when(&Refund {
                 reason: "too soon".to_string(),
             })
@@ -409,7 +398,7 @@ mod tests {
     #[test]
     fn failing_an_authorized_payment_emits_failed() {
         let auth = authorized();
-        PaymentTest::given(&[auth.clone().into()])
+        PaymentTest::given(Created::new(auth.clone()))
             .when(&FailPayment {
                 reason: "declined".to_string(),
             })

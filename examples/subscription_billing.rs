@@ -31,8 +31,8 @@ use std::{collections::HashMap, fmt};
 
 use serde::{Deserialize, Serialize};
 use sourcery::{
-    Aggregate, Apply, ApplyProjection, Create, DomainEvent, EventContext, Handle, HandleCreate,
-    Projection, Repository, store::inmemory,
+    Aggregate, Apply, ApplyProjection, Create, Created, DomainEvent, EventContext, Handle,
+    HandleCreate, Projection, Repository, store::inmemory,
 };
 
 // =============================================================================
@@ -155,14 +155,11 @@ impl HandleCreate<StartSubscription> for Subscription {
 
     fn handle_create(
         command: &StartSubscription,
-    ) -> Result<Vec<Self::Event>, Self::HandleCreateError> {
-        Ok(vec![
-            SubscriptionStarted {
-                plan_name: command.plan_name.clone(),
-                activated_at: command.activated_at.clone(),
-            }
-            .into(),
-        ])
+    ) -> Result<Created<Self>, Self::HandleCreateError> {
+        Ok(Created::new(SubscriptionStarted {
+            plan_name: command.plan_name.clone(),
+            activated_at: command.activated_at.clone(),
+        }))
     }
 }
 
@@ -329,18 +326,15 @@ impl Handle<IssueInvoice> for Invoice {
 impl HandleCreate<IssueInvoice> for Invoice {
     type HandleCreateError = Self::Error;
 
-    fn handle_create(command: &IssueInvoice) -> Result<Vec<Self::Event>, Self::HandleCreateError> {
+    fn handle_create(command: &IssueInvoice) -> Result<Created<Self>, Self::HandleCreateError> {
         if command.amount_cents <= 0 {
             return Err(InvoiceError::AmountNotPositive);
         }
-        Ok(vec![
-            InvoiceIssued {
-                customer_id: command.customer_id.clone(),
-                amount_cents: command.amount_cents,
-                due_date: command.due_date.clone(),
-            }
-            .into(),
-        ])
+        Ok(Created::new(InvoiceIssued {
+            customer_id: command.customer_id.clone(),
+            amount_cents: command.amount_cents,
+            due_date: command.due_date.clone(),
+        }))
     }
 }
 

@@ -5,7 +5,7 @@
 pub use sourcery_core::test;
 pub use sourcery_core::{
     aggregate,
-    aggregate::{Aggregate, Apply, Create, Handle, HandleCreate},
+    aggregate::{Aggregate, Apply, Create, Created, Handle, HandleCreate},
     concurrency::ConcurrencyConflict,
     event,
     event::{DomainEvent, EventDecodeError, ProjectionEvent},

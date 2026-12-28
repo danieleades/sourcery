@@ -4,8 +4,8 @@
 
 use serde::{Deserialize, Serialize};
 use sourcery::{
-    Aggregate, Apply, ApplyProjection, Create, DomainEvent, EventContext, Handle, HandleCreate,
-    Projection, Repository, RunnerError,
+    Aggregate, Apply, ApplyProjection, Create, Created, DomainEvent, EventContext, Handle,
+    HandleCreate, Projection, Repository, RunnerError,
     repository::CommandError,
     store::{EventStore, NonEmpty, inmemory},
 };
@@ -68,13 +68,10 @@ impl Handle<AddItem> for Inventory {
 impl HandleCreate<AddItem> for Inventory {
     type HandleCreateError = Self::Error;
 
-    fn handle_create(command: &AddItem) -> Result<Vec<Self::Event>, Self::HandleCreateError> {
-        Ok(vec![
-            ItemAdded {
-                name: command.name.clone(),
-            }
-            .into(),
-        ])
+    fn handle_create(command: &AddItem) -> Result<Created<Self>, Self::HandleCreateError> {
+        Ok(Created::new(ItemAdded {
+            name: command.name.clone(),
+        }))
     }
 }
 
@@ -306,13 +303,10 @@ struct RecordNote {
 impl HandleCreate<RecordNote> for Notebook {
     type HandleCreateError = Self::Error;
 
-    fn handle_create(command: &RecordNote) -> Result<Vec<Self::Event>, Self::HandleCreateError> {
-        Ok(vec![
-            NoteRecorded {
-                text: command.text.clone(),
-            }
-            .into(),
-        ])
+    fn handle_create(command: &RecordNote) -> Result<Created<Self>, Self::HandleCreateError> {
+        Ok(Created::new(NoteRecorded {
+            text: command.text.clone(),
+        }))
     }
 }
 

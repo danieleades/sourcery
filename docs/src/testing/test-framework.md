@@ -16,11 +16,11 @@ cargo add --dev sourcery --features test-util
 ## Basic Usage
 
 ```rust,ignore
-use sourcery::test::TestFramework;
+use sourcery::{Created, test::TestFramework};
 
 #[test]
 fn deposit_increases_balance() {
-    TestFramework::<Account>::given(&[FundsDeposited { amount: 100 }.into()])
+    TestFramework::<Account>::given(Created::new(FundsDeposited { amount: 100 }))
         .when(&Deposit { amount: 50 })
         .then_expect_events(&[FundsDeposited { amount: 50 }.into()]);
 }
@@ -32,11 +32,11 @@ Set up initial state with `given(events)`:
 
 ```rust,ignore
 // With existing events
-TestFramework::<Account>::given(&[
-    AccountOpened { initial_balance: 100 }.into(),
-    FundsDeposited { amount: 100 }.into(),
-    FundsWithdrawn { amount: 30 }.into(),
-])  // Balance is now 70
+TestFramework::<Account>::given(
+    Created::new(AccountOpened { initial_balance: 0 })
+        .and(FundsDeposited { amount: 100 })
+        .and(FundsWithdrawn { amount: 30 }),
+)  // Balance is now 70
 
 // No stream yet
 TestFramework::<Account>::new()
@@ -95,10 +95,7 @@ fn opens_account() {
 
 #[test]
 fn rejects_overdraft() {
-    TestFramework::<Account>::given(&[
-        AccountOpened { initial_balance: 100 }.into(),
-        FundsDeposited { amount: 100 }.into(),
-    ])
+    TestFramework::<Account>::given(Created::new(AccountOpened { initial_balance: 100 }))
         .when(&Withdraw { amount: 150 })
         .then_expect_error_eq(&AccountError::InsufficientFunds);
 }

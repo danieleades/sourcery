@@ -47,16 +47,24 @@ pub trait Aggregate {
     /// Must match the `EventStore::Id` type used in the same repository.
     type Id;
 
+    /// The events that can start a stream.
+    ///
+    /// `#[derive(Aggregate)]` generates `{Struct}CreationEvent` from the types
+    /// in `create(...)`. Without `create(...)`, any event can start a stream,
+    /// and this is the same type as [`Event`](Self::Event).
+    type CreationEvent: Into<Self::Event>;
+
     /// Construct aggregate state from its very first event.
     ///
-    /// Called during event replay when no snapshot exists. The first event
-    /// in the stream is passed to `create` rather than `apply`, allowing
-    /// aggregates to initialise required fields without needing `Default`.
+    /// Called when a stream is created, and when loading one that has no
+    /// snapshot. The first event is passed to `create` rather than `apply`,
+    /// allowing aggregates to initialise required fields without needing
+    /// `Default`.
     ///
     /// When using `#[derive(Aggregate)]` with a `create(EventType)` attribute,
     /// this dispatches to your [`Create<E>`] implementation. Without the
     /// `create(...)` attribute it falls back to `Default::default()` + `apply`.
-    fn create(event: &Self::Event) -> Self;
+    fn create(event: &Self::CreationEvent) -> Self;
 
     /// Apply an event to update aggregate state.
     ///
@@ -157,13 +165,52 @@ pub trait Handle<C>: Aggregate {
 }
 // ANCHOR_END: handle_trait
 
+/// The events of a new stream, returned by [`HandleCreate`].
+///
+/// The first event is a [`CreationEvent`](Aggregate::CreationEvent), so a
+/// stream can't start with an event the aggregate can't be created from.
+///
+/// ```ignore
+/// Created::new(AccountOpened { owner }).and(FundsDeposited { amount })
+/// ```
+// ANCHOR: created
+pub struct Created<A: Aggregate> {
+    pub(crate) first: A::CreationEvent,
+    pub(crate) rest: Vec<A::Event>,
+}
+
+impl<A: Aggregate> Created<A> {
+    /// Start a stream with `event`.
+    pub fn new(event: impl Into<A::CreationEvent>) -> Self {
+        Self {
+            first: event.into(),
+            rest: Vec::new(),
+        }
+    }
+
+    /// Add another event, saved together with the first.
+    #[must_use]
+    pub fn and(mut self, event: impl Into<A::Event>) -> Self {
+        self.rest.push(event.into());
+        self
+    }
+}
+
+/// Add any number of events, saved together with the first.
+impl<A: Aggregate, E: Into<A::Event>> Extend<E> for Created<A> {
+    fn extend<I: IntoIterator<Item = E>>(&mut self, events: I) {
+        self.rest.extend(events.into_iter().map(Into::into));
+    }
+}
+// ANCHOR_END: created
+
 /// Entry point for creation command handling.
 ///
 /// `HandleCreate<C>` is used when the aggregate stream does not yet exist.
 /// It allows create commands to have their own validation logic and error
 /// type, which is converted into the aggregate's top-level error type.
 // ANCHOR: handle_create_trait
-pub trait HandleCreate<C>: Aggregate {
+pub trait HandleCreate<C>: Aggregate + Sized {
     /// Narrower error type for this specific creation command.
     ///
     /// Must convert into [`Aggregate::Error`] via `Into`. For simple cases,
@@ -176,6 +223,6 @@ pub trait HandleCreate<C>: Aggregate {
     ///
     /// Returns [`Self::HandleCreateError`](Self::HandleCreateError) if the
     /// command is invalid for a missing aggregate.
-    fn handle_create(command: &C) -> Result<Vec<Self::Event>, Self::HandleCreateError>;
+    fn handle_create(command: &C) -> Result<Created<Self>, Self::HandleCreateError>;
 }
 // ANCHOR_END: handle_create_trait

@@ -17,8 +17,8 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 use sourcery::{
-    Aggregate, Apply, ApplyProjection, Create, DomainEvent, EventContext, Handle, HandleCreate,
-    Repository,
+    Aggregate, Apply, ApplyProjection, Create, Created, DomainEvent, EventContext, Handle,
+    HandleCreate, Repository,
     snapshot::{SnapshotPolicy, inmemory::Store as InMemorySnapshotStore},
     store::inmemory,
 };
@@ -169,17 +169,14 @@ impl Handle<EarnPoints> for LoyaltyAccount {
 impl HandleCreate<EarnPoints> for LoyaltyAccount {
     type HandleCreateError = ZeroPoints;
 
-    fn handle_create(command: &EarnPoints) -> Result<Vec<Self::Event>, ZeroPoints> {
+    fn handle_create(command: &EarnPoints) -> Result<Created<Self>, ZeroPoints> {
         if command.amount == 0 {
             return Err(ZeroPoints);
         }
-        Ok(vec![
-            PointsEarned {
-                amount: command.amount,
-                reason: command.reason.clone(),
-            }
-            .into(),
-        ])
+        Ok(Created::new(PointsEarned {
+            amount: command.amount,
+            reason: command.reason.clone(),
+        }))
     }
 }
 
