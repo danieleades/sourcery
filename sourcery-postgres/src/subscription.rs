@@ -102,6 +102,9 @@ fn push_filter_predicate<'a, Id: Display>(
         if let Some(id) = &filter.aggregate_id {
             qb.push(" AND aggregate_id = ").push_bind(id.to_string());
         }
+        if let Some(after) = filter.after_position {
+            qb.push(" AND position > ").push_bind(after);
+        }
         qb.push(")");
     }
     qb.push(")");

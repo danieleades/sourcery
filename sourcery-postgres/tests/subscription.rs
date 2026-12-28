@@ -549,3 +549,18 @@ async fn projection_snapshot_does_not_skip_in_flight_event() {
         .unwrap();
     assert_eq!(seen.0, ["settled", "slow", "fast"]);
 }
+
+#[tokio::test]
+async fn load_checkpointed_honours_filter_position() {
+    let db = TestDb::new().await;
+    let store: Store<Uuid, TestMetadata> = Store::new(db.pool.clone());
+    store.migrate().await.unwrap();
+    let (first, _) = raw_insert(&db.pool, Uuid::new_v4(), "first").await;
+    let (second, _) = raw_insert(&db.pool, Uuid::new_v4(), "second").await;
+
+    let filters = event_filters().map(|filter| filter.after(first));
+    let loaded = store.load_checkpointed(&filters, None).await.unwrap();
+
+    let positions: Vec<i64> = loaded.events.iter().map(|e| e.event.position).collect();
+    assert_eq!(positions, [second]);
+}
