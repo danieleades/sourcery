@@ -69,6 +69,8 @@ pub enum LifecycleError {
 }
 
 /// Error type for command execution.
+///
+/// Implements [`std::error::Error`] if `AggregateError` does.
 #[derive(Debug, Error)]
 pub enum CommandError<AggregateError, Position, StoreError>
 where
@@ -76,7 +78,7 @@ where
     StoreError: std::error::Error + 'static,
 {
     #[error("aggregate rejected command: {0}")]
-    Aggregate(AggregateError),
+    Aggregate(#[source] AggregateError),
     #[error(transparent)]
     Lifecycle(LifecycleError),
     /// Another writer appended to the stream after it was loaded.
@@ -1274,16 +1276,25 @@ mod tests {
 
     #[test]
     fn command_error_display_mentions_aggregate() {
+        // The error can be any type that implements `Display`.
         let error: CommandError<String, u64, io::Error> =
             CommandError::Aggregate("invalid state".to_string());
-        let msg = error.to_string();
-        assert!(msg.contains("aggregate rejected command"));
-        assert!(error.source().is_none());
+        assert_eq!(
+            error.to_string(),
+            "aggregate rejected command: invalid state"
+        );
+    }
+
+    #[test]
+    fn command_error_aggregate_has_source() {
+        let error: CommandError<io::Error, u64, io::Error> =
+            CommandError::Aggregate(io::Error::other("invalid state"));
+        assert_eq!(error.source().unwrap().to_string(), "invalid state");
     }
 
     #[test]
     fn command_error_store_has_source() {
-        let error: CommandError<String, u64, io::Error> =
+        let error: CommandError<io::Error, u64, io::Error> =
             CommandError::Store(io::Error::other("store error"));
         assert!(error.source().is_some());
     }
@@ -1294,7 +1305,7 @@ mod tests {
             expected: Some(1u64),
             actual: Some(2u64),
         };
-        let error: CommandError<String, u64, io::Error> = CommandError::Concurrency(conflict);
+        let error: CommandError<io::Error, u64, io::Error> = CommandError::Concurrency(conflict);
         let msg = error.to_string();
         assert!(msg.contains("concurrency conflict"));
         assert!(error.source().is_none());
@@ -1316,13 +1327,13 @@ mod tests {
     fn command_error_lifecycle_propagates_inner_message() {
         // #[error(transparent)] means the outer message equals the inner one.
         let inner = LifecycleError::AggregateNotFound;
-        let error: CommandError<String, u64, io::Error> = CommandError::Lifecycle(inner);
+        let error: CommandError<io::Error, u64, io::Error> = CommandError::Lifecycle(inner);
         assert_eq!(error.to_string(), inner.to_string());
     }
 
     #[test]
     fn command_error_projection_has_source() {
-        let error: CommandError<String, u64, io::Error> = CommandError::Projection(
+        let error: CommandError<io::Error, u64, io::Error> = CommandError::Projection(
             crate::projection::ProjectionError::Store(io::Error::other("store error")),
         );
         assert!(error.to_string().contains("rebuild aggregate"));

@@ -34,7 +34,12 @@ pub trait Aggregate {
     ///
     /// Individual [`Handle<C>`] and [`HandleCreate<C>`] implementations may
     /// define narrower `HandleError` / `HandleCreateError` types that convert
-    /// into this via `Into`.
+    /// into this via `Into`. Use [`Infallible`](std::convert::Infallible) if no
+    /// command can be rejected.
+    ///
+    /// This can be any type, but
+    /// [`CommandError`](crate::repository::CommandError) only implements
+    /// [`std::error::Error`] if this does.
     type Error;
 
     /// The aggregate instance identifier type.
@@ -127,7 +132,7 @@ pub trait Apply<E> {
 ///
 ///     fn handle(&self, command: &DepositFunds) -> Result<Vec<Self::Event>, Self::HandleError> {
 ///         if command.amount <= 0 {
-///             return Err("amount must be positive".into());
+///             return Err(AccountError::AmountNotPositive);
 ///         }
 ///         Ok(vec![FundsDeposited { amount: command.amount }.into()])
 ///     }

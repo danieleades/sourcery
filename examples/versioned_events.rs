@@ -231,8 +231,18 @@ pub struct OrderCancelled {
 // Order Aggregate
 // =============================================================================
 
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum OrderError {
+    #[error("order already exists")]
+    AlreadyExists,
+    #[error("order cannot be shipped")]
+    CannotShip,
+    #[error("order cannot be cancelled")]
+    CannotCancel,
+}
+
 #[derive(Default, Serialize, Deserialize, Aggregate)]
-#[aggregate(id = String, error = String, events(OrderPlaced, OrderShipped, OrderCancelled), create(OrderPlaced))]
+#[aggregate(id = String, error = OrderError, events(OrderPlaced, OrderShipped, OrderCancelled), create(OrderPlaced))]
 pub struct Order {
     items: Vec<OrderItem>,
     customer_id: Option<String>,
@@ -310,7 +320,7 @@ impl Handle<PlaceOrder> for Order {
 
     fn handle(&self, command: &PlaceOrder) -> Result<Vec<Self::Event>, Self::Error> {
         if !self.items.is_empty() {
-            return Err("Order already exists".to_string());
+            return Err(OrderError::AlreadyExists);
         }
         Ok(vec![
             OrderPlaced {
@@ -345,7 +355,7 @@ impl Handle<ShipOrder> for Order {
 
     fn handle(&self, command: &ShipOrder) -> Result<Vec<Self::Event>, Self::Error> {
         if self.status != OrderStatus::Pending {
-            return Err("Order cannot be shipped".to_string());
+            return Err(OrderError::CannotShip);
         }
         Ok(vec![
             OrderShipped {
@@ -361,7 +371,7 @@ impl Handle<CancelOrder> for Order {
 
     fn handle(&self, command: &CancelOrder) -> Result<Vec<Self::Event>, Self::Error> {
         if self.status != OrderStatus::Pending {
-            return Err("Order cannot be cancelled".to_string());
+            return Err(OrderError::CannotCancel);
         }
         Ok(vec![
             OrderCancelled {

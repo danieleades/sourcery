@@ -8,7 +8,7 @@
 use sourcery::Aggregate;
 
 #[derive(Debug, Default, Aggregate)]
-#[aggregate(id = String, error = String, events(FundsDeposited, FundsWithdrawn))]
+#[aggregate(id = String, error = AccountError, events(FundsDeposited, FundsWithdrawn))]
 pub struct Account {
     balance: i64,
 }
@@ -25,7 +25,7 @@ Then add:
 | Attribute | Required | Description |
 |-----------|----------|-------------|
 | `id = Type` | Yes | Aggregate identifier type |
-| `error = Type` | Yes | Error type for command handling |
+| `error = Type` | Yes | Why commands are rejected. `CommandError` implements `std::error::Error` only if this does. Use `Infallible` if they never are |
 | `events(E1, E2, ...)` | Yes | Event types this aggregate produces |
 | `kind = "name"` | No | Aggregate type identifier (default: kebab-case struct name) |
 | `create(E1, E2, ...)` | No | Events that may start a stream, handled by `Create<E>` (default: `Default` plus `Apply`) |
@@ -41,7 +41,7 @@ Then add:
 #[aggregate(
     kind = "bank-account",
     id = String,
-    error = String,
+    error = AccountError,
     events(FundsDeposited)
 )]
 pub struct Account { /* ... */ }
@@ -54,7 +54,7 @@ pub struct Account { /* ... */ }
 #[aggregate(
     event_enum = "BankEvent",
     id = String,
-    error = String,
+    error = AccountError,
     events(FundsDeposited)
 )]
 pub struct Account { /* ... */ }
@@ -66,7 +66,7 @@ pub struct Account { /* ... */ }
 #[derive(Aggregate)]
 #[aggregate(
     id = String,
-    error = String,
+    error = AccountError,
     events(FundsDeposited),
     derives(Debug, PartialEq)
 )]
