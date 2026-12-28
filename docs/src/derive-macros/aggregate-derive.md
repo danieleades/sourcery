@@ -27,7 +27,8 @@ Then add:
 | `id = Type` | Yes | Aggregate identifier type |
 | `error = Type` | Yes | Error type for command handling |
 | `events(E1, E2, ...)` | Yes | Event types this aggregate produces |
-| `kind = "name"` | No | Aggregate type identifier (default: lowercase struct name) |
+| `kind = "name"` | No | Aggregate type identifier (default: kebab-case struct name) |
+| `create(E1, E2, ...)` | No | Events that may start a stream, handled by `Create<E>` (default: `Default` plus `Apply`) |
 | `event_enum = "Name"` | No | Generated enum name (default: `{Struct}Event`) |
 | `derives(T1, T2, ...)` | No | Additional derives for generated event enum (always includes `Clone`) |
 
