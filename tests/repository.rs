@@ -527,6 +527,7 @@ impl SabotageStore {
 }
 
 impl EventStore for SabotageStore {
+    type Checkpoint = u64;
     type Data = JsonValue;
     type Error = inmemory::InMemoryError;
     type Id = String;
@@ -557,7 +558,9 @@ impl EventStore for SabotageStore {
         aggregate_id: &'a String,
         events: NonEmpty<E>,
         _metadata: &'a (),
-    ) -> impl Future<Output = Result<Committed<u64>, CommitError<inmemory::InMemoryError>>> + Send + 'a
+    ) -> impl Future<Output = Result<Committed<u64, u64>, CommitError<inmemory::InMemoryError>>>
+    + Send
+    + 'a
     where
         E: EventKind + Serialize + Send + Sync + 'a,
         (): Clone,
@@ -574,7 +577,7 @@ impl EventStore for SabotageStore {
         events: NonEmpty<E>,
         _metadata: &'a (),
     ) -> impl Future<
-        Output = Result<Committed<u64>, OptimisticCommitError<u64, inmemory::InMemoryError>>,
+        Output = Result<Committed<u64, u64>, OptimisticCommitError<u64, inmemory::InMemoryError>>,
     > + Send
     + 'a
     where

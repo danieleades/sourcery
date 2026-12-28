@@ -215,8 +215,6 @@ where
     <Id as FromStr>::Err: std::error::Error + Send + Sync + 'static,
     M: Serialize + serde::de::DeserializeOwned + Clone + Send + Sync + 'static,
 {
-    type Checkpoint = Watermark;
-
     fn subscribe(
         &self,
         filters: &[EventFilter<Self::Id, Self::Position>],
@@ -359,22 +357,6 @@ where
         Ok(row.map(|row| Watermark {
             xid: row.get("xid"),
             position: row.get("position"),
-        }))
-    }
-
-    async fn checkpoint_for_position(
-        &self,
-        position: &Self::Position,
-    ) -> Result<Option<Self::Checkpoint>, Self::Error> {
-        // `position` is the global `BIGSERIAL PRIMARY KEY`, so this is a single
-        // point lookup of the writing transaction's id.
-        let row = sqlx::query("SELECT xid FROM es_events WHERE position = $1")
-            .bind(position)
-            .fetch_optional(&self.pool)
-            .await?;
-        Ok(row.map(|row| Watermark {
-            xid: row.get("xid"),
-            position: *position,
         }))
     }
 }

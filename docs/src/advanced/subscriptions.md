@@ -153,14 +153,14 @@ Not all stores support push notifications. The `SubscribableStore` trait extends
 {{#include ../../../sourcery-core/src/subscription.rs:subscribable_store_trait}}
 ```
 
-The cursor is a store-defined `Checkpoint`, not an `EventStore::Position`. `Position` is the per-stream version used for optimistic concurrency; `Checkpoint` orders events for *delivery* and is gap-free for resumption. Delivery is at-least-once and strictly increasing in checkpoint — the subscription loop deduplicates by checkpoint, so handlers must be idempotent.
+The cursor is `EventStore::Checkpoint`, not an `EventStore::Position`. `Position` is the per-stream version used for optimistic concurrency; `Checkpoint` orders events for *delivery* and is gap-free for resumption. Delivery is at-least-once and strictly increasing in checkpoint — the subscription loop deduplicates by checkpoint, so handlers must be idempotent.
 
 Each stream item is a `Delivery`:
 
 - `Delivery::Event` — a filter-matching event at its delivery checkpoint.
 - `Delivery::Frontier` — no event, just a stable global checkpoint through which the store guarantees no further matching event will arrive. Frontiers let a subscription advance a *global* progress cursor across events it filters out; this is what makes [read-your-writes](#read-your-writes-consistency) resolve for writes that don't touch the projection. Stores that can't cheaply compute a frontier may omit it.
 
-`latest_checkpoint` returns the newest committed checkpoint across *all* events, ignoring filters; it backs [`consistency_token`](#minting-a-token-without-a-write-consistency_token). `checkpoint_for_position` maps a just-committed position to its *exact* checkpoint, which is how the `*_tracked` command methods mint a token bound to a single write rather than the global head.
+`latest_checkpoint` returns the newest committed checkpoint across *all* events, ignoring filters; it backs [`consistency_token`](#minting-a-token-without-a-write-consistency_token). Every commit also returns the checkpoint of its last event, which is how the `*_tracked` command methods mint a token bound to a single write rather than the global head.
 
 Both built-in stores implement the trait:
 

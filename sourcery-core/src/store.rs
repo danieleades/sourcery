@@ -20,6 +20,7 @@
 use std::future::Future;
 
 pub use nonempty::NonEmpty;
+use serde::{Serialize, de::DeserializeOwned};
 use thiserror::Error;
 
 use crate::concurrency::ConcurrencyConflict;
@@ -194,9 +195,12 @@ where
 
 /// Successful commit of events to a stream.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Committed<Pos> {
+pub struct Committed<Pos, Checkpoint> {
     /// Position of the last event written in the batch.
     pub last_position: Pos,
+    /// Checkpoint of the last event written in the batch. A subscription that
+    /// has reached it has seen the whole batch.
+    pub checkpoint: Checkpoint,
 }
 
 /// A vector of stored events loaded from an event store.
@@ -230,6 +234,16 @@ pub trait EventStore: Send + Sync {
     /// Must be `Clone + PartialEq` to support optimistic concurrency.
     /// Use `()` if ordering is not needed.
     type Position: Clone + PartialEq + std::fmt::Debug + Send + Sync + 'static;
+
+    /// Opaque, ordered cursor for [subscriptions], which is not the same as
+    /// [`Position`](Self::Position). Use `()` if the store doesn't support
+    /// them.
+    ///
+    /// Checkpoints must increase in the order events are delivered, so that a
+    /// subscriber can deduplicate and resume using a single value.
+    ///
+    /// [subscriptions]: crate::subscription::SubscribableStore
+    type Checkpoint: Clone + Ord + Serialize + DeserializeOwned + Send + Sync + 'static;
 
     /// Store-specific error type.
     type Error: std::error::Error + Send + Sync + 'static;
@@ -281,13 +295,17 @@ pub trait EventStore: Send + Sync {
     ///
     /// Returns [`CommitError::Serialization`] if an event fails to serialise,
     /// or [`CommitError::Store`] if persistence fails.
+    #[allow(clippy::type_complexity)]
     fn commit_events<'a, E>(
         &'a self,
         aggregate_kind: &'a str,
         aggregate_id: &'a Self::Id,
         events: NonEmpty<E>,
         metadata: &'a Self::Metadata,
-    ) -> impl Future<Output = Result<Committed<Self::Position>, CommitError<Self::Error>>> + Send + 'a
+    ) -> impl Future<
+        Output = Result<Committed<Self::Position, Self::Checkpoint>, CommitError<Self::Error>>,
+    > + Send
+    + 'a
     where
         E: crate::event::EventKind + serde::Serialize + Send + Sync + 'a,
         Self::Metadata: Clone;
@@ -316,7 +334,7 @@ pub trait EventStore: Send + Sync {
         metadata: &'a Self::Metadata,
     ) -> impl Future<
         Output = Result<
-            Committed<Self::Position>,
+            Committed<Self::Position, Self::Checkpoint>,
             OptimisticCommitError<Self::Position, Self::Error>,
         >,
     > + Send

@@ -59,6 +59,8 @@ pub struct PostgresEventStore {
 impl EventStore for PostgresEventStore {
     type Id = String;
     type Position = i64;
+    // `()` until the store supports subscriptions
+    type Checkpoint = ();
     type Error = sqlx::Error;
     type Metadata = serde_json::Value;
     type Data = serde_json::Value;
@@ -91,14 +93,14 @@ impl EventStore for PostgresEventStore {
         aggregate_id: &'a Self::Id,
         events: NonEmpty<E>,
         metadata: &'a Self::Metadata,
-    ) -> impl Future<Output = Result<Committed<Self::Position>, CommitError<Self::Error>>> + Send + 'a
+    ) -> impl Future<Output = Result<Committed<Self::Position, Self::Checkpoint>, CommitError<Self::Error>>> + Send + 'a
     where
         E: EventKind + serde::Serialize + Send + Sync + 'a,
         Self::Metadata: Clone,
     {
         async move {
             // Serialize each event with e.kind() and serde_json::to_value(e)
-            // INSERT atomically, return Committed { last_position }
+            // INSERT atomically, return Committed { last_position, checkpoint }
             todo!()
         }
     }
@@ -110,7 +112,7 @@ impl EventStore for PostgresEventStore {
         expected_version: Option<Self::Position>,
         events: NonEmpty<E>,
         metadata: &'a Self::Metadata,
-    ) -> impl Future<Output = Result<Committed<Self::Position>, OptimisticCommitError<Self::Position, Self::Error>>> + Send + 'a
+    ) -> impl Future<Output = Result<Committed<Self::Position, Self::Checkpoint>, OptimisticCommitError<Self::Position, Self::Error>>> + Send + 'a
     where
         E: EventKind + serde::Serialize + Send + Sync + 'a,
         Self::Metadata: Clone,
