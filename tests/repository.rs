@@ -652,7 +652,7 @@ impl EventStore for SabotageStore {
 #[tokio::test]
 async fn per_aggregate_ids_share_one_string_store() {
     let store = inmemory::Store::<String, ()>::new();
-    let repo = Repository::new(store).without_concurrency_checking();
+    let repo = Repository::new(store);
 
     let product_id = ProductId("42".to_string());
     let order_id = OrderId(42);
@@ -768,7 +768,7 @@ impl ApplyProjection<OrderEvent> for OrderSummary {
 #[tokio::test]
 async fn scoped_projection_over_newtype_keyed_aggregate() {
     let store = inmemory::Store::<String, ()>::new();
-    let repo = Repository::new(store).without_concurrency_checking();
+    let repo = Repository::new(store);
 
     let target = OrderId(1);
     let other = OrderId(2);
@@ -890,9 +890,7 @@ async fn per_aggregate_ids_share_snapshot_store() {
 async fn saves_snapshot_and_exposes_snapshot_store() {
     let store = inmemory::Store::new();
     let snapshots = InMemorySnapshotStore::<u64>::always();
-    let repo = Repository::new(store)
-        .with_snapshots(snapshots)
-        .without_concurrency_checking();
+    let repo = Repository::new(store).with_snapshots(snapshots);
 
     let id = "c1".to_string();
     repo.create::<Counter, AddValue>(&id, &AddValue { amount: 5 }, &())
@@ -911,9 +909,7 @@ async fn saves_snapshot_and_exposes_snapshot_store() {
 async fn no_events_does_not_persist_or_snapshot() {
     let store = inmemory::Store::new();
     let snapshots = InMemorySnapshotStore::<u64>::always();
-    let repo = Repository::new(store)
-        .with_snapshots(snapshots)
-        .without_concurrency_checking();
+    let repo = Repository::new(store).with_snapshots(snapshots);
 
     let id = "c1".to_string();
     repo.create::<Counter, NoOp>(&id, &NoOp, &()).await.unwrap();
@@ -937,9 +933,7 @@ async fn no_events_does_not_persist_or_snapshot() {
 #[tokio::test]
 async fn snapshot_load_failure_falls_back_to_full_replay() {
     let store = inmemory::Store::new();
-    let repo = Repository::new(store)
-        .with_snapshots(FailingLoadSnapshotStore)
-        .without_concurrency_checking();
+    let repo = Repository::new(store).with_snapshots(FailingLoadSnapshotStore);
 
     let id = "c1".to_string();
     repo.create::<Counter, AddValue>(&id, &AddValue { amount: 10 }, &())
@@ -954,9 +948,7 @@ async fn snapshot_load_failure_falls_back_to_full_replay() {
 #[tokio::test]
 async fn corrupt_snapshot_ignores_error() {
     let store = inmemory::Store::new();
-    let repo = Repository::new(store)
-        .with_snapshots(CorruptSnapshotStore)
-        .without_concurrency_checking();
+    let repo = Repository::new(store).with_snapshots(CorruptSnapshotStore);
 
     repo.create::<Counter, AddValue>(&"c1".to_string(), &AddValue { amount: 1 }, &())
         .await
@@ -1002,7 +994,7 @@ async fn retry_surfaces_non_concurrency_errors() {
 #[tokio::test]
 async fn upsert_creates_when_stream_does_not_exist() {
     let store = inmemory::Store::new();
-    let repo = Repository::new(store).without_concurrency_checking();
+    let repo = Repository::new(store);
     let id = "c1".to_string();
 
     repo.upsert::<Counter, AddValue>(&id, &AddValue { amount: 5 }, &())
@@ -1016,7 +1008,7 @@ async fn upsert_creates_when_stream_does_not_exist() {
 #[tokio::test]
 async fn upsert_updates_when_stream_already_exists() {
     let store = inmemory::Store::new();
-    let repo = Repository::new(store).without_concurrency_checking();
+    let repo = Repository::new(store);
     let id = "c1".to_string();
 
     repo.create::<Counter, AddValue>(&id, &AddValue { amount: 3 }, &())
@@ -1048,7 +1040,7 @@ async fn load_consults_snapshot_store() {
 async fn load_projection_with_snapshot_stores_and_resumes_from_snapshot() {
     let store = inmemory::Store::<String, ()>::new();
     let snapshots = InMemorySnapshotStore::<u64>::always();
-    let repo = Repository::new(store).without_concurrency_checking();
+    let repo = Repository::new(store);
 
     let id = "c1".to_string();
     repo.create::<Counter, AddValue>(&id, &AddValue { amount: 3 }, &())

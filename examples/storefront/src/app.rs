@@ -7,7 +7,7 @@
 
 use sourcery::{
     Repository,
-    repository::OptimisticSnapshotRepository,
+    repository::SnapshotRepository,
     store::{EventStore, inmemory},
 };
 
@@ -25,7 +25,7 @@ pub type AppError = <AppStore as EventStore>::Error;
 pub type AppSnapshots = sourcery::snapshot::inmemory::Store<u64>;
 
 /// The application repository: optimistic concurrency, snapshot-backed.
-pub type AppRepo = OptimisticSnapshotRepository<AppStore, AppSnapshots>;
+pub type AppRepo = SnapshotRepository<AppStore, AppSnapshots>;
 
 /// Build a fresh repository over an empty store.
 #[must_use]

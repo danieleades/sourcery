@@ -83,8 +83,7 @@ tests/
 
 `#[derive(Aggregate)]` and `#[derive(Projection)]`; `Apply` / `Create` /
 `Handle` / `HandleCreate`; per-aggregate typed ids via `StorageKey`; optimistic
-concurrency with `update_with_retry`; an `Unchecked` repository view for
-idempotent replenishment; aggregate and projection snapshots; on-demand
+concurrency with `update_with_retry`; aggregate and projection snapshots; on-demand
 projection loading and snapshot-backed projection loading; live subscriptions
 (`subscribe`, `updates`, `current`, `wait_for`); a checkpointed reactor
 (`react`, `with_checkpoints`, `wait_for`) with compensation; read-your-writes

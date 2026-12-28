@@ -32,7 +32,7 @@
 //! See the [quickstart example](https://github.com/danieleades/sourcery/blob/main/examples/quickstart.rs)
 //! for a complete working example.
 
-use std::{collections::HashMap, convert::Infallible, marker::PhantomData};
+use std::{collections::HashMap, convert::Infallible};
 
 use nonempty::NonEmpty;
 use serde::{Serialize, de::DeserializeOwned};
@@ -40,16 +40,13 @@ use thiserror::Error;
 
 use crate::{
     aggregate::{Aggregate, Handle, HandleCreate},
-    concurrency::{ConcurrencyConflict, ConcurrencyStrategy, Optimistic, Unchecked},
+    concurrency::ConcurrencyConflict,
     event::{EventKind, ProjectionEvent},
     key::StorageKey,
     projection::{Projection, ProjectionError},
     reactor::{Reactor, ReactorBuilder},
     snapshot::{OfferSnapshotError, Snapshot, SnapshotOffer, SnapshotStore},
-    store::{
-        CommitError, EventFilter, EventStore, GloballyOrderedStore, OptimisticCommitError,
-        StoredEvents,
-    },
+    store::{EventFilter, EventStore, GloballyOrderedStore, OptimisticCommitError, StoredEvents},
     subscription::{ConsistencyToken, SubscribableStore, SubscriptionBuilder},
 };
 
@@ -73,11 +70,11 @@ pub enum LifecycleError {
     AggregateAlreadyExists,
 }
 
-/// Error type for command execution across all repository modes.
+/// Error type for command execution.
 #[derive(Debug, Error)]
-pub enum CommandError<AggregateError, ConcurrencyError, StoreError, SnapshotError>
+pub enum CommandError<AggregateError, Position, StoreError, SnapshotError>
 where
-    ConcurrencyError: std::error::Error + 'static,
+    Position: std::fmt::Debug + 'static,
     StoreError: std::error::Error + 'static,
     SnapshotError: std::error::Error + 'static,
 {
@@ -85,43 +82,15 @@ where
     Aggregate(AggregateError),
     #[error(transparent)]
     Lifecycle(LifecycleError),
+    /// Another writer appended to the stream after it was loaded.
     #[error(transparent)]
-    Concurrency(ConcurrencyError),
+    Concurrency(ConcurrencyConflict<Position>),
     #[error("failed to rebuild aggregate state: {0}")]
     Projection(#[source] ProjectionError<StoreError>),
     #[error("failed to persist events: {0}")]
     Store(#[source] StoreError),
     #[error("snapshot operation failed: {0}")]
     Snapshot(#[source] SnapshotError),
-}
-
-#[doc(hidden)]
-pub enum CommitPolicyError<C, S> {
-    /// Commit failed due to optimistic version mismatch.
-    Concurrency(C),
-    /// Commit failed due to store or serialisation error.
-    Store(S),
-}
-
-#[doc(hidden)]
-pub trait CommitPolicy<S: EventStore>: private::Sealed {
-    /// Concurrency error emitted by this commit strategy.
-    type ConcurrencyError: std::error::Error + 'static;
-
-    /// Persist a batch of events with strategy-specific concurrency handling.
-    fn commit<E>(
-        store: &S,
-        kind: &str,
-        id: &S::Id,
-        expected: Option<S::Position>,
-        events: NonEmpty<E>,
-        metadata: &S::Metadata,
-    ) -> impl std::future::Future<
-        Output = Result<S::Position, CommitPolicyError<Self::ConcurrencyError, S::Error>>,
-    > + Send
-    where
-        E: EventKind + Serialize + Send + Sync,
-        S::Metadata: Clone;
 }
 
 #[doc(hidden)]
@@ -351,76 +320,8 @@ mod private {
     /// Sealed marker used to constrain type-state policies.
     pub trait Sealed {}
 
-    impl Sealed for crate::concurrency::Unchecked {}
-    impl Sealed for crate::concurrency::Optimistic {}
     impl<Pos> Sealed for crate::snapshot::NoSnapshots<Pos> {}
     impl<SS> Sealed for super::Snapshots<SS> {}
-}
-
-impl<S> CommitPolicy<S> for Unchecked
-where
-    S: EventStore,
-{
-    type ConcurrencyError = Infallible;
-
-    async fn commit<E>(
-        store: &S,
-        kind: &str,
-        id: &S::Id,
-        _expected: Option<S::Position>,
-        events: NonEmpty<E>,
-        metadata: &S::Metadata,
-    ) -> Result<S::Position, CommitPolicyError<Self::ConcurrencyError, S::Error>>
-    where
-        E: EventKind + Serialize + Send + Sync,
-        S::Metadata: Clone,
-    {
-        let committed = store
-            .commit_events(kind, id, events, metadata)
-            .await
-            .map_err(|e| match e {
-                CommitError::Store(err) | CommitError::Serialization { source: err, .. } => {
-                    CommitPolicyError::Store(err)
-                }
-            })?;
-
-        Ok(committed.last_position)
-    }
-}
-
-impl<S> CommitPolicy<S> for Optimistic
-where
-    S: EventStore,
-{
-    type ConcurrencyError = ConcurrencyConflict<S::Position>;
-
-    async fn commit<E>(
-        store: &S,
-        kind: &str,
-        id: &S::Id,
-        expected: Option<S::Position>,
-        events: NonEmpty<E>,
-        metadata: &S::Metadata,
-    ) -> Result<S::Position, CommitPolicyError<Self::ConcurrencyError, S::Error>>
-    where
-        E: EventKind + Serialize + Send + Sync,
-        S::Metadata: Clone,
-    {
-        let committed = store
-            .commit_events_optimistic(kind, id, expected, events, metadata)
-            .await
-            .map_err(|e| match e {
-                OptimisticCommitError::Conflict(conflict) => {
-                    CommitPolicyError::Concurrency(conflict)
-                }
-                OptimisticCommitError::Store(err)
-                | OptimisticCommitError::Serialization { source: err, .. } => {
-                    CommitPolicyError::Store(err)
-                }
-            })?;
-
-        Ok(committed.last_position)
-    }
 }
 
 impl<S, A> SnapshotPolicy<S, A> for crate::snapshot::NoSnapshots<S::Position>
@@ -533,59 +434,14 @@ where
     }
 }
 
-/// Repository type alias with optimistic concurrency and no snapshots.
-///
-/// This configuration provides version-checked writes without snapshot support.
-/// It is equivalent to:
-/// ```ignore
-/// Repository<S, Optimistic, NoSnapshots<<S as EventStore>::Position>>
-/// ```
-///
-/// # Example
+/// A [`Repository`] with aggregate snapshots, as returned by
+/// [`Repository::with_snapshots`].
 ///
 /// ```ignore
-/// use sourcery::{Repository, store::inmemory};
-///
-/// let store = inmemory::Store::new();
-/// let repo: OptimisticRepository<_> = Repository::new(store);
+/// let repo: SnapshotRepository<_, _> = Repository::new(store)
+///     .with_snapshots(snapshot::inmemory::Store::every(100));
 /// ```
-pub type OptimisticRepository<S> =
-    Repository<S, Optimistic, crate::snapshot::NoSnapshots<<S as EventStore>::Position>>;
-
-/// Repository type alias with unchecked concurrency and no snapshots.
-///
-/// This configuration skips version checking, allowing last-writer-wins
-/// semantics. Use when concurrent writes are impossible or acceptable.
-///
-/// Equivalent to:
-/// ```ignore
-/// Repository<S, Unchecked, NoSnapshots<<S as EventStore>::Position>>
-/// ```
-pub type UncheckedRepository<S> =
-    Repository<S, Unchecked, crate::snapshot::NoSnapshots<<S as EventStore>::Position>>;
-
-/// Repository type alias with optimistic concurrency and snapshot support.
-///
-/// This configuration enables snapshot support for faster aggregate loading
-/// with version-checked writes. Requires aggregate state to implement
-/// `Serialize + DeserializeOwned`.
-///
-/// Equivalent to:
-/// ```ignore
-/// Repository<S, Optimistic, Snapshots<SS>>
-/// ```
-///
-/// # Example
-///
-/// ```ignore
-/// use sourcery::{Repository, store::inmemory, snapshot::inmemory};
-///
-/// let store = inmemory::Store::new();
-/// let snapshot_store = inmemory::Store::every(100);
-/// let repo: OptimisticSnapshotRepository<_, _> = Repository::new(store)
-///     .with_snapshots(snapshot_store);
-/// ```
-pub type OptimisticSnapshotRepository<S, SS> = Repository<S, Optimistic, Snapshots<SS>>;
+pub type SnapshotRepository<S, SS> = Repository<S, Snapshots<SS>>;
 
 /// Command execution and aggregate lifecycle orchestrator.
 ///
@@ -617,22 +473,11 @@ pub type OptimisticSnapshotRepository<S, SS> = Repository<S, Optimistic, Snapsho
 /// let repo_with_snaps = repo.with_snapshots(snapshot_store);
 /// ```
 ///
-/// # Type Aliases
+/// # Concurrency
 ///
-/// Use these type aliases for common configurations:
-///
-/// - [`OptimisticRepository<S>`] - Version-checked writes, no snapshots
-/// - [`UncheckedRepository<S>`] - Last-writer-wins, no snapshots
-/// - [`OptimisticSnapshotRepository<S, SS>`] - Version-checked writes with
-///   snapshots
-///
-/// # Concurrency Strategies
-///
-/// - **Optimistic** (default): Detects conflicts via version checking. Use
-///   [`update_with_retry()`](Self::update_with_retry) to automatically retry on
-///   conflicts.
-/// - **Unchecked**: Last-writer-wins semantics. Use only when concurrent writes
-///   are impossible or acceptable.
+/// Every write checks that the stream has not changed since it was loaded, and
+/// fails with [`CommandError::Concurrency`] if it has. Use
+/// [`update_with_retry()`](Self::update_with_retry) to retry on conflicts.
 ///
 /// # See Also
 ///
@@ -643,76 +488,47 @@ pub type OptimisticSnapshotRepository<S, SS> = Repository<S, Optimistic, Snapsho
 /// - [`upsert()`](Self::upsert) - Create-or-update command execution
 /// - [`load()`](Self::load) - Aggregate loading
 /// - [`load_projection()`](Self::load_projection) - Projection loading
-pub struct Repository<
-    S,
-    C = Optimistic,
-    M = crate::snapshot::NoSnapshots<<S as EventStore>::Position>,
-> where
+pub struct Repository<S, M = crate::snapshot::NoSnapshots<<S as EventStore>::Position>>
+where
     S: EventStore,
-    C: ConcurrencyStrategy,
 {
     pub(crate) store: S,
     snapshots: M,
-    _concurrency: PhantomData<C>,
 }
 
 impl<S> Repository<S>
 where
     S: EventStore,
 {
-    /// Construct a repository with optimistic concurrency and no snapshots.
+    /// Construct a repository without snapshots.
     #[must_use]
     pub const fn new(store: S) -> Self {
         Self {
             store,
             snapshots: crate::snapshot::NoSnapshots::new(),
-            _concurrency: PhantomData,
         }
     }
 }
 
-// A `Repository` owns no unique state: it is a façade over the store handle `S`
-// and the snapshot-store handle `M`, plus a zero-sized concurrency marker.
-// Clone is therefore a cheap handle-copy (another view of the *same* backends),
-// like cloning the stores it wraps. Hand-written rather than derived so it does
-// not demand `C: Clone` for the phantom marker. This lets a reactor capture a
-// configured repository (`repo.clone()`) to issue commands, instead of
-// reconstructing one from the bare store and losing its strategy/snapshot
-// setup.
-impl<S, C, M> Clone for Repository<S, C, M>
+// A `Repository` only holds handles to its stores, so a clone is another view
+// of the same backends. This lets a reactor capture a configured repository to
+// issue commands.
+impl<S, M> Clone for Repository<S, M>
 where
     S: EventStore + Clone,
-    C: ConcurrencyStrategy,
     M: Clone,
 {
     fn clone(&self) -> Self {
         Self {
             store: self.store.clone(),
             snapshots: self.snapshots.clone(),
-            _concurrency: PhantomData,
         }
     }
 }
 
-impl<S, M> Repository<S, Optimistic, M>
+impl<S, M> Repository<S, M>
 where
     S: EventStore,
-{
-    /// Disable optimistic concurrency checking for this repository.
-    #[must_use]
-    pub fn without_concurrency_checking(self) -> Repository<S, Unchecked, M> {
-        Repository {
-            store: self.store,
-            snapshots: self.snapshots,
-            _concurrency: PhantomData,
-        }
-    }
-}
-
-impl<S, C, M> Repository<S, C, M>
-where
-    S: EventStore,
-    C: ConcurrencyStrategy,
 {
     /// Access the underlying event store.
     #[must_use]
@@ -722,14 +538,13 @@ where
 
     /// Enable snapshot support for this repository.
     #[must_use]
-    pub fn with_snapshots<SS>(self, snapshots: SS) -> Repository<S, C, Snapshots<SS>>
+    pub fn with_snapshots<SS>(self, snapshots: SS) -> Repository<S, Snapshots<SS>>
     where
         SS: SnapshotStore<S::Id, Position = S::Position>,
     {
         Repository {
             store: self.store,
             snapshots: Snapshots(snapshots),
-            _concurrency: PhantomData,
         }
     }
 
@@ -865,21 +680,25 @@ where
         events: NonEmpty<A::Event>,
         prepared_snapshot: M::Prepared,
         metadata: &S::Metadata,
-    ) -> Result<S::Position, CommandError<A::Error, C::ConcurrencyError, S::Error, M::SnapshotError>>
+    ) -> Result<S::Position, CommandError<A::Error, S::Position, S::Error, M::SnapshotError>>
     where
         A: Aggregate,
         A::Event: EventKind + Serialize + Send + Sync,
         S::Metadata: Clone,
-        C: CommitPolicy<S>,
         M: SnapshotPolicy<S, A> + Sync,
     {
-        let new_position =
-            C::commit::<A::Event>(&self.store, A::KIND, id, expected_version, events, metadata)
-                .await
-                .map_err(|error| match error {
-                    CommitPolicyError::Concurrency(conflict) => CommandError::Concurrency(conflict),
-                    CommitPolicyError::Store(store_error) => CommandError::Store(store_error),
-                })?;
+        let new_position = self
+            .store
+            .commit_events_optimistic::<A::Event>(A::KIND, id, expected_version, events, metadata)
+            .await
+            .map_err(|error| match error {
+                OptimisticCommitError::Conflict(conflict) => CommandError::Concurrency(conflict),
+                OptimisticCommitError::Store(err)
+                | OptimisticCommitError::Serialization { source: err, .. } => {
+                    CommandError::Store(err)
+                }
+            })?
+            .last_position;
 
         self.snapshots
             .offer_snapshot(
@@ -904,50 +723,32 @@ where
         id: &S::Id,
         events: NonEmpty<A::Event>,
         metadata: &S::Metadata,
-    ) -> Result<S::Position, CommandError<A::Error, C::ConcurrencyError, S::Error, M::SnapshotError>>
+    ) -> Result<S::Position, CommandError<A::Error, S::Position, S::Error, M::SnapshotError>>
     where
         A: Aggregate,
         A::Event: EventKind + Serialize + Send + Sync,
         S::Metadata: Clone,
-        C: CommitPolicy<S>,
         M: SnapshotPolicy<S, A> + Sync,
     {
         let total_events_since_snapshot = events.len() as u64;
         let prepared = self.snapshots.prepare_snapshot_from_new(&events);
 
-        // Creation is a store-level new-stream commit regardless of the
-        // repository's update concurrency strategy. A created stream must not
-        // already exist, and that guarantee must be atomic with the append: an
-        // `Unchecked` repository still gets last-writer-wins for *updates*, but
-        // never a racy double-create (two concurrent creates both appending).
-        // A conflict here therefore means the stream already exists.
-        let new_position = self
-            .store
-            .commit_events_optimistic::<A::Event>(A::KIND, id, None, events, metadata)
-            .await
-            .map_err(|error| match error {
-                OptimisticCommitError::Conflict(_) => {
-                    CommandError::Lifecycle(LifecycleError::AggregateAlreadyExists)
-                }
-                OptimisticCommitError::Store(err)
-                | OptimisticCommitError::Serialization { source: err, .. } => {
-                    CommandError::Store(err)
-                }
-            })?
-            .last_position;
-
-        self.snapshots
-            .offer_snapshot(
-                A::KIND,
-                id,
-                total_events_since_snapshot,
-                &new_position,
-                prepared,
-            )
-            .await
-            .map_err(CommandError::Snapshot)?;
-
-        Ok(new_position)
+        self.persist_events::<A>(
+            id,
+            None,
+            total_events_since_snapshot,
+            events,
+            prepared,
+            metadata,
+        )
+        .await
+        .map_err(|error| match error {
+            // The commit expected a new stream, so a conflict means it exists.
+            CommandError::Concurrency(_) => {
+                CommandError::Lifecycle(LifecycleError::AggregateAlreadyExists)
+            }
+            error => error,
+        })
     }
 
     /// Persist events produced by handling a command against an existing
@@ -963,12 +764,11 @@ where
         events_since_snapshot: u64,
         events: NonEmpty<A::Event>,
         metadata: &S::Metadata,
-    ) -> Result<S::Position, CommandError<A::Error, C::ConcurrencyError, S::Error, M::SnapshotError>>
+    ) -> Result<S::Position, CommandError<A::Error, S::Position, S::Error, M::SnapshotError>>
     where
         A: Aggregate,
         A::Event: EventKind + Serialize + Send + Sync,
         S::Metadata: Clone,
-        C: CommitPolicy<S>,
         M: SnapshotPolicy<S, A> + Sync,
     {
         let total_events_since_snapshot = events_since_snapshot + events.len() as u64;
@@ -1004,10 +804,7 @@ where
         command: &'a Cmd,
         metadata: &'a S::Metadata,
     ) -> impl Future<
-        Output = Result<
-            (),
-            CommandError<A::Error, C::ConcurrencyError, S::Error, M::SnapshotError>,
-        >,
+        Output = Result<(), CommandError<A::Error, S::Position, S::Error, M::SnapshotError>>,
     > + Send
     + 'a
     where
@@ -1016,7 +813,6 @@ where
         A::Event: EventKind + Serialize + Send + Sync,
         Cmd: Sync,
         S::Metadata: Clone,
-        C: CommitPolicy<S>,
         M: SnapshotPolicy<S, A> + Sync,
         M::Prepared: Send,
     {
@@ -1036,16 +832,12 @@ where
         id: &S::Id,
         command: &Cmd,
         metadata: &S::Metadata,
-    ) -> Result<
-        Option<S::Position>,
-        CommandError<A::Error, C::ConcurrencyError, S::Error, M::SnapshotError>,
-    >
+    ) -> Result<Option<S::Position>, CommandError<A::Error, S::Position, S::Error, M::SnapshotError>>
     where
         A: Aggregate + HandleCreate<Cmd>,
         A::Event: EventKind + Serialize + Send + Sync,
         Cmd: Sync,
         S::Metadata: Clone,
-        C: CommitPolicy<S>,
         M: SnapshotPolicy<S, A> + Sync,
         M::Prepared: Send,
     {
@@ -1058,8 +850,6 @@ where
 
         // No preflight existence check: `finalize_create` commits as a new
         // stream and reports `AggregateAlreadyExists` atomically on conflict.
-        // The old `stream_version` preflight was a TOCTOU window that let two
-        // concurrent creates both succeed under `Unchecked`.
         self.finalize_create::<A>(id, events, metadata)
             .await
             .map(Some)
@@ -1071,8 +861,8 @@ where
     ///
     /// Returns [`CommandError`] when the aggregate rejects the command, events
     /// cannot be encoded, the store fails to persist, snapshot persistence
-    /// fails, or the aggregate cannot be rebuilt. Optimistic repositories
-    /// return [`CommandError::Concurrency`] on conflicts. Returns
+    /// fails, or the aggregate cannot be rebuilt. Returns
+    /// [`CommandError::Concurrency`] on conflicts. Returns
     /// [`LifecycleError::AggregateNotFound`] if the stream does not yet exist.
     #[allow(clippy::manual_async_fn, clippy::type_complexity)] // see `create`
     pub fn update<'a, A, Cmd>(
@@ -1081,10 +871,7 @@ where
         command: &'a Cmd,
         metadata: &'a S::Metadata,
     ) -> impl Future<
-        Output = Result<
-            (),
-            CommandError<A::Error, C::ConcurrencyError, S::Error, M::SnapshotError>,
-        >,
+        Output = Result<(), CommandError<A::Error, S::Position, S::Error, M::SnapshotError>>,
     > + Send
     + 'a
     where
@@ -1093,7 +880,6 @@ where
         A::Event: ProjectionEvent + EventKind + Serialize + Send + Sync,
         Cmd: Sync,
         S::Metadata: Clone,
-        C: CommitPolicy<S>,
         M: SnapshotPolicy<S, A> + Sync,
         M::Prepared: Send,
     {
@@ -1113,16 +899,12 @@ where
         id: &S::Id,
         command: &Cmd,
         metadata: &S::Metadata,
-    ) -> Result<
-        Option<S::Position>,
-        CommandError<A::Error, C::ConcurrencyError, S::Error, M::SnapshotError>,
-    >
+    ) -> Result<Option<S::Position>, CommandError<A::Error, S::Position, S::Error, M::SnapshotError>>
     where
         A: Aggregate + Handle<Cmd> + Send,
         A::Event: ProjectionEvent + EventKind + Serialize + Send + Sync,
         Cmd: Sync,
         S::Metadata: Clone,
-        C: CommitPolicy<S>,
         M: SnapshotPolicy<S, A> + Sync,
         M::Prepared: Send,
     {
@@ -1167,8 +949,8 @@ where
     ///
     /// Returns [`CommandError`] when the aggregate rejects the command, events
     /// cannot be encoded, the store fails to persist, snapshot persistence
-    /// fails, or the aggregate cannot be rebuilt. Optimistic repositories
-    /// return [`CommandError::Concurrency`] on conflicts.
+    /// fails, or the aggregate cannot be rebuilt. Returns
+    /// [`CommandError::Concurrency`] on conflicts.
     #[allow(clippy::manual_async_fn, clippy::type_complexity)] // see `create`
     pub fn upsert<'a, A, Cmd>(
         &'a self,
@@ -1176,10 +958,7 @@ where
         command: &'a Cmd,
         metadata: &'a S::Metadata,
     ) -> impl Future<
-        Output = Result<
-            (),
-            CommandError<A::Error, C::ConcurrencyError, S::Error, M::SnapshotError>,
-        >,
+        Output = Result<(), CommandError<A::Error, S::Position, S::Error, M::SnapshotError>>,
     > + Send
     + 'a
     where
@@ -1188,7 +967,6 @@ where
         A::Event: ProjectionEvent + EventKind + Serialize + Send + Sync,
         Cmd: Sync,
         S::Metadata: Clone,
-        C: CommitPolicy<S>,
         M: SnapshotPolicy<S, A> + Sync,
         M::Prepared: Send,
     {
@@ -1208,16 +986,12 @@ where
         id: &S::Id,
         command: &Cmd,
         metadata: &S::Metadata,
-    ) -> Result<
-        Option<S::Position>,
-        CommandError<A::Error, C::ConcurrencyError, S::Error, M::SnapshotError>,
-    >
+    ) -> Result<Option<S::Position>, CommandError<A::Error, S::Position, S::Error, M::SnapshotError>>
     where
         A: Aggregate + Handle<Cmd> + HandleCreate<Cmd> + Send,
         A::Event: ProjectionEvent + EventKind + Serialize + Send + Sync,
         Cmd: Sync,
         S::Metadata: Clone,
-        C: CommitPolicy<S>,
         M: SnapshotPolicy<S, A> + Sync,
         M::Prepared: Send,
     {
@@ -1264,11 +1038,10 @@ where
     }
 }
 
-impl<S, C, M> Repository<S, C, M>
+impl<S, M> Repository<S, M>
 where
     S: EventStore + GloballyOrderedStore,
     S::Position: Ord,
-    C: ConcurrencyStrategy,
 {
     /// Load a projection with snapshot support.
     ///
@@ -1342,11 +1115,10 @@ where
     }
 }
 
-impl<S, SS, C> Repository<S, C, Snapshots<SS>>
+impl<S, SS> Repository<S, Snapshots<SS>>
 where
     S: EventStore,
     SS: SnapshotStore<S::Id, Position = S::Position>,
-    C: ConcurrencyStrategy,
 {
     /// Access the configured snapshot store.
     #[must_use]
@@ -1355,10 +1127,9 @@ where
     }
 }
 
-impl<S, C, M> Repository<S, C, M>
+impl<S, M> Repository<S, M>
 where
     S: EventStore,
-    C: ConcurrencyStrategy,
 {
     /// Start a continuous subscription for a projection.
     ///
@@ -1484,7 +1255,7 @@ where
         metadata: &S::Metadata,
     ) -> Result<
         Option<ConsistencyToken<S::Checkpoint>>,
-        CommandError<A::Error, C::ConcurrencyError, S::Error, M::SnapshotError>,
+        CommandError<A::Error, S::Position, S::Error, M::SnapshotError>,
     >
     where
         S: SubscribableStore,
@@ -1493,7 +1264,6 @@ where
         A::Event: ProjectionEvent + EventKind + Serialize + Send + Sync,
         Cmd: Sync,
         S::Metadata: Clone,
-        C: CommitPolicy<S>,
         M: SnapshotPolicy<S, A> + Sync,
         M::Prepared: Send,
     {
@@ -1523,7 +1293,7 @@ where
         metadata: &S::Metadata,
     ) -> Result<
         Option<ConsistencyToken<S::Checkpoint>>,
-        CommandError<A::Error, C::ConcurrencyError, S::Error, M::SnapshotError>,
+        CommandError<A::Error, S::Position, S::Error, M::SnapshotError>,
     >
     where
         S: SubscribableStore,
@@ -1532,7 +1302,6 @@ where
         A::Event: ProjectionEvent + EventKind + Serialize + Send + Sync,
         Cmd: Sync,
         S::Metadata: Clone,
-        C: CommitPolicy<S>,
         M: SnapshotPolicy<S, A> + Sync,
         M::Prepared: Send,
     {
@@ -1562,7 +1331,7 @@ where
         metadata: &S::Metadata,
     ) -> Result<
         Option<ConsistencyToken<S::Checkpoint>>,
-        CommandError<A::Error, C::ConcurrencyError, S::Error, M::SnapshotError>,
+        CommandError<A::Error, S::Position, S::Error, M::SnapshotError>,
     >
     where
         S: SubscribableStore,
@@ -1571,7 +1340,6 @@ where
         A::Event: EventKind + Serialize + Send + Sync,
         Cmd: Sync,
         S::Metadata: Clone,
-        C: CommitPolicy<S>,
         M: SnapshotPolicy<S, A> + Sync,
         M::Prepared: Send,
     {
@@ -1659,7 +1427,7 @@ where
     }
 }
 
-impl<S, M> Repository<S, Optimistic, M>
+impl<S, M> Repository<S, M>
 where
     S: EventStore,
 {
@@ -1681,10 +1449,7 @@ where
         metadata: &'a S::Metadata,
         max_retries: usize,
     ) -> impl Future<
-        Output = Result<
-            usize,
-            CommandError<A::Error, ConcurrencyConflict<S::Position>, S::Error, M::SnapshotError>,
-        >,
+        Output = Result<usize, CommandError<A::Error, S::Position, S::Error, M::SnapshotError>>,
     > + Send
     + 'a
     where
@@ -1722,7 +1487,7 @@ mod tests {
 
     #[test]
     fn command_error_display_mentions_aggregate() {
-        let error: CommandError<String, Infallible, io::Error, Infallible> =
+        let error: CommandError<String, u64, io::Error, Infallible> =
             CommandError::Aggregate("invalid state".to_string());
         let msg = error.to_string();
         assert!(msg.contains("aggregate rejected command"));
@@ -1731,7 +1496,7 @@ mod tests {
 
     #[test]
     fn command_error_store_has_source() {
-        let error: CommandError<String, Infallible, io::Error, Infallible> =
+        let error: CommandError<String, u64, io::Error, Infallible> =
             CommandError::Store(io::Error::other("store error"));
         assert!(error.source().is_some());
     }
@@ -1742,7 +1507,7 @@ mod tests {
             expected: Some(1u64),
             actual: Some(2u64),
         };
-        let error: CommandError<String, ConcurrencyConflict<u64>, io::Error, Infallible> =
+        let error: CommandError<String, u64, io::Error, Infallible> =
             CommandError::Concurrency(conflict);
         let msg = error.to_string();
         assert!(msg.contains("concurrency conflict"));
@@ -1765,17 +1530,16 @@ mod tests {
     fn command_error_lifecycle_propagates_inner_message() {
         // #[error(transparent)] means the outer message equals the inner one.
         let inner = LifecycleError::AggregateNotFound;
-        let error: CommandError<String, Infallible, io::Error, Infallible> =
+        let error: CommandError<String, u64, io::Error, Infallible> =
             CommandError::Lifecycle(inner);
         assert_eq!(error.to_string(), inner.to_string());
     }
 
     #[test]
     fn command_error_projection_has_source() {
-        let error: CommandError<String, Infallible, io::Error, Infallible> =
-            CommandError::Projection(crate::projection::ProjectionError::Store(io::Error::other(
-                "store error",
-            )));
+        let error: CommandError<String, u64, io::Error, Infallible> = CommandError::Projection(
+            crate::projection::ProjectionError::Store(io::Error::other("store error")),
+        );
         assert!(error.to_string().contains("rebuild aggregate"));
         assert!(error.source().is_some());
     }

@@ -11,6 +11,6 @@ Sourcery borrows inspiration from projects like
 | Metadata | Often embedded in event payloads | Carried alongside events in the envelope; domain types stay pure |
 | Infrastructure | Bundled command bus, outbox, saga orchestrator | Minimal — repository + store only; you add what you need |
 | Event versioning | Explicit upcaster pipelines | Serde attributes on event structs ([details](../advanced/event-versioning.md)) |
-| Concurrency control | Runtime configuration | Type-level — `Optimistic` vs `Unchecked` ([details](../advanced/optimistic-concurrency.md)) |
+| Concurrency control | Runtime configuration | Always on, with a retry helper ([details](../advanced/optimistic-concurrency.md)) |
 
 See [Design Decisions](design-decisions.md) for the full rationale behind each choice.

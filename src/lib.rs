@@ -18,9 +18,7 @@ pub use sourcery_core::{
         RetryPolicy,
     },
     repository,
-    repository::{
-        OptimisticRepository, OptimisticSnapshotRepository, Repository, UncheckedRepository,
-    },
+    repository::{Repository, SnapshotRepository},
     subscription,
     subscription::{
         AwaitError, Checkpointed, ConsistencyToken, Delivery, RunnerError, SubscribableStore,

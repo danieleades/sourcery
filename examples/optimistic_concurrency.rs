@@ -1,6 +1,6 @@
 //! Demonstrates optimistic concurrency control for handling concurrent writes.
 //!
-//! Optimistic concurrency is the default for `Repository`. This example shows
+//! `Repository` checks for conflicts on every write. This example shows
 //! how conflicts are detected and handled when multiple writers try to modify
 //! the same aggregate simultaneously.
 //!
@@ -143,7 +143,7 @@ async fn part1_basic_usage() -> Result<(OptimisticRepo, String), Box<dyn std::er
     println!("PART 1: Basic optimistic concurrency usage\n");
 
     let store: inmemory::Store<String, ()> = inmemory::Store::new();
-    let repo = Repository::new(store); // Optimistic concurrency is the default
+    let repo = Repository::new(store);
 
     let item_id = "SKU-001".to_string();
 
@@ -217,7 +217,7 @@ async fn part3_retry_pattern() -> Result<(OptimisticRepo, String), Box<dyn std::
 
     // Create a fresh store to demonstrate retry more clearly
     let store: inmemory::Store<String, ()> = inmemory::Store::new();
-    let mut repo = Repository::new(store); // Optimistic concurrency is the default
+    let mut repo = Repository::new(store);
     let item_id = "SKU-002".to_string();
 
     // Initialize
@@ -278,13 +278,12 @@ async fn part4_business_rules(repo: &OptimisticRepo, item_id: &String) {
 fn print_summary() {
     println!("\n=== Example Complete ===");
     println!("\nKey takeaways:");
-    println!("  1. Optimistic concurrency is enabled by default");
+    println!("  1. Every write is checked for conflicts");
     println!("  2. Conflicts are detected when the stream version changes between load and commit");
     println!("  3. Use update_with_retry() for automatic retry on ConcurrencyConflict");
     println!(
         "  4. Business rules are always evaluated against fresh state after conflict resolution"
     );
-    println!("  5. Use .without_concurrency_checking() for single-writer scenarios");
 }
 
 #[tokio::main]

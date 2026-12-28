@@ -10,7 +10,7 @@
 //! - [`snapshot`] - Snapshot storage abstraction (`SnapshotStore`)
 //! - [`event`] - Event marker traits (`DomainEvent`, `EventKind`,
 //!   `ProjectionEvent`)
-//! - [`concurrency`] - Concurrency strategy markers (`Optimistic`, `Unchecked`)
+//! - [`concurrency`] - Optimistic concurrency conflict error
 //!
 //! # Example
 //!
