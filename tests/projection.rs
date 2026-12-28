@@ -729,3 +729,66 @@ async fn events_sharing_a_kind_reach_their_own_aggregates_handler() {
     assert_eq!(opened.doors, [7]);
     assert_eq!(opened.tickets, [title]);
 }
+
+// ============================================================================
+// Overlapping filters
+// ============================================================================
+
+/// Registers overlapping filters for two event types: `DoorOpened` twice, and
+/// the `DoorEvent` sum type once.
+#[derive(Debug, Default)]
+struct Overlapping {
+    opened: Vec<u32>,
+    events: Vec<u32>,
+}
+
+impl Projection for Overlapping {
+    type Id = String;
+    type InstanceId = ();
+    type Metadata = ();
+
+    const KIND: &'static str = "overlapping";
+
+    fn init((): &()) -> Self {
+        Self::default()
+    }
+
+    fn filters<S>((): &()) -> Filters<S, Self>
+    where
+        S: EventStore<Id = Self::Id, Metadata = Self::Metadata>,
+    {
+        let id = "d1".to_string();
+        Filters::new()
+            .event::<DoorOpened>()
+            .event_for::<Door, DoorOpened>(&id)
+            .events_for::<Door>(&id)
+    }
+}
+
+impl ApplyProjection<DoorOpened> for Overlapping {
+    fn apply_projection(&mut self, _: EventContext<'_, String, ()>, event: &DoorOpened) {
+        self.opened.push(event.door);
+    }
+}
+
+impl ApplyProjection<DoorEvent> for Overlapping {
+    fn apply_projection(&mut self, _: EventContext<'_, String, ()>, event: &DoorEvent) {
+        let DoorEvent::DoorOpened(event) = event;
+        self.events.push(event.door);
+    }
+}
+
+#[tokio::test]
+async fn overlapping_filters_reach_each_handler_once() {
+    let mut repo = Repository::new(inmemory::Store::<String, ()>::new());
+    for (id, door) in [("d1", 1), ("d2", 2)] {
+        repo.seed_events::<Door>(&id.to_string(), vec![DoorOpened { door }.into()])
+            .await
+            .unwrap();
+    }
+
+    let projection: Overlapping = repo.load_projection(&()).await.unwrap();
+
+    assert_eq!(projection.opened, [1, 2]);
+    assert_eq!(projection.events, [1]);
+}

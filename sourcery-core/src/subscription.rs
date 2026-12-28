@@ -45,7 +45,7 @@ use tokio_stream::{StreamExt, wrappers::WatchStream};
 
 use crate::{
     event::EventDecodeError,
-    projection::{EventHandler, Projection, Route, event_filters, find_handler},
+    projection::{EventHandler, Projection, Routes},
     snapshot::{Snapshot, SnapshotStore},
     store::{EventFilter, EventStore, StoredEvent},
 };
@@ -615,7 +615,7 @@ where
         // Filters are position-free: the subscription cursor is the checkpoint,
         // passed to `subscribe` directly rather than baked into the filters.
         let routes = P::filters::<S>(&instance_id).routes;
-        let event_filters = event_filters::<S, _>(&routes);
+        let event_filters = routes.event_filters();
 
         // Snapshot the catch-up target before subscribing.
         let catchup_target = store
@@ -840,7 +840,7 @@ where
 {
     snapshots: SS,
     instance_id: P::InstanceId,
-    routes: Vec<Route<S, EventHandler<P, S>>>,
+    routes: Routes<S, EventHandler<P, S>>,
     projection: P,
     state_tx: watch::Sender<P>,
     events_since_snapshot: u64,
@@ -872,7 +872,7 @@ where
         async move {
             // Unknown kinds are ignored: filters can intentionally include
             // wider sets than this projection currently handles.
-            if let Some(handler) = find_handler::<S, _>(&self.routes, event) {
+            for handler in self.routes.handlers_for(event) {
                 apply_handler(handler, &mut self.projection, event, store)?;
             }
 

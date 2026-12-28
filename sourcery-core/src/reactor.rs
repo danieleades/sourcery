@@ -13,7 +13,7 @@ use crate::{
     aggregate::Aggregate,
     event::{DomainEvent, EventDecodeError, ProjectionEvent},
     key::StorageKey,
-    projection::{EventContext, Route, event_filters, find_handler},
+    projection::{EventContext, Routes},
     snapshot::{Snapshot, SnapshotOffer, SnapshotStore},
     store::{EventFilter, EventStore, StoredEvent},
     subscription::{
@@ -177,12 +177,16 @@ type ReactHandler<R, S> = Box<
         + Sync,
 >;
 
-/// Combined filter configuration and async handler map for a reactor.
+/// Combined filter configuration and async handlers for a reactor.
+///
+/// An event goes to the [`React<E>`] impl of every registered event type `E`
+/// with a matching filter, once each. They run in registration order, and each
+/// is retried on its own.
 pub struct ReactFilters<S, R>
 where
     S: EventStore,
 {
-    pub(crate) routes: Vec<Route<S, ReactHandler<R, S>>>,
+    pub(crate) routes: Routes<S, ReactHandler<R, S>>,
 }
 
 impl<S, R> Default for ReactFilters<S, R>
@@ -203,16 +207,18 @@ where
     /// Create an empty filter set.
     #[must_use]
     pub fn new() -> Self {
-        Self { routes: Vec::new() }
+        Self {
+            routes: Routes::new(),
+        }
     }
 
-    fn push_domain_event<E>(&mut self, spec: EventFilter<S::Id, S::Position>)
+    fn push_domain_event<E>(&mut self, filter: EventFilter<S::Id, S::Position>)
     where
         E: DomainEvent + DeserializeOwned + Send + Sync + 'static,
         R: React<E>,
     {
-        self.routes.push((
-            spec,
+        self.routes.add::<E>(
+            [filter],
             Box::new(|reactor, stored, store| {
                 Box::pin(async move {
                     let event: E = store.decode_event(stored).map_err(|error| {
@@ -224,31 +230,29 @@ where
                         .map_err(ReactDispatchError::Reaction)
                 })
             }),
-        ));
+        );
     }
 
     fn push_projection_event<E>(
         &mut self,
-        spec: impl Fn(&'static str) -> EventFilter<S::Id, S::Position>,
+        filter: impl Fn(&'static str) -> EventFilter<S::Id, S::Position>,
     ) where
         E: ProjectionEvent + Send + Sync + 'static,
         R: React<E>,
     {
-        for &kind in E::EVENT_KINDS {
-            self.routes.push((
-                spec(kind),
-                Box::new(|reactor, stored, store| {
-                    Box::pin(async move {
-                        let event = E::from_stored(stored, store)
-                            .map_err(ReactDispatchError::EventDecode)?;
-                        reactor
-                            .react(EventContext::from_stored(stored), &event)
-                            .await
-                            .map_err(ReactDispatchError::Reaction)
-                    })
-                }),
-            ));
-        }
+        self.routes.add::<E>(
+            E::EVENT_KINDS.iter().map(|kind| filter(kind)),
+            Box::new(|reactor, stored, store| {
+                Box::pin(async move {
+                    let event =
+                        E::from_stored(stored, store).map_err(ReactDispatchError::EventDecode)?;
+                    reactor
+                        .react(EventContext::from_stored(stored), &event)
+                        .await
+                        .map_err(ReactDispatchError::Reaction)
+                })
+            }),
+        );
     }
 
     /// Subscribe to a specific event type globally.
@@ -398,7 +402,7 @@ where
         let (progress_tx, progress_rx) = tokio::sync::watch::channel(from_checkpoint.clone());
 
         let routes = reactor.filters::<S>().routes;
-        let event_filters = event_filters::<S, _>(&routes);
+        let event_filters = routes.event_filters();
         let catchup_target = store
             .current_checkpoint(&event_filters)
             .await
@@ -512,7 +516,7 @@ where
     reactor: R,
     checkpoint_id: String,
     checkpoints: CS,
-    routes: Vec<Route<S, ReactHandler<R, S>>>,
+    routes: Routes<S, ReactHandler<R, S>>,
     retry_policy: RetryPolicy,
     events_since_checkpoint: u64,
 }
@@ -539,43 +543,38 @@ where
         stop_rx: &'a mut tokio::sync::oneshot::Receiver<()>,
     ) -> impl Future<Output = Result<RunEventOutcome, Self::Error>> + Send + 'a {
         async move {
-            // The handler is invariant across retries, so resolve it once.
-            // Matching events without a registered handler (filters may be
-            // wider than the handler set) need no work, but still advance the
-            // cursor.
-            let Some(handler) = find_handler::<S, _>(&self.routes, event) else {
-                return Ok(RunEventOutcome::Processed);
-            };
-
-            let mut retry_index = 0;
-            loop {
-                match handler(&self.reactor, event, store).await {
-                    Ok(()) => return Ok(RunEventOutcome::Processed),
-                    Err(ReactDispatchError::EventDecode(error)) => {
-                        return Err(RunnerError::EventDecode(error).into());
-                    }
-                    Err(ReactDispatchError::Reaction(ReactError::Fatal(error))) => {
-                        return Err(ReactorError::Reaction(error));
-                    }
-                    Err(ReactDispatchError::Reaction(error @ ReactError::Retry(_))) => {
-                        if self
-                            .retry_policy
-                            .max_retries
-                            .is_some_and(|max| retry_index >= max)
-                        {
-                            return Err(ReactorError::Reaction(error.into_inner()));
+            for handler in self.routes.handlers_for(event) {
+                let mut retry_index = 0;
+                loop {
+                    match handler(&self.reactor, event, store).await {
+                        Ok(()) => break,
+                        Err(ReactDispatchError::EventDecode(error)) => {
+                            return Err(RunnerError::EventDecode(error).into());
                         }
+                        Err(ReactDispatchError::Reaction(ReactError::Fatal(error))) => {
+                            return Err(ReactorError::Reaction(error));
+                        }
+                        Err(ReactDispatchError::Reaction(error @ ReactError::Retry(_))) => {
+                            if self
+                                .retry_policy
+                                .max_retries
+                                .is_some_and(|max| retry_index >= max)
+                            {
+                                return Err(ReactorError::Reaction(error.into_inner()));
+                            }
 
-                        let delay = self.retry_policy.next_delay(retry_index);
-                        retry_index += 1;
-                        tokio::select! {
-                            biased;
-                            _ = &mut *stop_rx => return Ok(RunEventOutcome::Stop),
-                            () = tokio::time::sleep(delay) => {}
+                            let delay = self.retry_policy.next_delay(retry_index);
+                            retry_index += 1;
+                            tokio::select! {
+                                biased;
+                                _ = &mut *stop_rx => return Ok(RunEventOutcome::Stop),
+                                () = tokio::time::sleep(delay) => {}
+                            }
                         }
                     }
                 }
             }
+            Ok(RunEventOutcome::Processed)
         }
     }
 

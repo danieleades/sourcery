@@ -741,3 +741,80 @@ async fn reactor_stops_cleanly_during_retry_sleep() {
         "stopping a retrying reactor should succeed, not propagate the retry error"
     );
 }
+
+/// Registers overlapping filters for two event types. The second handler fails
+/// on its first attempt.
+struct OverlappingReactor {
+    seen: Arc<Mutex<Vec<&'static str>>>,
+}
+
+impl Reactor for OverlappingReactor {
+    type Id = String;
+    type Metadata = ();
+
+    const KIND: &'static str = "overlapping-reactor";
+
+    fn filters<S>(&self) -> ReactFilters<S, Self>
+    where
+        S: sourcery::store::EventStore<Id = Self::Id, Metadata = Self::Metadata>,
+    {
+        let id = "inv".to_string();
+        ReactFilters::new()
+            .event::<ItemAdded>()
+            .event_for::<Inventory, ItemAdded>(&id)
+            .events_for::<Inventory>(&id)
+    }
+}
+
+impl OverlappingReactor {
+    /// Record a call, returning how many there have been.
+    fn record(&self, handler: &'static str) -> usize {
+        let mut seen = self.seen.lock().expect("seen lock poisoned");
+        seen.push(handler);
+        seen.len()
+    }
+}
+
+impl React<ItemAdded> for OverlappingReactor {
+    fn react(
+        &self,
+        _ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        _event: &ItemAdded,
+    ) -> impl Future<Output = Result<(), ReactError>> + Send {
+        self.record("event");
+        std::future::ready(Ok(()))
+    }
+}
+
+impl React<InventoryEvent> for OverlappingReactor {
+    fn react(
+        &self,
+        _ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        _event: &InventoryEvent,
+    ) -> impl Future<Output = Result<(), ReactError>> + Send {
+        std::future::ready(if self.record("enum") == 2 {
+            Err(ReactError::retry(std::io::Error::other("first attempt")))
+        } else {
+            Ok(())
+        })
+    }
+}
+
+#[tokio::test]
+async fn overlapping_filters_run_and_retry_each_handler_separately() {
+    let repo = Repository::new(inmemory::Store::new());
+    add_item(&repo, "inv", "apple").await;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+
+    let handle = repo
+        .react(OverlappingReactor {
+            seen: Arc::clone(&seen),
+        })
+        .start()
+        .await
+        .unwrap();
+    handle.stop().await.unwrap();
+
+    // The retry repeats only the handler that failed.
+    assert_eq!(*seen.lock().unwrap(), ["event", "enum", "enum"]);
+}

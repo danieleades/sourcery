@@ -43,7 +43,7 @@ use crate::{
     concurrency::ConcurrencyConflict,
     event::{EventKind, ProjectionEvent},
     key::StorageKey,
-    projection::{EventHandler, Projection, ProjectionError, Route, event_filters, find_handler},
+    projection::{EventHandler, Projection, ProjectionError, Routes},
     reactor::{Reactor, ReactorBuilder},
     snapshot::{OfferSnapshotError, Snapshot, SnapshotOffer, SnapshotStore},
     store::{EventFilter, EventStore, GloballyOrderedStore, OptimisticCommitError, StoredEvents},
@@ -232,7 +232,7 @@ where
 fn replay_projection_events<P, S>(
     projection: &mut P,
     events: &StoredEvents<S::Id, S::Position, S::Data, S::Metadata>,
-    routes: &[Route<S, EventHandler<P, S>>],
+    routes: &Routes<S, EventHandler<P, S>>,
     store: &S,
 ) -> Result<Option<S::Position>, ProjectionError<S::Error>>
 where
@@ -243,7 +243,7 @@ where
     let mut last_position = None;
 
     for stored in events {
-        if let Some(handler) = find_handler::<S, _>(routes, stored) {
+        for handler in routes.handlers_for(stored) {
             (handler)(projection, stored, store)
                 .map_err(|error| ProjectionError::EventDecode(error.into_decode_error()))?;
         }
@@ -568,7 +568,7 @@ where
         tracing::debug!("loading projection");
 
         let routes = P::filters::<S>(instance_id).routes;
-        let event_filters = event_filters::<S, _>(&routes);
+        let event_filters = routes.event_filters();
 
         let events = self
             .store
@@ -1066,7 +1066,7 @@ where
             crate::subscription::load_snapshot::<P, PS>(snapshots, instance_id).await;
 
         let routes = P::filters::<S>(instance_id).routes;
-        let mut event_filters = event_filters::<S, _>(&routes);
+        let mut event_filters = routes.event_filters();
         for filter in &mut event_filters {
             filter.after_position.clone_from(&snapshot_position);
         }
