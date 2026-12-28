@@ -72,11 +72,10 @@ pub enum LifecycleError {
 
 /// Error type for command execution.
 #[derive(Debug, Error)]
-pub enum CommandError<AggregateError, Position, StoreError, SnapshotError>
+pub enum CommandError<AggregateError, Position, StoreError>
 where
     Position: std::fmt::Debug + 'static,
     StoreError: std::error::Error + 'static,
-    SnapshotError: std::error::Error + 'static,
 {
     #[error("aggregate rejected command: {0}")]
     Aggregate(AggregateError),
@@ -89,14 +88,10 @@ where
     Projection(#[source] ProjectionError<StoreError>),
     #[error("failed to persist events: {0}")]
     Store(#[source] StoreError),
-    #[error("snapshot operation failed: {0}")]
-    Snapshot(#[source] SnapshotError),
 }
 
 #[doc(hidden)]
 pub trait SnapshotPolicy<S: EventStore, A: Aggregate>: private::Sealed {
-    /// Snapshot-layer error type for this policy.
-    type SnapshotError: std::error::Error + 'static;
     /// Precomputed snapshot payload representation.
     type Prepared;
 
@@ -118,6 +113,10 @@ pub trait SnapshotPolicy<S: EventStore, A: Aggregate>: private::Sealed {
     fn prepare_snapshot_from_new(&self, events: &NonEmpty<A::Event>) -> Self::Prepared;
 
     /// Offer a prepared snapshot payload to the underlying snapshot store.
+    ///
+    /// Infallible by design: the events are already committed, so reporting a
+    /// failure would invite the caller to retry a command that succeeded.
+    /// Failures are logged; the next load replays more events.
     fn offer_snapshot(
         &self,
         kind: &str,
@@ -125,7 +124,7 @@ pub trait SnapshotPolicy<S: EventStore, A: Aggregate>: private::Sealed {
         events_since_snapshot: u64,
         new_position: &S::Position,
         prepared: Self::Prepared,
-    ) -> impl std::future::Future<Output = Result<(), Self::SnapshotError>> + Send;
+    ) -> impl std::future::Future<Output = ()> + Send;
 }
 
 /// Internal aggregate load result enriched with version/snapshot counters.
@@ -330,7 +329,6 @@ where
     A: Aggregate,
 {
     type Prepared = ();
-    type SnapshotError = Infallible;
 
     #[allow(
         clippy::unused_async_trait_impl,
@@ -362,8 +360,7 @@ where
         _events_since_snapshot: u64,
         _new_position: &S::Position,
         _prepared: Self::Prepared,
-    ) -> Result<(), Self::SnapshotError> {
-        Ok(())
+    ) {
     }
 }
 
@@ -374,7 +371,6 @@ where
     SS: SnapshotStore<S::Id, Position = S::Position>,
 {
     type Prepared = A;
-    type SnapshotError = SS::Error;
 
     async fn load_base(&self, kind: &str, id: &S::Id) -> Option<(A, S::Position)> {
         self.0
@@ -413,7 +409,7 @@ where
         events_since_snapshot: u64,
         new_position: &S::Position,
         prepared: Self::Prepared,
-    ) -> Result<(), Self::SnapshotError> {
+    ) {
         let offer_result = self.0.offer_snapshot(
             kind,
             id,
@@ -426,10 +422,8 @@ where
             },
         );
 
-        match offer_result.await {
-            Ok(SnapshotOffer::Declined | SnapshotOffer::Stored)
-            | Err(OfferSnapshotError::Create(_)) => Ok(()),
-            Err(OfferSnapshotError::Snapshot(e)) => Err(e),
+        if let Err(error) = offer_result.await {
+            tracing::warn!(%error, "failed to store aggregate snapshot");
         }
     }
 }
@@ -680,7 +674,7 @@ where
         events: NonEmpty<A::Event>,
         prepared_snapshot: M::Prepared,
         metadata: &S::Metadata,
-    ) -> Result<S::Position, CommandError<A::Error, S::Position, S::Error, M::SnapshotError>>
+    ) -> Result<S::Position, CommandError<A::Error, S::Position, S::Error>>
     where
         A: Aggregate,
         A::Event: EventKind + Serialize + Send + Sync,
@@ -708,8 +702,7 @@ where
                 &new_position,
                 prepared_snapshot,
             )
-            .await
-            .map_err(CommandError::Snapshot)?;
+            .await;
 
         Ok(new_position)
     }
@@ -723,7 +716,7 @@ where
         id: &S::Id,
         events: NonEmpty<A::Event>,
         metadata: &S::Metadata,
-    ) -> Result<S::Position, CommandError<A::Error, S::Position, S::Error, M::SnapshotError>>
+    ) -> Result<S::Position, CommandError<A::Error, S::Position, S::Error>>
     where
         A: Aggregate,
         A::Event: EventKind + Serialize + Send + Sync,
@@ -764,7 +757,7 @@ where
         events_since_snapshot: u64,
         events: NonEmpty<A::Event>,
         metadata: &S::Metadata,
-    ) -> Result<S::Position, CommandError<A::Error, S::Position, S::Error, M::SnapshotError>>
+    ) -> Result<S::Position, CommandError<A::Error, S::Position, S::Error>>
     where
         A: Aggregate,
         A::Event: EventKind + Serialize + Send + Sync,
@@ -791,9 +784,8 @@ where
     /// # Errors
     ///
     /// Returns [`CommandError`] when the aggregate rejects the command, events
-    /// cannot be encoded, the store fails to persist, or snapshot persistence
-    /// fails. Returns [`LifecycleError::AggregateAlreadyExists`] if the stream
-    /// already exists.
+    /// cannot be encoded, or the store fails to persist. Returns
+    /// [`LifecycleError::AggregateAlreadyExists`] if the stream already exists.
     // Returns `impl Future + Send` rather than `async fn` so command futures are
     // `Send` in the signature and can be spawned (e.g. from a reactor); see
     // rust-lang/rust#100013. The full error type is irreducibly generic.
@@ -803,10 +795,7 @@ where
         id: &'a A::Id,
         command: &'a Cmd,
         metadata: &'a S::Metadata,
-    ) -> impl Future<
-        Output = Result<(), CommandError<A::Error, S::Position, S::Error, M::SnapshotError>>,
-    > + Send
-    + 'a
+    ) -> impl Future<Output = Result<(), CommandError<A::Error, S::Position, S::Error>>> + Send + 'a
     where
         A: Aggregate + HandleCreate<Cmd> + 'a,
         A::Id: StorageKey<S::Id> + Sync,
@@ -832,7 +821,7 @@ where
         id: &S::Id,
         command: &Cmd,
         metadata: &S::Metadata,
-    ) -> Result<Option<S::Position>, CommandError<A::Error, S::Position, S::Error, M::SnapshotError>>
+    ) -> Result<Option<S::Position>, CommandError<A::Error, S::Position, S::Error>>
     where
         A: Aggregate + HandleCreate<Cmd>,
         A::Event: EventKind + Serialize + Send + Sync,
@@ -870,10 +859,7 @@ where
         id: &'a A::Id,
         command: &'a Cmd,
         metadata: &'a S::Metadata,
-    ) -> impl Future<
-        Output = Result<(), CommandError<A::Error, S::Position, S::Error, M::SnapshotError>>,
-    > + Send
-    + 'a
+    ) -> impl Future<Output = Result<(), CommandError<A::Error, S::Position, S::Error>>> + Send + 'a
     where
         A: Aggregate + Handle<Cmd> + Send + 'a,
         A::Id: StorageKey<S::Id> + Sync,
@@ -899,7 +885,7 @@ where
         id: &S::Id,
         command: &Cmd,
         metadata: &S::Metadata,
-    ) -> Result<Option<S::Position>, CommandError<A::Error, S::Position, S::Error, M::SnapshotError>>
+    ) -> Result<Option<S::Position>, CommandError<A::Error, S::Position, S::Error>>
     where
         A: Aggregate + Handle<Cmd> + Send,
         A::Event: ProjectionEvent + EventKind + Serialize + Send + Sync,
@@ -957,10 +943,7 @@ where
         id: &'a A::Id,
         command: &'a Cmd,
         metadata: &'a S::Metadata,
-    ) -> impl Future<
-        Output = Result<(), CommandError<A::Error, S::Position, S::Error, M::SnapshotError>>,
-    > + Send
-    + 'a
+    ) -> impl Future<Output = Result<(), CommandError<A::Error, S::Position, S::Error>>> + Send + 'a
     where
         A: Aggregate + Handle<Cmd> + HandleCreate<Cmd> + Send + 'a,
         A::Id: StorageKey<S::Id> + Sync,
@@ -986,7 +969,7 @@ where
         id: &S::Id,
         command: &Cmd,
         metadata: &S::Metadata,
-    ) -> Result<Option<S::Position>, CommandError<A::Error, S::Position, S::Error, M::SnapshotError>>
+    ) -> Result<Option<S::Position>, CommandError<A::Error, S::Position, S::Error>>
     where
         A: Aggregate + Handle<Cmd> + HandleCreate<Cmd> + Send,
         A::Event: ProjectionEvent + EventKind + Serialize + Send + Sync,
@@ -1255,7 +1238,7 @@ where
         metadata: &S::Metadata,
     ) -> Result<
         Option<ConsistencyToken<S::Checkpoint>>,
-        CommandError<A::Error, S::Position, S::Error, M::SnapshotError>,
+        CommandError<A::Error, S::Position, S::Error>,
     >
     where
         S: SubscribableStore,
@@ -1293,7 +1276,7 @@ where
         metadata: &S::Metadata,
     ) -> Result<
         Option<ConsistencyToken<S::Checkpoint>>,
-        CommandError<A::Error, S::Position, S::Error, M::SnapshotError>,
+        CommandError<A::Error, S::Position, S::Error>,
     >
     where
         S: SubscribableStore,
@@ -1331,7 +1314,7 @@ where
         metadata: &S::Metadata,
     ) -> Result<
         Option<ConsistencyToken<S::Checkpoint>>,
-        CommandError<A::Error, S::Position, S::Error, M::SnapshotError>,
+        CommandError<A::Error, S::Position, S::Error>,
     >
     where
         S: SubscribableStore,
@@ -1448,10 +1431,7 @@ where
         command: &'a Cmd,
         metadata: &'a S::Metadata,
         max_retries: usize,
-    ) -> impl Future<
-        Output = Result<usize, CommandError<A::Error, S::Position, S::Error, M::SnapshotError>>,
-    > + Send
-    + 'a
+    ) -> impl Future<Output = Result<usize, CommandError<A::Error, S::Position, S::Error>>> + Send + 'a
     where
         A: Aggregate + Handle<Cmd> + Send + 'a,
         A::Id: StorageKey<S::Id> + Sync,
@@ -1487,7 +1467,7 @@ mod tests {
 
     #[test]
     fn command_error_display_mentions_aggregate() {
-        let error: CommandError<String, u64, io::Error, Infallible> =
+        let error: CommandError<String, u64, io::Error> =
             CommandError::Aggregate("invalid state".to_string());
         let msg = error.to_string();
         assert!(msg.contains("aggregate rejected command"));
@@ -1496,7 +1476,7 @@ mod tests {
 
     #[test]
     fn command_error_store_has_source() {
-        let error: CommandError<String, u64, io::Error, Infallible> =
+        let error: CommandError<String, u64, io::Error> =
             CommandError::Store(io::Error::other("store error"));
         assert!(error.source().is_some());
     }
@@ -1507,8 +1487,7 @@ mod tests {
             expected: Some(1u64),
             actual: Some(2u64),
         };
-        let error: CommandError<String, u64, io::Error, Infallible> =
-            CommandError::Concurrency(conflict);
+        let error: CommandError<String, u64, io::Error> = CommandError::Concurrency(conflict);
         let msg = error.to_string();
         assert!(msg.contains("concurrency conflict"));
         assert!(error.source().is_none());
@@ -1530,14 +1509,13 @@ mod tests {
     fn command_error_lifecycle_propagates_inner_message() {
         // #[error(transparent)] means the outer message equals the inner one.
         let inner = LifecycleError::AggregateNotFound;
-        let error: CommandError<String, u64, io::Error, Infallible> =
-            CommandError::Lifecycle(inner);
+        let error: CommandError<String, u64, io::Error> = CommandError::Lifecycle(inner);
         assert_eq!(error.to_string(), inner.to_string());
     }
 
     #[test]
     fn command_error_projection_has_source() {
-        let error: CommandError<String, u64, io::Error, Infallible> = CommandError::Projection(
+        let error: CommandError<String, u64, io::Error> = CommandError::Projection(
             crate::projection::ProjectionError::Store(io::Error::other("store error")),
         );
         assert!(error.to_string().contains("rebuild aggregate"));
