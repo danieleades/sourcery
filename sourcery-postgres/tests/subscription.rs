@@ -382,3 +382,44 @@ async fn checkpoint_store_round_trip_and_staleness() {
     let after: Option<Snapshot<Watermark, i32>> = store.load("report", &instance).await.unwrap();
     assert_eq!(after.unwrap().data, 42, "stale offer must not overwrite");
 }
+
+/// Writers racing to create a stream must not draw a transaction id before they
+/// hold its lock, or a subscription would deliver the stream out of order.
+#[tokio::test(flavor = "multi_thread")]
+async fn racing_writers_keep_each_stream_in_order() {
+    const STREAMS: usize = 300;
+    const WRITERS: usize = 10;
+
+    let db = TestDb::new().await;
+    let store: Store<Uuid, TestMetadata> = Store::new(db.pool.clone());
+    store.migrate().await.unwrap();
+
+    for _ in 0..STREAMS {
+        let id = Uuid::new_v4();
+        let mut writers = tokio::task::JoinSet::new();
+        for _ in 0..WRITERS {
+            let store = store.clone();
+            writers.spawn(async move {
+                let event = TestEvent {
+                    data: String::new(),
+                };
+                store
+                    .commit_events("test.agg", &id, NonEmpty::singleton(event), &metadata())
+                    .await
+                    .unwrap();
+            });
+        }
+        writers.join_all().await;
+    }
+
+    let mut positions = std::collections::HashMap::new();
+    let mut stream = store.subscribe(&event_filters(), None);
+    for _ in 0..STREAMS * WRITERS {
+        let event = next_event(&mut stream).await.event;
+        let previous = positions.insert(*event.aggregate_id(), event.position());
+        assert!(
+            previous < Some(event.position()),
+            "stream delivered out of order"
+        );
+    }
+}
