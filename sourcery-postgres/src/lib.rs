@@ -220,25 +220,32 @@ where
     Ok(prepared)
 }
 
-/// Insert the stream row if absent (idempotent), so version checks and
-/// `last_position` updates have a row to target.
-async fn ensure_stream<Id: Display + Sync>(
+/// Lock the stream's row, creating it if absent, and return its current
+/// version.
+///
+/// Every commit takes this lock *before* its events draw positions, so
+/// positions within a stream follow commit order and `last_position` only ever
+/// moves forward.
+async fn lock_stream(
     tx: &mut sqlx::Transaction<'_, Postgres>,
     aggregate_kind: &str,
-    aggregate_id: &Id,
-) -> Result<(), Error> {
-    sqlx::query(
+    aggregate_id: &str,
+) -> Result<Option<i64>, Error> {
+    // `DO UPDATE` (a no-op here) rather than `DO NOTHING`: only the former
+    // locks and returns a row that already exists.
+    Ok(sqlx::query_scalar(
         r"
         INSERT INTO es_streams (aggregate_kind, aggregate_id, last_position)
         VALUES ($1, $2, NULL)
-        ON CONFLICT (aggregate_kind, aggregate_id) DO NOTHING
+        ON CONFLICT (aggregate_kind, aggregate_id)
+        DO UPDATE SET last_position = es_streams.last_position
+        RETURNING last_position
         ",
     )
     .bind(aggregate_kind)
-    .bind(aggregate_id.to_string())
-    .execute(&mut **tx)
-    .await?;
-    Ok(())
+    .bind(aggregate_id)
+    .fetch_one(&mut **tx)
+    .await?)
 }
 
 /// Shared tail of both commit paths: insert the prepared events, advance the
@@ -364,7 +371,7 @@ where
             .await
             .map_err(|e| CommitError::Store(Error::Database(e)))?;
 
-        ensure_stream(&mut tx, aggregate_kind, aggregate_id)
+        lock_stream(&mut tx, aggregate_kind, &aggregate_id.to_string())
             .await
             .map_err(CommitError::Store)?;
 
@@ -406,43 +413,15 @@ where
             .await
             .map_err(|e| OptimisticCommitError::Store(Error::Database(e)))?;
 
-        ensure_stream(&mut tx, aggregate_kind, aggregate_id)
+        let current = lock_stream(&mut tx, aggregate_kind, &aggregate_id.to_string())
             .await
             .map_err(OptimisticCommitError::Store)?;
 
-        let current: Option<i64> = sqlx::query_scalar::<_, Option<i64>>(
-            r"
-                SELECT last_position
-                FROM es_streams
-                WHERE aggregate_kind = $1 AND aggregate_id = $2
-                FOR UPDATE
-                ",
-        )
-        .bind(aggregate_kind)
-        .bind(aggregate_id.to_string())
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(|e| OptimisticCommitError::Store(Error::Database(e)))?;
-
-        // Version check
-        match expected_version {
-            Some(expected) => {
-                if current != Some(expected) {
-                    return Err(OptimisticCommitError::Conflict(ConcurrencyConflict {
-                        expected: Some(expected),
-                        actual: current,
-                    }));
-                }
-            }
-            None => {
-                // Expected new stream (no events)
-                if let Some(actual) = current {
-                    return Err(OptimisticCommitError::Conflict(ConcurrencyConflict {
-                        expected: None,
-                        actual: Some(actual),
-                    }));
-                }
-            }
+        if current != expected_version {
+            return Err(OptimisticCommitError::Conflict(ConcurrencyConflict {
+                expected: expected_version,
+                actual: current,
+            }));
         }
 
         let last_position =
