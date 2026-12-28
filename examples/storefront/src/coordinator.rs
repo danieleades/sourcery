@@ -62,20 +62,16 @@ enum CoordinatorError {
 /// redelivery means the state already advanced — expected under at-least-once
 /// delivery, not an error. Infrastructure failures are transient and asked to
 /// be retried.
-fn classify<T, A, Pos, Se, Sn>(
-    result: Result<T, CommandError<A, Pos, Se, Sn>>,
-) -> Result<(), ReactError>
+fn classify<T, A, Pos, Se>(result: Result<T, CommandError<A, Pos, Se>>) -> Result<(), ReactError>
 where
     Pos: std::fmt::Debug + Send + Sync + 'static,
     Se: Error + Send + Sync + 'static,
-    Sn: Error + Send + Sync + 'static,
 {
     match result {
         Ok(_) | Err(CommandError::Aggregate(_) | CommandError::Lifecycle(_)) => Ok(()),
         Err(CommandError::Concurrency(e)) => Err(ReactError::retry(e)),
         Err(CommandError::Projection(e)) => Err(ReactError::retry(e)),
         Err(CommandError::Store(e)) => Err(ReactError::retry(e)),
-        Err(CommandError::Snapshot(e)) => Err(ReactError::retry(e)),
     }
 }
 

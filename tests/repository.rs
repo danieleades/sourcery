@@ -429,7 +429,7 @@ impl SnapshotStore<String> for CorruptSnapshotStore {
         T: Serialize,
         Create: FnOnce() -> Result<Snapshot<Self::Position, T>, CE>,
     {
-        Ok(SnapshotOffer::Declined)
+        Err(OfferSnapshotError::Snapshot(SnapshotLoadError))
     }
 }
 
@@ -1108,4 +1108,22 @@ async fn update_with_retry_retries_on_concurrency_conflict() {
         counter.value, 2,
         "both the create and the retried update are applied"
     );
+}
+
+#[tokio::test]
+async fn snapshot_store_failure_does_not_fail_a_committed_command() {
+    let repo = Repository::new(inmemory::Store::new()).with_snapshots(CorruptSnapshotStore);
+    let id = "c1".to_string();
+
+    // Both commands commit, so both must report success: an error here would
+    // invite a retry that appends the events twice.
+    repo.create::<Counter, AddValue>(&id, &AddValue { amount: 1 }, &())
+        .await
+        .unwrap();
+    repo.update::<Counter, AddValue>(&id, &AddValue { amount: 10 }, &())
+        .await
+        .unwrap();
+
+    let counter = repo.load::<Counter>(&id).await.unwrap().unwrap();
+    assert_eq!(counter.value, 11);
 }
