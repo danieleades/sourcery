@@ -457,15 +457,7 @@ fn filter_matches<Id, M>(
 where
     Id: Eq,
 {
-    filter.event_kind == event.kind
-        && filter
-            .aggregate_kind
-            .as_ref()
-            .is_none_or(|kind| *kind == event.aggregate_kind)
-        && filter
-            .aggregate_id
-            .as_ref()
-            .is_none_or(|id| *id == event.aggregate_id)
+    filter.selects(event)
         && filter
             .after_position
             .is_none_or(|after| event.position > after)

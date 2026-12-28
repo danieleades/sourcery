@@ -306,7 +306,7 @@ where
 
 impl<Id, M> EventStore for Store<Id, M>
 where
-    Id: Clone + Send + Sync + 'static + Display + FromStr,
+    Id: Clone + PartialEq + Send + Sync + 'static + Display + FromStr,
     <Id as FromStr>::Err: std::error::Error + Send + Sync + 'static,
     M: Serialize + DeserializeOwned + Clone + Send + Sync + 'static,
 {
@@ -489,7 +489,7 @@ where
 
 impl<Id, M> GloballyOrderedStore for Store<Id, M>
 where
-    Id: Clone + Send + Sync + 'static + Display + FromStr,
+    Id: Clone + PartialEq + Send + Sync + 'static + Display + FromStr,
     <Id as FromStr>::Err: std::error::Error + Send + Sync + 'static,
     M: Serialize + DeserializeOwned + Clone + Send + Sync + 'static,
 {

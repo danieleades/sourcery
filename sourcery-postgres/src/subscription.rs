@@ -157,7 +157,7 @@ where
 
 impl<Id, M> SubscribableStore for Store<Id, M>
 where
-    Id: Clone + Send + Sync + 'static + Display + FromStr,
+    Id: Clone + PartialEq + Send + Sync + 'static + Display + FromStr,
     <Id as FromStr>::Err: std::error::Error + Send + Sync + 'static,
     M: Serialize + serde::de::DeserializeOwned + Clone + Send + Sync + 'static,
 {

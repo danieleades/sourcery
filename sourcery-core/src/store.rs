@@ -130,6 +130,26 @@ impl<Id, Pos> EventFilter<Id, Pos> {
         self.after_position = Some(position);
         self
     }
+
+    /// Whether `event` has the kind and aggregate this filter selects,
+    /// disregarding `after_position`.
+    pub(crate) fn selects<EventPos, Data, M>(
+        &self,
+        event: &StoredEvent<Id, EventPos, Data, M>,
+    ) -> bool
+    where
+        Id: PartialEq,
+    {
+        self.event_kind == event.kind
+            && self
+                .aggregate_kind
+                .as_ref()
+                .is_none_or(|kind| *kind == event.aggregate_kind)
+            && self
+                .aggregate_id
+                .as_ref()
+                .is_none_or(|id| *id == event.aggregate_id)
+    }
 }
 
 /// Error from commit operations without version checking.
@@ -203,7 +223,7 @@ pub trait EventStore: Send + Sync {
     ///
     /// This type must be clonable so repositories can reuse IDs across calls.
     /// Common choices: `String`, `Uuid`, or custom ID types.
-    type Id: Clone + Send + Sync + 'static;
+    type Id: Clone + PartialEq + Send + Sync + 'static;
 
     /// Position type used for ordering events and version checking.
     ///

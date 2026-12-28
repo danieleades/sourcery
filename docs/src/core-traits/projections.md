@@ -102,6 +102,8 @@ Filters::new()
 | `.events::<Enum>()` | All event kinds in a `ProjectionEvent` enum |
 | `.events_for::<A>(&id)` | All event kinds for one aggregate instance |
 
+Filters can overlap. Each `ApplyProjection<E>` implementation receives a matching event once, however many filters for `E` match it. If you register both an event type and an enum containing it, both implementations run, so make sure they don't count the same thing twice.
+
 ## Metadata in Projections
 
 Use `metadata = ...` in the derive attribute for the common case:

@@ -4,7 +4,7 @@
 //! provides the projection trait, event application hooks via
 //! [`ApplyProjection`], and the [`Filters`] builder that wires everything
 //! together.
-use std::collections::HashMap;
+use std::any::TypeId;
 
 use thiserror::Error;
 
@@ -176,38 +176,57 @@ pub(crate) type EventHandler<P, S> = Box<
         + Sync,
 >;
 
-/// Positioned filters and handler map, ready for event loading.
-pub(crate) type PositionedFilters<S, P> = (
-    Vec<EventFilter<<S as EventStore>::Id, <S as EventStore>::Position>>,
-    HashMap<&'static str, EventHandler<P, S>>,
-);
-
-/// Build the filter spec for one domain event type.
-pub(crate) fn event_spec<S, E>() -> EventFilter<S::Id, S::Position>
-where
-    S: EventStore,
-    E: DomainEvent,
-{
-    EventFilter::for_event(E::KIND)
+/// One handler per event type, with every filter registered for that type.
+struct Route<S: EventStore, H> {
+    event_type: TypeId,
+    filters: Vec<EventFilter<S::Id, S::Position>>,
+    handler: H,
 }
 
-type EventKindSpec<S> = (
-    &'static str,
-    EventFilter<<S as EventStore>::Id, <S as EventStore>::Position>,
-);
+/// The handlers of a projection or reactor, and the events each one receives.
+///
+/// Handlers are identified by the event type they decode, so overlapping
+/// filters for one type still deliver an event to its handler once.
+pub(crate) struct Routes<S: EventStore, H>(Vec<Route<S, H>>);
 
-/// Build filter specs for every event kind in a projection event sum type.
-pub(crate) fn events_specs<S, E>(
-    spec: impl Fn(&'static str) -> EventFilter<S::Id, S::Position>,
-) -> Vec<EventKindSpec<S>>
-where
-    S: EventStore,
-    E: ProjectionEvent,
-{
-    E::EVENT_KINDS
-        .iter()
-        .map(|&kind| (kind, spec(kind)))
-        .collect()
+impl<S: EventStore, H> Routes<S, H> {
+    pub(crate) const fn new() -> Self {
+        Self(Vec::new())
+    }
+
+    /// Send events matching any of `filters` to the handler for `E`.
+    pub(crate) fn add<E: 'static>(
+        &mut self,
+        filters: impl IntoIterator<Item = EventFilter<S::Id, S::Position>>,
+        handler: H,
+    ) {
+        let event_type = TypeId::of::<E>();
+        if let Some(route) = self.0.iter_mut().find(|r| r.event_type == event_type) {
+            route.filters.extend(filters);
+        } else {
+            self.0.push(Route {
+                event_type,
+                filters: filters.into_iter().collect(),
+                handler,
+            });
+        }
+    }
+
+    /// The filters to load or subscribe with.
+    pub(crate) fn event_filters(&self) -> Vec<EventFilter<S::Id, S::Position>> {
+        self.0.iter().flat_map(|r| &r.filters).cloned().collect()
+    }
+
+    /// The handlers that receive `event`, in registration order.
+    pub(crate) fn handlers_for<'a>(
+        &'a self,
+        event: &'a StoredEvent<S::Id, S::Position, S::Data, S::Metadata>,
+    ) -> impl Iterator<Item = &'a H> {
+        self.0
+            .iter()
+            .filter(|r| r.filters.iter().any(|filter| filter.selects(event)))
+            .map(|r| &r.handler)
+    }
 }
 
 /// Combined filter configuration and handler map for a subscriber.
@@ -216,17 +235,14 @@ where
 /// handler closures (how to apply them). It is parameterised by the store
 /// type `S` to enable store-mediated decoding.
 ///
-/// Filters are constructed without positions. Positions are applied at
-/// load/subscribe time.
+/// An event goes to the [`ApplyProjection<E>`] impl of every registered event
+/// type `E` with a matching filter, once each. Overlapping filters for the same
+/// `E` do not apply an event twice.
 pub struct Filters<S, P>
 where
     S: EventStore,
 {
-    /// Filter specs. `after_position` is left unset here and injected at
-    /// load/subscribe time in [`into_event_filters`](Self::into_event_filters).
-    pub(crate) specs: Vec<EventFilter<S::Id, S::Position>>,
-    /// Map of event kind string → handler closure for that kind.
-    pub(crate) handlers: HashMap<&'static str, EventHandler<P, S>>,
+    pub(crate) routes: Routes<S, EventHandler<P, S>>,
 }
 
 impl<S, P> Default for Filters<S, P>
@@ -248,20 +264,18 @@ where
     #[must_use]
     pub fn new() -> Self {
         Self {
-            specs: Vec::new(),
-            handlers: HashMap::new(),
+            routes: Routes::new(),
         }
     }
 
-    /// Register a handler for a single domain event type under `spec`.
-    fn push_domain_event<E>(&mut self, spec: EventFilter<S::Id, S::Position>)
+    /// Register the handler for a single domain event type.
+    fn push_domain_event<E>(&mut self, filter: EventFilter<S::Id, S::Position>)
     where
-        E: DomainEvent + serde::de::DeserializeOwned,
+        E: DomainEvent + serde::de::DeserializeOwned + 'static,
         P: ApplyProjection<E>,
     {
-        self.specs.push(spec);
-        self.handlers.insert(
-            E::KIND,
+        self.routes.add::<E>(
+            [filter],
             Box::new(|proj, stored, store| {
                 let event: E = store.decode_event(stored)?;
                 ApplyProjection::apply_projection(proj, EventContext::from_stored(stored), &event);
@@ -270,40 +284,33 @@ where
         );
     }
 
-    /// Register handlers for every kind in a [`ProjectionEvent`] sum type,
-    /// building each filter spec from the event kind via `spec`.
+    /// Register the handler for a [`ProjectionEvent`] sum type, with one filter
+    /// per event kind.
     fn push_projection_event<E>(
         &mut self,
-        spec: impl Fn(&'static str) -> EventFilter<S::Id, S::Position>,
+        filter: impl Fn(&'static str) -> EventFilter<S::Id, S::Position>,
     ) where
-        E: ProjectionEvent,
+        E: ProjectionEvent + 'static,
         P: ApplyProjection<E>,
     {
-        for (kind, spec) in events_specs::<S, E>(spec) {
-            self.specs.push(spec);
-            self.handlers.insert(
-                kind,
-                Box::new(|proj, stored, store| {
-                    let event = E::from_stored(stored, store).map_err(HandlerError::EventDecode)?;
-                    ApplyProjection::apply_projection(
-                        proj,
-                        EventContext::from_stored(stored),
-                        &event,
-                    );
-                    Ok(())
-                }),
-            );
-        }
+        self.routes.add::<E>(
+            E::EVENT_KINDS.iter().map(|kind| filter(kind)),
+            Box::new(|proj, stored, store| {
+                let event = E::from_stored(stored, store).map_err(HandlerError::EventDecode)?;
+                ApplyProjection::apply_projection(proj, EventContext::from_stored(stored), &event);
+                Ok(())
+            }),
+        );
     }
 
     /// Subscribe to a specific event type globally (all aggregates).
     #[must_use]
     pub fn event<E>(mut self) -> Self
     where
-        E: DomainEvent + serde::de::DeserializeOwned,
+        E: DomainEvent + serde::de::DeserializeOwned + 'static,
         P: ApplyProjection<E>,
     {
-        self.push_domain_event::<E>(event_spec::<S, E>());
+        self.push_domain_event::<E>(EventFilter::for_event(E::KIND));
         self
     }
 
@@ -312,7 +319,7 @@ where
     #[must_use]
     pub fn events<E>(mut self) -> Self
     where
-        E: ProjectionEvent,
+        E: ProjectionEvent + 'static,
         P: ApplyProjection<E>,
     {
         self.push_projection_event::<E>(EventFilter::for_event);
@@ -330,7 +337,7 @@ where
     where
         A: Aggregate,
         A::Id: StorageKey<S::Id>,
-        E: DomainEvent + serde::de::DeserializeOwned,
+        E: DomainEvent + serde::de::DeserializeOwned + 'static,
         P: ApplyProjection<E>,
     {
         self.push_domain_event::<E>(EventFilter::for_aggregate(
@@ -350,7 +357,7 @@ where
     where
         A: Aggregate,
         A::Id: StorageKey<S::Id>,
-        A::Event: ProjectionEvent,
+        A::Event: ProjectionEvent + 'static,
         P: ApplyProjection<A::Event>,
     {
         let aggregate_id = aggregate_id.to_key();
@@ -358,19 +365,6 @@ where
             EventFilter::for_aggregate(kind, A::KIND, aggregate_id.clone())
         });
         self
-    }
-
-    /// Apply the load/subscribe position to every filter spec.
-    pub(crate) fn into_event_filters(self, after: Option<&S::Position>) -> PositionedFilters<S, P> {
-        let filters = self
-            .specs
-            .into_iter()
-            .map(|mut spec| {
-                spec.after_position = after.cloned();
-                spec
-            })
-            .collect();
-        (filters, self.handlers)
     }
 }
 
