@@ -7,7 +7,6 @@
     ":automergeAll"
   ],
   "ignorePresets": [":pinDevDependencies"],
-  "platformAutomerge": false,
   "packageRules": [
     {
       "matchDatasources": ["rust-version"],
