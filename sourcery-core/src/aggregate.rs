@@ -32,7 +32,7 @@ pub trait Aggregate {
 
     /// The aggregate instance identifier type.
     ///
-    /// Must match the `EventStore::Id` type used in the same repository.
+    /// Must match the `event::Store::Id` type used in the same repository.
     type Id;
 
     /// The events that can start a stream.
@@ -52,7 +52,7 @@ pub trait Aggregate {
     /// When using `#[derive(Aggregate)]` with a `create(EventType)` attribute,
     /// this dispatches to your [`Create<E>`] implementation. Without the
     /// `create(...)` attribute it falls back to `Default::default()` + `apply`.
-    fn create(event: &Self::CreationEvent) -> Self;
+    fn from_first_event(event: &Self::CreationEvent) -> Self;
 
     /// Apply an event to update aggregate state.
     ///
@@ -62,7 +62,7 @@ pub trait Aggregate {
     /// When using `#[derive(Aggregate)]`, this dispatches to your `Apply<E>`
     /// implementations. For hand-written aggregates, implement this
     /// directly with a match expression.
-    fn apply(&mut self, event: &Self::Event);
+    fn apply_event(&mut self, event: &Self::Event);
 }
 // ANCHOR_END: aggregate_trait
 
@@ -139,12 +139,12 @@ pub trait Handle<C>: Aggregate {
     /// Why this command can be rejected.
     ///
     /// Callers get exactly this type, in
-    /// [`CommandError::Aggregate`](crate::repository::CommandError::Aggregate).
+    /// [`command::Error::Rejected`](crate::command::Error::Rejected).
     /// Use `!` if the command is never rejected, or
     /// [`Infallible`](std::convert::Infallible) before Rust 1.100.
     ///
     /// This can be any type, but
-    /// [`CommandError`](crate::repository::CommandError) only implements
+    /// [`command::Error`](crate::command::Error) only implements
     /// [`std::error::Error`] if this does.
     type Error;
 

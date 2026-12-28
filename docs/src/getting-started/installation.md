@@ -13,7 +13,7 @@ The crate re-exports the derive macro, so you don't need a separate dependency f
 
 | Feature | Description |
 |---------|-------------|
-| `test-util` | Enables `TestFramework` for given-when-then aggregate testing |
+| `test-util` | Enables `test::Framework` for given-when-then aggregate testing |
 | `postgres` | PostgreSQL event store via `sqlx` |
 
 To enable test utilities:

@@ -46,9 +46,7 @@ impl Apply<FundsWithdrawn> for Account {
 ### Without Derive Macro
 
 ```rust,ignore
-use sourcery::{Aggregate, DomainEvent};
-use sourcery::event::{self, EventKind, ProjectionEvent};
-use sourcery::store::{EventStore, StoredEvent};
+use sourcery::{Aggregate, DomainEvent, event};
 use serde::{Deserialize, Serialize};
 
 // Events (same as before)
@@ -82,8 +80,8 @@ impl From<FundsWithdrawn> for AccountEvent {
     fn from(e: FundsWithdrawn) -> Self { Self::Withdrawn(e) }
 }
 
-// EventKind for runtime kind dispatch
-impl EventKind for AccountEvent {
+// event::Kind for runtime kind dispatch
+impl event::Kind for AccountEvent {
     fn kind(&self) -> &'static str {
         match self {
             Self::Deposited(_) => FundsDeposited::KIND,
@@ -105,18 +103,18 @@ impl serde::Serialize for AccountEvent {
     }
 }
 
-// ProjectionEvent for loading/deserialisation
-impl ProjectionEvent for AccountEvent {
-    const EVENT_KINDS: &'static [&'static str] = &[
+// event::Decode for loading/deserialisation
+impl event::Decode for AccountEvent {
+    const KINDS: &'static [&'static str] = &[
         FundsDeposited::KIND,
         FundsWithdrawn::KIND,
     ];
 
-    fn from_stored<S: EventStore>(
-        stored: &StoredEvent<S::Id, S::Position, S::Data, S::Metadata>,
+    fn from_stored<S: event::Store>(
+        stored: &event::Envelope<S::Id, S::Position, S::Data, S::Metadata>,
         store: &S,
     ) -> Result<Self, event::DecodeError<S::Error>> {
-        match stored.kind() {
+        match stored.kind.as_str() {
             FundsDeposited::KIND => Ok(Self::Deposited(
                 store.decode_event(stored).map_err(event::DecodeError::Store)?
             )),
@@ -124,8 +122,8 @@ impl ProjectionEvent for AccountEvent {
                 store.decode_event(stored).map_err(event::DecodeError::Store)?
             )),
             _ => Err(event::DecodeError::UnknownKind {
-                kind: stored.kind().to_string(),
-                expected: Self::EVENT_KINDS,
+                kind: stored.kind.clone(),
+                expected: Self::KINDS,
             }),
         }
     }
@@ -145,13 +143,13 @@ impl Aggregate for Account {
     type CreationEvent = AccountEvent;
     type Id = String;
 
-    fn create(event: &Self::CreationEvent) -> Self {
+    fn from_first_event(event: &Self::CreationEvent) -> Self {
         let mut account = Self::default();
-        account.apply(event);
+        account.apply_event(event);
         account
     }
 
-    fn apply(&mut self, event: &Self::Event) {
+    fn apply_event(&mut self, event: &Self::Event) {
         match event {
             AccountEvent::Deposited(e) => self.balance += e.amount,
             AccountEvent::Withdrawn(e) => self.balance -= e.amount,
@@ -164,7 +162,7 @@ impl Aggregate for Account {
 
 **You gain**: Custom enum structure, custom serialisation (compress/encrypt), fallback handling for unknown events, conditional replay logic.
 
-**You lose**: More code to maintain, easy to introduce bugs in match arms, must keep `EVENT_KINDS` in sync with `from_stored`.
+**You lose**: More code to maintain, easy to introduce bugs in match arms, must keep `KINDS` in sync with `from_stored`.
 
 ## When to Go Manual
 

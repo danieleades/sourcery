@@ -36,74 +36,36 @@
 
 use nonempty::NonEmpty;
 use serde::{Serialize, de::DeserializeOwned};
-use thiserror::Error;
 
 use crate::{
     aggregate::{Aggregate, Created, Handle, HandleCreate},
-    command::{Builder, Create, Update, Upsert},
-    concurrency::ConcurrencyConflict,
-    event,
-    event::{EventKind, ProjectionEvent},
+    command::{self, Builder, Create, Update, Upsert},
+    event::{self, Decode as _},
     key::StorageKey,
     projection,
     projection::{EventHandler, Projection, Routes},
     reactor,
     reactor::Reactor,
     snapshot,
-    snapshot::{NoSnapshots, Snapshot, SnapshotStore},
-    store::{EventFilter, EventStore, OptimisticCommitError, StoredEvent, StoredEvents},
+    snapshot::Snapshot,
     subscription,
-    subscription::{CheckpointedEvents, ConsistencyToken, SubscribableStore},
+    subscription::{CheckpointedEvents, ConsistencyToken},
 };
 
 /// Internal alias for aggregate load/replay failures.
-type LoadError<S> = projection::Error<<S as EventStore>::Error>;
+type LoadError<S> = projection::Error<<S as event::Store>::Error>;
 /// Internal alias for store-backed event decode failures.
-type DecodeError<S> = event::DecodeError<<S as EventStore>::Error>;
+type DecodeError<S> = event::DecodeError<<S as event::Store>::Error>;
 /// Internal representation of a rebuilt aggregate and its latest position.
-type RebuiltAggregate<A, S> = Option<(A, <S as EventStore>::Position)>;
+type RebuiltAggregate<A, S> = Option<(A, <S as event::Store>::Position)>;
 
-/// Lifecycle mismatch when executing a command.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
-pub enum LifecycleError {
-    /// Returned by [`Repository::update`] when no events exist for the given
-    /// aggregate ID.
-    #[error("aggregate not found")]
-    AggregateNotFound,
-    /// Returned by [`Repository::create`] when the aggregate stream already
-    /// exists (i.e., at least one event has been committed for that ID).
-    #[error("aggregate already exists")]
-    AggregateAlreadyExists,
-}
-
-/// Error type for command execution.
+/// Whether a repository snapshots aggregates: [`snapshot::Disabled`] or
+/// [`snapshot::Enabled`].
 ///
-/// Implements [`std::error::Error`] if `AggregateError` does.
-#[derive(Debug, Error)]
-pub enum CommandError<AggregateError, Position, StoreError>
-where
-    Position: std::fmt::Debug + 'static,
-    StoreError: std::error::Error + 'static,
-{
-    #[error("aggregate rejected command: {0}")]
-    Aggregate(#[source] AggregateError),
-    #[error(transparent)]
-    Lifecycle(LifecycleError),
-    /// Another writer appended to the stream after it was loaded.
-    #[error(transparent)]
-    Concurrency(ConcurrencyConflict<Position>),
-    #[error("failed to rebuild aggregate state: {0}")]
-    Projection(#[source] projection::Error<StoreError>),
-    #[error("failed to persist events: {0}")]
-    Store(#[source] StoreError),
-}
-
-/// Whether a repository snapshots aggregates: [`NoSnapshots`] or [`Snapshots`].
-///
-/// This is a separate trait from [`SnapshotStore`] so that aggregates need
+/// This is a separate trait from [`snapshot::Store`] so that aggregates need
 /// serde support only when snapshots are enabled.
 #[doc(hidden)]
-pub trait AggregateSnapshots<S: EventStore, A: Aggregate>: private::Sealed {
+pub trait AggregateSnapshots<S: event::Store, A: Aggregate>: private::Sealed {
     /// Whether to save, given the number of events since the last snapshot.
     fn should_snapshot(&self, events_since: u64) -> bool;
 
@@ -137,20 +99,20 @@ struct LoadedAggregate<A, Pos> {
 fn apply_stored_events<A, S>(
     aggregate: &mut A,
     store: &S,
-    events: &StoredEvents<S::Id, S::Position, S::Data, S::Metadata>,
+    events: &[event::Of<S>],
 ) -> Result<Option<S::Position>, DecodeError<S>>
 where
-    S: EventStore,
+    S: event::Store,
     S::Position: Clone,
     A: Aggregate,
-    A::Event: ProjectionEvent,
+    A::Event: event::Decode,
 {
     let mut last_event_position: Option<S::Position> = None;
 
     for stored in events {
         let event = A::Event::from_stored(stored, store)?;
-        aggregate.apply(&event);
-        last_event_position = Some(stored.position());
+        aggregate.apply_event(&event);
+        last_event_position = Some(stored.position.clone());
     }
 
     Ok(last_event_position)
@@ -162,24 +124,26 @@ where
 /// Returns `None` if the event list is empty (aggregate does not yet exist).
 fn create_from_stored_events<A, S>(
     store: &S,
-    events: &StoredEvents<S::Id, S::Position, S::Data, S::Metadata>,
+    events: &[event::Of<S>],
 ) -> Result<RebuiltAggregate<A, S>, DecodeError<S>>
 where
     A: Aggregate,
-    A::CreationEvent: ProjectionEvent,
-    A::Event: ProjectionEvent,
-    S: EventStore,
+    A::CreationEvent: event::Decode,
+    A::Event: event::Decode,
+    S: event::Store,
     S::Position: Clone,
 {
     let mut aggregate: Option<A> = None;
     let mut last_position: Option<S::Position> = None;
 
     for stored in events {
-        match aggregate.as_mut() {
-            Some(agg) => agg.apply(&A::Event::from_stored(stored, store)?),
-            None => aggregate = Some(A::create(&A::CreationEvent::from_stored(stored, store)?)),
+        if let Some(aggregate) = aggregate.as_mut() {
+            aggregate.apply_event(&A::Event::from_stored(stored, store)?);
+        } else {
+            let event = A::CreationEvent::from_stored(stored, store)?;
+            aggregate = Some(A::from_first_event(&event));
         }
-        last_position = Some(stored.position());
+        last_position = Some(stored.position.clone());
     }
 
     Ok(aggregate.zip(last_position))
@@ -196,7 +160,7 @@ enum Stream<A, Pos> {
 /// Build the aggregate from its first event, and gather the events to save.
 fn new_stream<A: Aggregate, Pos>(created: Created<A>) -> (Stream<A, Pos>, NonEmpty<A::Event>) {
     let Created { first, rest } = created;
-    let stream = Stream::New(A::create(&first));
+    let stream = Stream::New(A::from_first_event(&first));
     (
         stream,
         NonEmpty {
@@ -209,13 +173,13 @@ fn new_stream<A: Aggregate, Pos>(created: Created<A>) -> (Stream<A, Pos>, NonEmp
 /// Replay projection events using the projection's registered handlers.
 fn replay_projection_events<'a, P, S>(
     projection: &mut P,
-    events: impl IntoIterator<Item = &'a StoredEvent<S::Id, S::Position, S::Data, S::Metadata>>,
+    events: impl IntoIterator<Item = &'a event::Of<S>>,
     routes: &Routes<S, EventHandler<P, S>>,
     store: &S,
 ) -> Result<(), projection::Error<S::Error>>
 where
-    S: EventStore + 'a,
-    P: Projection<Id = S::Id, Metadata = S::Metadata>,
+    S: event::Store + 'a,
+    P: Projection<AggregateId = S::Id, Metadata = S::Metadata>,
 {
     for stored in events {
         for handler in routes.handlers_for(stored) {
@@ -227,70 +191,17 @@ where
     Ok(())
 }
 
-/// Snapshot-enabled repository mode wrapper.
-///
-/// This is an implementation detail of [`Repository`]'s type-state pattern for
-/// snapshot support. You should never construct this type directly.
-///
-/// # Usage
-///
-/// Enable snapshots via [`Repository::with_snapshots()`]:
-///
-/// ```ignore
-/// let repo = Repository::new(store)
-///     .with_snapshots(snapshot_store, snapshot::Policy::Every(100));
-/// ```
-#[derive(Clone)]
-pub struct Snapshots<SS> {
-    pub(crate) store: SS,
-    pub(crate) policy: snapshot::Policy,
-}
-
-impl<Pos> Snapshots<NoSnapshots<Pos>> {
-    /// Neither load nor save anything.
-    pub(crate) const fn disabled() -> Self {
-        Self::new(NoSnapshots::new(), snapshot::Policy::Never)
-    }
-}
-
-impl<SS> Snapshots<SS> {
-    pub(crate) const fn new(store: SS, policy: snapshot::Policy) -> Self {
-        Self { store, policy }
-    }
-
-    /// Save a snapshot if the policy says it is due, resetting `events_since`
-    /// once it is saved.
-    pub(crate) async fn save_if_due<Id, T>(
-        &self,
-        kind: &str,
-        id: &Id,
-        events_since: &mut u64,
-        snapshot: Snapshot<SS::Position, T>,
-    ) -> Result<(), SS::Error>
-    where
-        Id: Sync,
-        T: Serialize + Send,
-        SS: SnapshotStore<Id>,
-    {
-        if self.policy.is_due(*events_since) {
-            self.store.save(kind, id, snapshot).await?;
-            *events_since = 0;
-        }
-        Ok(())
-    }
-}
-
 pub(crate) mod private {
     /// Sealed marker used to constrain type-state policies.
     pub trait Sealed {}
 
-    impl<Pos> Sealed for super::NoSnapshots<Pos> {}
-    impl<SS> Sealed for super::Snapshots<SS> {}
+    impl<Pos> Sealed for crate::snapshot::Disabled<Pos> {}
+    impl<SS> Sealed for crate::snapshot::Enabled<SS> {}
 }
 
-impl<S, A> AggregateSnapshots<S, A> for NoSnapshots<S::Position>
+impl<S, A> AggregateSnapshots<S, A> for snapshot::Disabled<S::Position>
 where
-    S: EventStore,
+    S: event::Store,
     A: Aggregate + Send,
 {
     fn should_snapshot(&self, _events_since: u64) -> bool {
@@ -310,11 +221,11 @@ where
     }
 }
 
-impl<S, A, SS> AggregateSnapshots<S, A> for Snapshots<SS>
+impl<S, A, SS> AggregateSnapshots<S, A> for snapshot::Enabled<SS>
 where
-    S: EventStore,
+    S: event::Store,
     A: Aggregate + Serialize + DeserializeOwned + Send,
-    SS: SnapshotStore<S::Id, Position = S::Position>,
+    SS: snapshot::Store<S::Id, Position = S::Position>,
 {
     fn should_snapshot(&self, events_since: u64) -> bool {
         self.policy.is_due(events_since)
@@ -337,15 +248,6 @@ where
         }
     }
 }
-
-/// A [`Repository`] with aggregate snapshots, as returned by
-/// [`Repository::with_snapshots`].
-///
-/// ```ignore
-/// let repo: SnapshotRepository<_, _> = Repository::new(store)
-///     .with_snapshots(snapshot::inmemory::Store::new(), snapshot::Policy::Every(100));
-/// ```
-pub type SnapshotRepository<S, SS> = Repository<S, Snapshots<SS>>;
 
 /// Command execution and aggregate lifecycle orchestrator.
 ///
@@ -382,7 +284,7 @@ pub type SnapshotRepository<S, SS> = Repository<S, Snapshots<SS>>;
 /// # Concurrency
 ///
 /// Every write checks that the stream has not changed since it was loaded, and
-/// fails with [`CommandError::Concurrency`] if it has. Use
+/// fails with [`command::Error::Conflict`] if it has. Use
 /// [`retry_conflicts()`](Builder::retry_conflicts) to retry on conflicts.
 ///
 /// # See Also
@@ -394,9 +296,9 @@ pub type SnapshotRepository<S, SS> = Repository<S, Snapshots<SS>>;
 /// - [`upsert()`](Self::upsert) - Create-or-update command execution
 /// - [`load()`](Self::load) - Aggregate loading
 /// - [`load_projection()`](Self::load_projection) - Projection loading
-pub struct Repository<S, M = NoSnapshots<<S as EventStore>::Position>>
+pub struct Repository<S, M = snapshot::Disabled<<S as event::Store>::Position>>
 where
-    S: EventStore,
+    S: event::Store,
 {
     pub(crate) store: S,
     snapshots: M,
@@ -404,14 +306,14 @@ where
 
 impl<S> Repository<S>
 where
-    S: EventStore,
+    S: event::Store,
 {
     /// Construct a repository without snapshots.
     #[must_use]
     pub const fn new(store: S) -> Self {
         Self {
             store,
-            snapshots: NoSnapshots::new(),
+            snapshots: snapshot::Disabled::new(),
         }
     }
 }
@@ -421,7 +323,7 @@ where
 // issue commands.
 impl<S, M> Clone for Repository<S, M>
 where
-    S: EventStore + Clone,
+    S: event::Store + Clone,
     M: Clone,
 {
     fn clone(&self) -> Self {
@@ -434,7 +336,7 @@ where
 
 impl<S, M> Repository<S, M>
 where
-    S: EventStore,
+    S: event::Store,
 {
     /// Access the underlying event store.
     #[must_use]
@@ -448,13 +350,13 @@ where
         self,
         store: SS,
         policy: snapshot::Policy,
-    ) -> Repository<S, Snapshots<SS>>
+    ) -> Repository<S, snapshot::Enabled<SS>>
     where
-        SS: SnapshotStore<S::Id, Position = S::Position>,
+        SS: snapshot::Store<S::Id, Position = S::Position>,
     {
         Repository {
             store: self.store,
-            snapshots: Snapshots::new(store, policy),
+            snapshots: snapshot::Enabled::new(store, policy),
         }
     }
 
@@ -479,7 +381,7 @@ where
         instance_id: &P::InstanceId,
     ) -> Result<P, projection::Error<S::Error>>
     where
-        P: Projection<Id = S::Id, Metadata = S::Metadata>,
+        P: Projection<AggregateId = S::Id, Metadata = S::Metadata>,
         P::InstanceId: Send + Sync,
         M: Sync,
     {
@@ -521,8 +423,8 @@ where
     where
         A: Aggregate + Send,
         A::Id: StorageKey<S::Id> + Sync,
-        A::CreationEvent: ProjectionEvent,
-        A::Event: ProjectionEvent,
+        A::CreationEvent: event::Decode,
+        A::Event: event::Decode,
         M: AggregateSnapshots<S, A> + Sync,
     {
         let key = id.to_key();
@@ -537,8 +439,8 @@ where
     ) -> Result<Option<LoadedAggregate<A, S::Position>>, LoadError<S>>
     where
         A: Aggregate + Send,
-        A::CreationEvent: ProjectionEvent,
-        A::Event: ProjectionEvent,
+        A::CreationEvent: event::Decode,
+        A::Event: event::Decode,
         M: AggregateSnapshots<S, A> + Sync,
     {
         let snapshot = self.snapshots.load(id).await;
@@ -546,7 +448,7 @@ where
         // Load every kind of event, not only those that the aggregate lists.
         // Skipping one could give the wrong state, or the wrong version, which
         // would make every commit conflict.
-        let mut filter = EventFilter::for_stream(A::KIND, id.clone());
+        let mut filter = event::Filter::for_stream(A::KIND, id.clone());
         if let Some(snapshot) = &snapshot {
             filter = filter.after(snapshot.position.clone());
         }
@@ -597,10 +499,10 @@ where
         stream: Stream<A, S::Position>,
         events: NonEmpty<A::Event>,
         metadata: &S::Metadata,
-    ) -> Result<S::Checkpoint, CommandError<E, S::Position, S::Error>>
+    ) -> Result<S::Checkpoint, command::Error<E, S::Position, S::Error>>
     where
         A: Aggregate + Send,
-        A::Event: EventKind + Serialize + Send + Sync,
+        A::Event: event::Kind + Serialize + Send + Sync,
         S::Metadata: Clone,
         M: AggregateSnapshots<S, A> + Sync,
     {
@@ -623,7 +525,7 @@ where
             .should_snapshot(events_since_snapshot + events.len() as u64)
             .then(|| {
                 for event in events.iter().skip(applied) {
-                    aggregate.apply(event);
+                    aggregate.apply_event(event);
                 }
                 aggregate
             });
@@ -635,13 +537,15 @@ where
             .map_err(|error| match error {
                 // The commit expected a new stream, so a conflict means it
                 // exists.
-                OptimisticCommitError::Conflict(_) if is_new => {
-                    CommandError::Lifecycle(LifecycleError::AggregateAlreadyExists)
+                event::OptimisticCommitError::Conflict(_) if is_new => {
+                    command::Error::AlreadyExists
                 }
-                OptimisticCommitError::Conflict(conflict) => CommandError::Concurrency(conflict),
-                OptimisticCommitError::Store(err)
-                | OptimisticCommitError::Serialization { source: err, .. } => {
-                    CommandError::Store(err)
+                event::OptimisticCommitError::Conflict(conflict) => {
+                    command::Error::Conflict(conflict)
+                }
+                event::OptimisticCommitError::Store(err)
+                | event::OptimisticCommitError::Serialization { source: err, .. } => {
+                    command::Error::Store(err)
                 }
             })?;
 
@@ -659,9 +563,9 @@ where
     ///
     /// # Errors
     ///
-    /// Returns [`CommandError`] when the aggregate rejects the command, events
-    /// cannot be encoded, or the store fails to persist. Returns
-    /// [`LifecycleError::AggregateAlreadyExists`] if the stream already exists.
+    /// Returns [`command::Error`] when the aggregate rejects the command,
+    /// events cannot be encoded, or the store fails to persist. Returns
+    /// [`command::Error::AlreadyExists`] if the stream already exists.
     pub const fn create<'a, A: Aggregate>(
         &'a self,
         id: &'a A::Id,
@@ -677,20 +581,20 @@ where
         id: &S::Id,
         command: &Cmd,
         metadata: &S::Metadata,
-    ) -> Result<Option<S::Checkpoint>, CommandError<A::Error, S::Position, S::Error>>
+    ) -> Result<Option<S::Checkpoint>, command::Error<A::Error, S::Position, S::Error>>
     where
         A: Aggregate + HandleCreate<Cmd> + Send,
-        A::Event: EventKind + Serialize + Send + Sync,
+        A::Event: event::Kind + Serialize + Send + Sync,
         Cmd: Sync,
         S::Metadata: Clone,
         M: AggregateSnapshots<S, A> + Sync,
     {
         let (stream, events) = <A as HandleCreate<Cmd>>::handle_create(command)
             .map(new_stream)
-            .map_err(CommandError::Aggregate)?;
+            .map_err(command::Error::Rejected)?;
 
         // No preflight existence check: `commit` commits as a new
-        // stream and reports `AggregateAlreadyExists` atomically on conflict.
+        // stream and reports `AlreadyExists` atomically on conflict.
         self.commit::<A, _>(id, stream, events, metadata)
             .await
             .map(Some)
@@ -702,11 +606,11 @@ where
     ///
     /// # Errors
     ///
-    /// Returns [`CommandError`] when the aggregate rejects the command, events
-    /// cannot be encoded, the store fails to persist, or the aggregate cannot
-    /// be rebuilt. Returns
-    /// [`CommandError::Concurrency`] on conflicts. Returns
-    /// [`LifecycleError::AggregateNotFound`] if the stream does not yet exist.
+    /// Returns [`command::Error`] when the aggregate rejects the command,
+    /// events cannot be encoded, the store fails to persist, or the aggregate
+    /// cannot be rebuilt. Returns
+    /// [`command::Error::Conflict`] on conflicts. Returns
+    /// [`command::Error::NotFound`] if the stream does not yet exist.
     pub const fn update<'a, A: Aggregate>(
         &'a self,
         id: &'a A::Id,
@@ -722,11 +626,11 @@ where
         id: &S::Id,
         command: &Cmd,
         metadata: &S::Metadata,
-    ) -> Result<Option<S::Checkpoint>, CommandError<A::Error, S::Position, S::Error>>
+    ) -> Result<Option<S::Checkpoint>, command::Error<A::Error, S::Position, S::Error>>
     where
         A: Aggregate + Handle<Cmd> + Send,
-        A::CreationEvent: ProjectionEvent,
-        A::Event: ProjectionEvent + EventKind + Serialize + Send + Sync,
+        A::CreationEvent: event::Decode,
+        A::Event: event::Decode + event::Kind + Serialize + Send + Sync,
         Cmd: Sync,
         S::Metadata: Clone,
         M: AggregateSnapshots<S, A> + Sync,
@@ -734,11 +638,11 @@ where
         let loaded = self
             .load_aggregate::<A>(id)
             .await
-            .map_err(CommandError::Projection)?
-            .ok_or(CommandError::Lifecycle(LifecycleError::AggregateNotFound))?;
+            .map_err(command::Error::Load)?
+            .ok_or(command::Error::NotFound)?;
 
         let new_events =
-            Handle::<Cmd>::handle(&loaded.aggregate, command).map_err(CommandError::Aggregate)?;
+            Handle::<Cmd>::handle(&loaded.aggregate, command).map_err(command::Error::Rejected)?;
 
         let Some(events) = NonEmpty::from_vec(new_events) else {
             return Ok(None);
@@ -763,10 +667,10 @@ where
     ///
     /// # Errors
     ///
-    /// Returns [`CommandError`] when the aggregate rejects the command, events
-    /// cannot be encoded, the store fails to persist, or the aggregate cannot
-    /// be rebuilt. Returns
-    /// [`CommandError::Concurrency`] on conflicts.
+    /// Returns [`command::Error`] when the aggregate rejects the command,
+    /// events cannot be encoded, the store fails to persist, or the aggregate
+    /// cannot be rebuilt. Returns
+    /// [`command::Error::Conflict`] on conflicts.
     pub const fn upsert<'a, A: Aggregate>(
         &'a self,
         id: &'a A::Id,
@@ -782,11 +686,14 @@ where
         id: &S::Id,
         command: &Cmd,
         metadata: &S::Metadata,
-    ) -> Result<Option<S::Checkpoint>, CommandError<<A as Handle<Cmd>>::Error, S::Position, S::Error>>
+    ) -> Result<
+        Option<S::Checkpoint>,
+        command::Error<<A as Handle<Cmd>>::Error, S::Position, S::Error>,
+    >
     where
         A: Aggregate + Handle<Cmd> + HandleCreate<Cmd, Error = <A as Handle<Cmd>>::Error> + Send,
-        A::CreationEvent: ProjectionEvent,
-        A::Event: ProjectionEvent + EventKind + Serialize + Send + Sync,
+        A::CreationEvent: event::Decode,
+        A::Event: event::Decode + event::Kind + Serialize + Send + Sync,
         Cmd: Sync,
         S::Metadata: Clone,
         M: AggregateSnapshots<S, A> + Sync,
@@ -794,11 +701,11 @@ where
         let loaded = self
             .load_aggregate::<A>(id)
             .await
-            .map_err(CommandError::Projection)?;
+            .map_err(command::Error::Load)?;
 
         if let Some(loaded) = loaded {
             let new_events = Handle::<Cmd>::handle(&loaded.aggregate, command)
-                .map_err(CommandError::Aggregate)?;
+                .map_err(command::Error::Rejected)?;
 
             let Some(events) = NonEmpty::from_vec(new_events) else {
                 return Ok(None);
@@ -810,7 +717,7 @@ where
         } else {
             let (stream, events) = <A as HandleCreate<Cmd>>::handle_create(command)
                 .map(new_stream)
-                .map_err(CommandError::Aggregate)?;
+                .map_err(command::Error::Rejected)?;
 
             self.commit::<A, _>(id, stream, events, metadata)
                 .await
@@ -821,7 +728,7 @@ where
 
 impl<S, M> Repository<S, M>
 where
-    S: SubscribableStore,
+    S: subscription::Store,
 {
     /// Load a projection with snapshot support.
     ///
@@ -832,7 +739,7 @@ where
     /// covers only [settled](CheckpointedEvents::settled) events, so an event
     /// from a transaction still in flight is picked up by a later load rather
     /// than skipped. Snapshots are therefore keyed by
-    /// [`Checkpoint`](EventStore::Checkpoint), not by position, and
+    /// [`Checkpoint`](event::Store::Checkpoint), not by position, and
     /// events are applied in checkpoint order, as in a subscription.
     ///
     /// The projection snapshot store is supplied explicitly and is independent
@@ -862,9 +769,12 @@ where
         policy: snapshot::Policy,
     ) -> Result<P, projection::Error<S::Error>>
     where
-        P: Projection<Id = S::Id, Metadata = S::Metadata> + Serialize + DeserializeOwned + Sync,
+        P: Projection<AggregateId = S::Id, Metadata = S::Metadata>
+            + Serialize
+            + DeserializeOwned
+            + Sync,
         P::InstanceId: Send + Sync,
-        PS: SnapshotStore<P::InstanceId, Position = S::Checkpoint> + Sync,
+        PS: snapshot::Store<P::InstanceId, Position = S::Checkpoint> + Sync,
         M: Sync,
     {
         tracing::debug!("loading projection with snapshot");
@@ -902,10 +812,10 @@ where
     }
 }
 
-impl<S, SS> Repository<S, Snapshots<SS>>
+impl<S, SS> Repository<S, snapshot::Enabled<SS>>
 where
-    S: EventStore,
-    SS: SnapshotStore<S::Id, Position = S::Position>,
+    S: event::Store,
+    SS: snapshot::Store<S::Id, Position = S::Position>,
 {
     /// Access the configured snapshot store.
     #[must_use]
@@ -916,7 +826,7 @@ where
 
 impl<S, M> Repository<S, M>
 where
-    S: EventStore,
+    S: event::Store,
 {
     /// Start a continuous subscription for a projection.
     ///
@@ -950,26 +860,30 @@ where
     pub fn subscribe<P>(
         &self,
         instance_id: P::InstanceId,
-    ) -> subscription::Builder<S, P, NoSnapshots<S::Checkpoint>>
+    ) -> subscription::Builder<S, P, snapshot::Disabled<S::Checkpoint>>
     where
-        S: SubscribableStore + Clone + 'static,
-        P: Projection<Id = S::Id, Metadata = S::Metadata> + Send + Sync + 'static,
+        S: subscription::Store + Clone + 'static,
+        P: Projection<AggregateId = S::Id, Metadata = S::Metadata> + Send + Sync + 'static,
         P::InstanceId: Clone + Send + Sync + 'static,
         P::Metadata: Send,
     {
-        subscription::Builder::new(self.store.clone(), NoSnapshots::new(), instance_id)
+        subscription::Builder::new(self.store.clone(), snapshot::Disabled::new(), instance_id)
     }
 
     /// Start a write-side reactor over a checkpointed event stream.
     ///
     /// Checkpoint persistence is disabled by default. Call
     /// [`reactor::Builder::with_checkpoints`] to resume after restart.
-    pub fn react<R>(&self, reactor: R) -> reactor::Builder<S, R, NoSnapshots<S::Checkpoint>>
+    pub fn react<R>(&self, reactor: R) -> reactor::Builder<S, R, snapshot::Disabled<S::Checkpoint>>
     where
-        S: SubscribableStore + Clone + 'static,
-        R: Reactor<Id = S::Id, Metadata = S::Metadata>,
+        S: subscription::Store + Clone + 'static,
+        R: Reactor<AggregateId = S::Id, Metadata = S::Metadata>,
     {
-        reactor::Builder::new(self.store.clone(), reactor, Snapshots::disabled())
+        reactor::Builder::new(
+            self.store.clone(),
+            reactor,
+            snapshot::Enabled::new(snapshot::Disabled::new(), snapshot::Policy::Never),
+        )
     }
 
     /// Mint a global read-your-writes [`ConsistencyToken`] capturing the log's
@@ -1016,7 +930,7 @@ where
         &self,
     ) -> Result<Option<ConsistencyToken<S::Checkpoint>>, S::Error>
     where
-        S: SubscribableStore,
+        S: subscription::Store,
         M: Sync,
     {
         Ok(self
@@ -1036,8 +950,8 @@ mod tests {
     #[test]
     fn command_error_display_mentions_aggregate() {
         // The error can be any type that implements `Display`.
-        let error: CommandError<String, u64, io::Error> =
-            CommandError::Aggregate("invalid state".to_string());
+        let error: command::Error<String, u64, io::Error> =
+            command::Error::Rejected("invalid state".to_string());
         assert_eq!(
             error.to_string(),
             "aggregate rejected command: invalid state"
@@ -1046,53 +960,33 @@ mod tests {
 
     #[test]
     fn command_error_aggregate_has_source() {
-        let error: CommandError<io::Error, u64, io::Error> =
-            CommandError::Aggregate(io::Error::other("invalid state"));
+        let error: command::Error<io::Error, u64, io::Error> =
+            command::Error::Rejected(io::Error::other("invalid state"));
         assert_eq!(error.source().unwrap().to_string(), "invalid state");
     }
 
     #[test]
     fn command_error_store_has_source() {
-        let error: CommandError<io::Error, u64, io::Error> =
-            CommandError::Store(io::Error::other("store error"));
+        let error: command::Error<io::Error, u64, io::Error> =
+            command::Error::Store(io::Error::other("store error"));
         assert!(error.source().is_some());
     }
 
     #[test]
     fn optimistic_command_error_concurrency_mentions_conflict() {
-        let conflict = ConcurrencyConflict {
+        let conflict = event::ConcurrencyConflict {
             expected: Some(1u64),
             actual: Some(2u64),
         };
-        let error: CommandError<io::Error, u64, io::Error> = CommandError::Concurrency(conflict);
+        let error: command::Error<io::Error, u64, io::Error> = command::Error::Conflict(conflict);
         let msg = error.to_string();
         assert!(msg.contains("concurrency conflict"));
         assert!(error.source().is_none());
     }
 
     #[test]
-    fn lifecycle_error_aggregate_not_found_displays() {
-        let err = LifecycleError::AggregateNotFound;
-        assert_eq!(err.to_string(), "aggregate not found");
-    }
-
-    #[test]
-    fn lifecycle_error_aggregate_already_exists_displays() {
-        let err = LifecycleError::AggregateAlreadyExists;
-        assert_eq!(err.to_string(), "aggregate already exists");
-    }
-
-    #[test]
-    fn command_error_lifecycle_propagates_inner_message() {
-        // #[error(transparent)] means the outer message equals the inner one.
-        let inner = LifecycleError::AggregateNotFound;
-        let error: CommandError<io::Error, u64, io::Error> = CommandError::Lifecycle(inner);
-        assert_eq!(error.to_string(), inner.to_string());
-    }
-
-    #[test]
-    fn command_error_projection_has_source() {
-        let error: CommandError<io::Error, u64, io::Error> = CommandError::Projection(
+    fn command_error_load_has_source() {
+        let error: command::Error<io::Error, u64, io::Error> = command::Error::Load(
             crate::projection::Error::Store(io::Error::other("store error")),
         );
         assert!(error.to_string().contains("rebuild aggregate"));

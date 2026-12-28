@@ -3,7 +3,7 @@ extern crate self as sourcery;
 #[path = "../common.rs"]
 mod support;
 
-pub use support::{codec, event, store, Aggregate, Apply, ApplyProjection, Create, DomainEvent, Filters, Projection, ProjectionEvent};
+pub use support::{event, Aggregate, Apply, ApplyProjection, Create, DomainEvent, Filters, Projection, Decode, projection};
 
 use serde::{Deserialize, Serialize};
 use sourcery_macros::{Aggregate, Projection};

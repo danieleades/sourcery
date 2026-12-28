@@ -27,7 +27,7 @@ tokio-stream = { version = "0.1", default-features = false }
 uuid = { version = "1", default-features = false, features = ["std", "v4", "serde"] }
 
 [dev-dependencies]
-# `test-util` exposes `TestFramework` and `RepositoryTestExt`, used only by the
+# `test-util` exposes `test::Framework` and `RepositoryExt`, used only by the
 # test suite.
 sourcery = { path = "../..", version = "0.2", features = ["test-util"] }
 tokio = { version = "1", default-features = false, features = ["macros", "rt-multi-thread", "time"] }

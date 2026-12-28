@@ -1,12 +1,12 @@
 //! PostgreSQL-backed snapshot store implementation.
 //!
 //! This module provides [`Store`], an implementation of
-//! [`sourcery_core::snapshot::SnapshotStore`] for `PostgreSQL`.
+//! [`sourcery_core::snapshot::Store`] for `PostgreSQL`.
 
 use std::marker::PhantomData;
 
 use serde::{Serialize, de::DeserializeOwned};
-use sourcery_core::snapshot::{Snapshot, SnapshotStore};
+use sourcery_core::snapshot::{self, Snapshot};
 use sqlx::{AssertSqlSafe, PgPool, Type, TypeInfo, types::Json};
 
 use crate::subscription::Watermark;
@@ -152,7 +152,7 @@ fn id_key<Id: Serialize>(id: &Id) -> Result<String, Error> {
     serde_json::to_string(id).map_err(|e| Error::Serialization(Box::new(e)))
 }
 
-impl<Id, Pos> SnapshotStore<Id> for Store<Pos>
+impl<Id, Pos> snapshot::Store<Id> for Store<Pos>
 where
     Id: Serialize + Send + Sync,
     Pos: private::Position,

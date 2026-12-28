@@ -1,8 +1,8 @@
 # Custom Stores
 
-The `inmemory::Store` is useful for testing, but production systems need durable storage. This guide walks through implementing `EventStore` for your database.
+The `inmemory::Store` is useful for testing, but production systems need durable storage. This guide walks through implementing `event::Store` for your database.
 
-## The EventStore Trait
+## The `event::Store` Trait
 
 See [Stores](../core-traits/stores.md) for the full trait definition.
 
@@ -44,18 +44,13 @@ CREATE INDEX idx_events_kind
 
 ```rust,ignore
 use std::future::Future;
-use nonempty::NonEmpty;
-use sourcery::event::{DomainEvent, EventKind};
-use sourcery::store::{
-    CommitError, Committed, ConcurrencyConflict, EventFilter, EventStore,
-    OptimisticCommitError, StoredEvent,
-};
+use sourcery::{DomainEvent, event::{self, NonEmpty}};
 
 pub struct PostgresEventStore {
     pool: sqlx::PgPool,
 }
 
-impl EventStore for PostgresEventStore {
+impl event::Store for PostgresEventStore {
     type Id = String;
     type Position = i64;
     // `()` until the store supports subscriptions
@@ -66,7 +61,7 @@ impl EventStore for PostgresEventStore {
 
     fn decode_event<E>(
         &self,
-        stored: &StoredEvent<Self::Id, Self::Position, Self::Data, Self::Metadata>,
+        stored: &event::Envelope<Self::Id, Self::Position, Self::Data, Self::Metadata>,
     ) -> Result<E, Self::Error>
     where
         E: DomainEvent + serde::de::DeserializeOwned
@@ -92,14 +87,14 @@ impl EventStore for PostgresEventStore {
         aggregate_id: &'a Self::Id,
         events: NonEmpty<E>,
         metadata: &'a Self::Metadata,
-    ) -> impl Future<Output = Result<Committed<Self::Position, Self::Checkpoint>, CommitError<Self::Error>>> + Send + 'a
+    ) -> impl Future<Output = Result<event::Committed<Self::Position, Self::Checkpoint>, event::CommitError<Self::Error>>> + Send + 'a
     where
-        E: EventKind + serde::Serialize + Send + Sync + 'a,
+        E: event::Kind + serde::Serialize + Send + Sync + 'a,
         Self::Metadata: Clone,
     {
         async move {
             // Serialize each event with e.kind() and serde_json::to_value(e)
-            // INSERT atomically, return Committed { last_position, checkpoint }
+            // INSERT atomically, return event::Committed { last_position, checkpoint }
             todo!()
         }
     }
@@ -111,9 +106,9 @@ impl EventStore for PostgresEventStore {
         expected_version: Option<Self::Position>,
         events: NonEmpty<E>,
         metadata: &'a Self::Metadata,
-    ) -> impl Future<Output = Result<Committed<Self::Position, Self::Checkpoint>, OptimisticCommitError<Self::Position, Self::Error>>> + Send + 'a
+    ) -> impl Future<Output = Result<event::Committed<Self::Position, Self::Checkpoint>, event::OptimisticCommitError<Self::Position, Self::Error>>> + Send + 'a
     where
-        E: EventKind + serde::Serialize + Send + Sync + 'a,
+        E: event::Kind + serde::Serialize + Send + Sync + 'a,
         Self::Metadata: Clone,
     {
         async move {
@@ -125,8 +120,8 @@ impl EventStore for PostgresEventStore {
 
     fn load_events<'a>(
         &'a self,
-        filters: &'a [EventFilter<Self::Id, Self::Position>],
-    ) -> impl Future<Output = Result<Vec<StoredEvent<Self::Id, Self::Position, Self::Data, Self::Metadata>>, Self::Error>> + Send + 'a
+        filters: &'a [event::Filter<Self::Id, Self::Position>],
+    ) -> impl Future<Output = Result<Vec<event::Envelope<Self::Id, Self::Position, Self::Data, Self::Metadata>>, Self::Error>> + Send + 'a
     {
         async move { todo!("SELECT with filters") }
     }
@@ -138,8 +133,8 @@ impl EventStore for PostgresEventStore {
 Build a `WHERE` clause from filters with `OR`, ordered by position:
 
 ```rust,ignore
-fn load_events(&self, filters: &[EventFilter<String, i64>])
-    -> Result<Vec<StoredEvent>, sqlx::Error>
+fn load_events(&self, filters: &[event::Filter<String, i64>])
+    -> Result<Vec<event::Envelope>, sqlx::Error>
 {
     // WHERE (event_kind = 'x' AND position > N)
     //    OR (aggregate_kind = 'a' AND aggregate_id = 'b')
@@ -165,7 +160,7 @@ CREATE UNIQUE INDEX idx_events_stream_version
 // In commit_events_optimistic:
 // 1. Get current max version for stream
 // 2. Compare against expected_version
-// 3. If mismatch, return OptimisticCommitError::Conflict(ConcurrencyConflict { expected, actual })
+// 3. If mismatch, return event::OptimisticCommitError::Conflict(event::ConcurrencyConflict { expected, actual })
 // 4. Insert with version + 1
 // 5. Handle unique constraint violation as concurrency conflict
 ```
@@ -218,7 +213,7 @@ async fn test_commit_and_load() {
     // Load and verify
     let loaded = store
         .load_events(&[
-            EventFilter::for_aggregate("my-event", "account", "ACC-001".to_string())
+            event::Filter::for_aggregate("my-event", "account", "ACC-001".to_string())
         ])
         .await?;
 
@@ -239,7 +234,7 @@ async fn test_optimistic_concurrency() {
         .commit_events_optimistic("account", &id, Some(999), events, &metadata)
         .await;
 
-    assert!(matches!(result, Err(OptimisticCommitError::Conflict(_))));
+    assert!(matches!(result, Err(event::OptimisticCommitError::Conflict(_))));
 }
 ```
 

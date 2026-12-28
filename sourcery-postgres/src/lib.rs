@@ -3,9 +3,9 @@
 //! This crate provides `PostgreSQL` implementations of the core Sourcery
 //! traits:
 //!
-//! - [`Store`] - An implementation of [`sourcery_core::store::EventStore`]
+//! - [`Store`] - An implementation of [`sourcery_core::event::Store`]
 //! - [`snapshot::Store`] - An implementation of
-//!   [`sourcery_core::snapshot::SnapshotStore`]
+//!   [`sourcery_core::snapshot::Store`]
 //!
 //! Both use the same database and can share a connection pool.
 
@@ -17,14 +17,7 @@ use std::{fmt::Display, marker::PhantomData, str::FromStr, sync::Arc};
 
 use nonempty::NonEmpty;
 use serde::{Serialize, de::DeserializeOwned};
-use sourcery_core::{
-    concurrency::ConcurrencyConflict,
-    event::DomainEvent,
-    store::{
-        CommitError, Committed, EventFilter, EventStore, LoadEventsResult, OptimisticCommitError,
-        StoredEvent,
-    },
-};
+use sourcery_core::event::{self, DomainEvent};
 use sqlx::{PgPool, Postgres, QueryBuilder, Row};
 
 use crate::{subscription::Watermark, wakeup::Wakeups};
@@ -60,10 +53,10 @@ pub enum Error {
     },
 }
 
-/// A PostgreSQL-backed [`EventStore`].
+/// A PostgreSQL-backed [`event::Store`].
 ///
 /// Generic over the aggregate identifier `Id` and the metadata type `M`,
-/// mirroring the in-memory [`Store`](sourcery_core::store::inmemory::Store).
+/// mirroring the in-memory [`Store`](sourcery_core::event::inmemory::Store).
 /// The `Id` is stored in a `TEXT` column via its [`Display`]/[`FromStr`]
 /// encoding, so any string-convertible id type works (`uuid::Uuid`, `String`,
 /// or a domain newtype).
@@ -173,12 +166,12 @@ where
     }
 }
 
-/// Map a result row into a [`StoredEvent`]. The query must select the standard
-/// event columns: `event_id, aggregate_kind, aggregate_id, event_kind,
+/// Map a result row into an [`event::Envelope`]. The query must select the
+/// standard event columns: `event_id, aggregate_kind, aggregate_id, event_kind,
 /// position, data, metadata`.
 pub(crate) fn row_to_stored_event<Id, M>(
     row: &sqlx::postgres::PgRow,
-) -> Result<StoredEvent<Id, i64, serde_json::Value, M>, Error>
+) -> Result<event::Envelope<Id, i64, serde_json::Value, M>, Error>
 where
     Id: FromStr,
     <Id as FromStr>::Err: std::error::Error + Send + Sync + 'static,
@@ -193,16 +186,16 @@ where
                 raw: raw_id,
                 source: Box::new(source),
             })?;
-    let event_kind: String = row.try_get("event_kind")?;
+    let kind: String = row.try_get("event_kind")?;
     let position: i64 = row.try_get("position")?;
     let data: sqlx::types::Json<serde_json::Value> = row.try_get("data")?;
     let metadata: sqlx::types::Json<M> = row.try_get("metadata")?;
 
-    Ok(StoredEvent {
-        event_id: row.try_get("event_id")?,
+    Ok(event::Envelope {
+        id: row.try_get("event_id")?,
         aggregate_kind,
         aggregate_id,
-        kind: event_kind,
+        kind,
         position,
         data: data.0,
         metadata: metadata.0,
@@ -215,7 +208,7 @@ fn serialize_events<E>(
     events: &NonEmpty<E>,
 ) -> Result<Vec<(String, serde_json::Value)>, (usize, Error)>
 where
-    E: sourcery_core::event::EventKind + serde::Serialize,
+    E: event::Kind + serde::Serialize,
 {
     let mut prepared = Vec::with_capacity(events.len());
     for (index, event) in events.iter().enumerate() {
@@ -272,7 +265,7 @@ async fn append_events_and_commit<Id, M>(
     prepared: Vec<(String, serde_json::Value)>,
     metadata: &M,
     wakeups: &Arc<Wakeups>,
-) -> Result<Committed<i64, Watermark>, Error>
+) -> Result<event::Committed<i64, Watermark>, Error>
 where
     Id: Display + Sync,
     M: Serialize + Sync,
@@ -308,7 +301,7 @@ where
 
     tx.commit().await?;
     wakeups.announce();
-    Ok(Committed {
+    Ok(event::Committed {
         last_position,
         checkpoint: Watermark {
             xid,
@@ -317,7 +310,7 @@ where
     })
 }
 
-impl<Id, M> EventStore for Store<Id, M>
+impl<Id, M> event::Store for Store<Id, M>
 where
     Id: Clone + PartialEq + Send + Sync + 'static + Display + FromStr,
     <Id as FromStr>::Err: std::error::Error + Send + Sync + 'static,
@@ -332,7 +325,7 @@ where
 
     fn decode_event<E>(
         &self,
-        stored: &StoredEvent<Self::Id, Self::Position, Self::Data, Self::Metadata>,
+        stored: &event::Envelope<Self::Id, Self::Position, Self::Data, Self::Metadata>,
     ) -> Result<E, Self::Error>
     where
         E: DomainEvent + serde::de::DeserializeOwned,
@@ -371,23 +364,23 @@ where
         aggregate_id: &'a Self::Id,
         events: NonEmpty<E>,
         metadata: &'a Self::Metadata,
-    ) -> Result<Committed<i64, Watermark>, CommitError<Self::Error>>
+    ) -> Result<event::Committed<i64, Watermark>, event::CommitError<Self::Error>>
     where
-        E: sourcery_core::event::EventKind + serde::Serialize + Send + Sync + 'a,
+        E: event::Kind + serde::Serialize + Send + Sync + 'a,
         Self::Metadata: Clone,
     {
         let prepared = serialize_events(&events)
-            .map_err(|(index, source)| CommitError::Serialization { index, source })?;
+            .map_err(|(index, source)| event::CommitError::Serialization { index, source })?;
 
         let mut tx = self
             .pool
             .begin()
             .await
-            .map_err(|e| CommitError::Store(Error::Database(e)))?;
+            .map_err(|e| event::CommitError::Store(Error::Database(e)))?;
 
         lock_stream(&mut tx, aggregate_kind, &aggregate_id.to_string())
             .await
-            .map_err(CommitError::Store)?;
+            .map_err(event::CommitError::Store)?;
 
         let committed = append_events_and_commit(
             tx,
@@ -398,7 +391,7 @@ where
             &self.wakeups,
         )
         .await
-        .map_err(CommitError::Store)?;
+        .map_err(event::CommitError::Store)?;
 
         Ok(committed)
     }
@@ -419,29 +412,32 @@ where
         expected_version: Option<Self::Position>,
         events: NonEmpty<E>,
         metadata: &'a Self::Metadata,
-    ) -> Result<Committed<i64, Watermark>, OptimisticCommitError<i64, Self::Error>>
+    ) -> Result<event::Committed<i64, Watermark>, event::OptimisticCommitError<i64, Self::Error>>
     where
-        E: sourcery_core::event::EventKind + serde::Serialize + Send + Sync + 'a,
+        E: event::Kind + serde::Serialize + Send + Sync + 'a,
         Self::Metadata: Clone,
     {
-        let prepared = serialize_events(&events)
-            .map_err(|(index, source)| OptimisticCommitError::Serialization { index, source })?;
+        let prepared = serialize_events(&events).map_err(|(index, source)| {
+            event::OptimisticCommitError::Serialization { index, source }
+        })?;
 
         let mut tx = self
             .pool
             .begin()
             .await
-            .map_err(|e| OptimisticCommitError::Store(Error::Database(e)))?;
+            .map_err(|e| event::OptimisticCommitError::Store(Error::Database(e)))?;
 
         let current = lock_stream(&mut tx, aggregate_kind, &aggregate_id.to_string())
             .await
-            .map_err(OptimisticCommitError::Store)?;
+            .map_err(event::OptimisticCommitError::Store)?;
 
         if current != expected_version {
-            return Err(OptimisticCommitError::Conflict(ConcurrencyConflict {
-                expected: expected_version,
-                actual: current,
-            }));
+            return Err(event::OptimisticCommitError::Conflict(
+                event::ConcurrencyConflict {
+                    expected: expected_version,
+                    actual: current,
+                },
+            ));
         }
 
         let committed = append_events_and_commit(
@@ -453,7 +449,7 @@ where
             &self.wakeups,
         )
         .await
-        .map_err(OptimisticCommitError::Store)?;
+        .map_err(event::OptimisticCommitError::Store)?;
 
         Ok(committed)
     }
@@ -462,8 +458,11 @@ where
     #[tracing::instrument(skip(self, filters), fields(filters_len = filters.len()))]
     async fn load_events<'a>(
         &'a self,
-        filters: &'a [EventFilter<Self::Id, Self::Position>],
-    ) -> LoadEventsResult<Self::Id, Self::Position, Self::Data, Self::Metadata, Self::Error> {
+        filters: &'a [event::Filter<Self::Id, Self::Position>],
+    ) -> Result<
+        Vec<event::Envelope<Self::Id, Self::Position, Self::Data, Self::Metadata>>,
+        Self::Error,
+    > {
         if filters.is_empty() {
             return Ok(Vec::new());
         }

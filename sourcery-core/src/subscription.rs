@@ -1,40 +1,5 @@
-//! Push-based projection subscriptions.
-//!
-//! This module provides continuous event subscriptions that keep projections
-//! up-to-date as events are committed. Unlike [`Repository::load_projection`],
-//! which rebuilds a projection from scratch on each call, subscriptions
-//! maintain an in-memory projection that updates in real time.
-//!
-//! # Overview
-//!
-//! A subscription:
-//! 1. Replays historical events (catch-up phase)
-//! 2. Transitions to processing live events as they are committed
-//! 3. Maintains the live projection, readable via
-//!    [`current`](Subscription::current), with each subsequent update available
-//!    through the opt-in stream from [`updates`](Subscription::updates)
-//!
-//! # Example
-//!
-//! ```ignore
-//! let subscription = repository
-//!     .subscribe::<Dashboard>(())
-//!     .start()
-//!     .await?;
-//!
-//! // Read your own write: await the write's token, then read the live model.
-//! let token = repository
-//!     .update::<Account>(&id, &metadata).tracked()
-//!     .execute(&deposit)
-//!     .await?;
-//! let dashboard = subscription.read_after(token).await?;
-//! println!("{dashboard:?}");
-//!
-//! // Later, shut down gracefully
-//! subscription.stop().await?;
-//! ```
-//!
-//! [`Repository::load_projection`]: crate::repository::Repository::load_projection
+//! Push-based projection subscriptions, and the runner they share with
+//! reactors.
 
 use std::{future::Future, marker::PhantomData, pin::Pin};
 
@@ -46,44 +11,34 @@ use tokio_stream::{StreamExt, wrappers::WatchStream};
 use crate::{
     event,
     projection::{EventHandler, Projection, Routes},
-    repository::{Snapshots, private},
-    snapshot,
-    snapshot::{NoSnapshots, Snapshot, SnapshotStore},
-    store::{EventFilter, EventStore, StoredEvent},
+    repository::private,
+    snapshot::{self, Snapshot},
 };
 
-/// An event as stored by `S`.
-type EventOf<S> = StoredEvent<
-    <S as EventStore>::Id,
-    <S as EventStore>::Position,
-    <S as EventStore>::Data,
-    <S as EventStore>::Metadata,
->;
-
-/// A stored event paired with the [`Checkpoint`](EventStore::Checkpoint)
+/// A stored event paired with the [`Checkpoint`](event::Store::Checkpoint)
 /// that marks its place in the commit-ordered delivery stream.
 ///
-/// The `event` is the ordinary [`StoredEvent`]; the `checkpoint` is the opaque,
-/// ordered cursor a subscriber persists to resume later.
-pub struct Checkpointed<S: SubscribableStore + ?Sized> {
+/// The `event` is the ordinary [`event::Envelope`]; the `checkpoint` is the
+/// opaque, ordered cursor a subscriber persists to resume later.
+pub struct Checkpointed<S: Store + ?Sized> {
     /// Cursor marking this event's position in the delivery stream.
     pub checkpoint: S::Checkpoint,
     /// The delivered event.
-    pub event: EventOf<S>,
+    pub event: event::Of<S>,
 }
 
-/// Matching events loaded by [`SubscribableStore::load_checkpointed`].
-pub struct CheckpointedEvents<S: SubscribableStore + ?Sized> {
+/// Matching events loaded by [`Store::load_checkpointed`].
+pub struct CheckpointedEvents<S: Store + ?Sized> {
     /// Events that are safe to resume after: no matching event can later appear
     /// at or before their checkpoints. In checkpoint order.
     pub settled: Vec<Checkpointed<S>>,
     /// Later events, also committed and in order. A concurrent writer may still
     /// commit an event that sorts before them, so they have no checkpoint to
     /// resume from.
-    pub unsettled: Vec<EventOf<S>>,
+    pub unsettled: Vec<event::Of<S>>,
 }
 
-/// An item yielded by [`SubscribableStore::subscribe`]: either a matching event
+/// An item yielded by [`Store::subscribe`]: either a matching event
 /// or a global progress frontier.
 ///
 /// Server-side filtering means non-matching events never reach the subscriber,
@@ -99,7 +54,7 @@ pub struct CheckpointedEvents<S: SubscribableStore + ?Sized> {
 /// or trigger a snapshot — it only advances global progress.
 ///
 /// [`Frontier`]: Delivery::Frontier
-pub enum Delivery<S: SubscribableStore + ?Sized> {
+pub enum Delivery<S: Store + ?Sized> {
     /// A filter-matching event at its delivery checkpoint.
     Event(Checkpointed<S>),
     /// No (further) matching event exists through this stable global
@@ -118,7 +73,7 @@ pub enum Delivery<S: SubscribableStore + ?Sized> {
 /// the write — turning an eventually-consistent projection into a monotonic,
 /// read-your-writes one on demand.
 ///
-/// The token wraps a store's [`Checkpoint`](EventStore::Checkpoint), so
+/// The token wraps a store's [`Checkpoint`](event::Store::Checkpoint), so
 /// it inherits the checkpoint's total order. To await several writes at once,
 /// keep the largest (`tokens.into_iter().max()`). It is [`Serialize`]/
 /// [`DeserializeOwned`] so it can be returned to a client and presented on a
@@ -162,34 +117,34 @@ pub enum WaitError {
     /// To recover the underlying failure, call
     /// [`Subscription::stop`](Subscription::stop) and inspect its error.
     #[error("subscription stopped before reaching the requested checkpoint")]
-    SubscriptionStopped,
+    Stopped,
 }
 
 /// A store that supports push-based event subscriptions.
 ///
-/// Extends [`EventStore`] with a `subscribe` method that returns a stream of
+/// Extends [`event::Store`] with a `subscribe` method that returns a stream of
 /// events. The stream replays historical events first, then yields live events
 /// as they are committed.
 ///
-/// This is a separate trait (not on [`EventStore`] directly) because not all
+/// This is a separate trait (not on [`event::Store`] directly) because not all
 /// stores support push notifications. The in-memory store uses
 /// `tokio::sync::broadcast`; a `PostgreSQL` implementation uses `LISTEN/NOTIFY`
 /// plus transaction-id stability gating.
 ///
-/// Subscription delivery order comes from [`Checkpoint`](EventStore::Checkpoint), not
-/// from [`EventStore::Position`], so a store with per-stream (or `()`)
+/// Subscription delivery order comes from [`Checkpoint`](event::Store::Checkpoint), not
+/// from [`event::Store::Position`], so a store with per-stream (or `()`)
 /// positions can still be subscribable.
 ///
 /// # Checkpoints versus positions
 ///
-/// A subscription cursor is **not** an [`EventStore::Position`]. `Position` is
-/// the per-stream version assigned at write time; it is dense per stream but
+/// A subscription cursor is **not** an [`event::Store::Position`]. `Position`
+/// is the per-stream version assigned at write time; it is dense per stream but
 /// not a safe global subscription cursor on stores where positions become
 /// visible out of assignment order (e.g. `BIGSERIAL` under concurrent commits).
-/// [`Checkpoint`](EventStore::Checkpoint) is a store-defined, opaque, ordered cursor
+/// [`Checkpoint`](event::Store::Checkpoint) is a store-defined, opaque, ordered cursor
 /// that advances in *delivery* order and is gap-free for resumption.
-// ANCHOR: subscribable_store_trait
-pub trait SubscribableStore: EventStore {
+// ANCHOR: subscription_store_trait
+pub trait Store: event::Store {
     /// Subscribe to events matching the given filters.
     ///
     /// Returns a stream that:
@@ -201,7 +156,7 @@ pub trait SubscribableStore: EventStore {
     ///
     /// **Delivery guarantee**: matching events ([`Delivery::Event`]) are
     /// delivered at-least-once in strictly increasing
-    /// [`Checkpoint`](EventStore::Checkpoint) order. The stream may yield duplicate
+    /// [`Checkpoint`](event::Store::Checkpoint) order. The stream may yield duplicate
     /// events during the catch-up-to-live transition; the subscription loop
     /// deduplicates by checkpoint.
     ///
@@ -216,7 +171,7 @@ pub trait SubscribableStore: EventStore {
     /// `wait_for` stalling for tokens beyond the projection's own events.
     fn subscribe(
         &self,
-        filters: &[EventFilter<Self::Id, Self::Position>],
+        filters: &[event::Filter<Self::Id, Self::Position>],
         from: Option<Self::Checkpoint>,
     ) -> Pin<Box<impl Stream<Item = Result<Delivery<Self>, Self::Error>> + Send + '_>>;
 
@@ -231,7 +186,7 @@ pub trait SubscribableStore: EventStore {
     /// Returns a store-specific error when loading fails.
     fn load_checkpointed(
         &self,
-        filters: &[EventFilter<Self::Id, Self::Position>],
+        filters: &[event::Filter<Self::Id, Self::Position>],
         from: Option<&Self::Checkpoint>,
     ) -> impl Future<Output = Result<CheckpointedEvents<Self>, Self::Error>> + Send;
 
@@ -243,18 +198,18 @@ pub trait SubscribableStore: EventStore {
     /// # Errors
     ///
     /// Returns a store-specific error when the query fails.
-    fn current_checkpoint(
+    fn latest_matching_checkpoint(
         &self,
-        filters: &[EventFilter<Self::Id, Self::Position>],
+        filters: &[event::Filter<Self::Id, Self::Position>],
     ) -> impl Future<Output = Result<Option<Self::Checkpoint>, Self::Error>> + Send;
 
-    /// The latest committed [`Checkpoint`](EventStore::Checkpoint) across *all*
+    /// The latest committed [`Checkpoint`](event::Store::Checkpoint) across *all*
     /// events, ignoring filters; `None` when the store is empty.
     ///
     /// This mints a global, projection-independent read-your-writes token: call
     /// it after a write to capture "the log now includes my commit", then await
     /// the token on any subscription via [`Subscription::wait_for`]. Unlike
-    /// [`current_checkpoint`](Self::current_checkpoint), it is unfiltered, so
+    /// [`latest_matching_checkpoint`](Self::latest_matching_checkpoint), it is unfiltered, so
     /// the token is meaningful regardless of which projection later
     /// consumes it.
     ///
@@ -270,7 +225,7 @@ pub trait SubscribableStore: EventStore {
         &self,
     ) -> impl Future<Output = Result<Option<Self::Checkpoint>, Self::Error>> + Send;
 }
-// ANCHOR_END: subscribable_store_trait
+// ANCHOR_END: subscription_store_trait
 
 /// Errors that can occur in the shared subscription/reactor runner lifecycle.
 #[derive(Debug, thiserror::Error)]
@@ -484,7 +439,7 @@ where
     ///
     /// # Errors
     ///
-    /// Returns [`WaitError::SubscriptionStopped`] if the runtime stops before
+    /// Returns [`WaitError::Stopped`] if the runtime stops before
     /// reaching the requested token.
     pub async fn read_after(&self, token: Option<ConsistencyToken<Cp>>) -> Result<P, WaitError>
     where
@@ -515,7 +470,7 @@ where
     ///
     /// # Errors
     ///
-    /// Returns [`WaitError::SubscriptionStopped`] if the runtime stops before
+    /// Returns [`WaitError::Stopped`] if the runtime stops before
     /// reaching `token`. Call [`stop`](Self::stop) afterwards to surface the
     /// underlying failure, if any.
     pub async fn wait_for(&self, token: ConsistencyToken<Cp>) -> Result<(), WaitError>
@@ -530,17 +485,17 @@ where
             .wait_for(|processed| processed.as_ref().is_some_and(|cp| cp >= target))
             .await
             .map(|_| ())
-            .map_err(|_| WaitError::SubscriptionStopped)
+            .map_err(|_| WaitError::Stopped)
     }
 }
 
-/// Whether a subscription saves its projection: [`NoSnapshots`] or
-/// [`Snapshots`].
+/// Whether a subscription saves its projection: [`snapshot::Disabled`] or
+/// [`snapshot::Enabled`].
 ///
-/// This is a separate trait from [`SnapshotStore`] so that projections need
+/// This is a separate trait from [`snapshot::Store`] so that projections need
 /// serde support only when snapshots are enabled.
 #[doc(hidden)]
-pub trait ProjectionSnapshots<S: SubscribableStore, P: Projection>: private::Sealed {
+pub trait ProjectionSnapshots<S: Store, P: Projection>: private::Sealed {
     /// Load the saved projection and its checkpoint, or start from `P::init`.
     fn load(
         &self,
@@ -559,9 +514,9 @@ pub trait ProjectionSnapshots<S: SubscribableStore, P: Projection>: private::Sea
     ) -> impl Future<Output = ()> + Send;
 }
 
-impl<S, P> ProjectionSnapshots<S, P> for NoSnapshots<S::Checkpoint>
+impl<S, P> ProjectionSnapshots<S, P> for snapshot::Disabled<S::Checkpoint>
 where
-    S: SubscribableStore,
+    S: Store,
     P: Projection + Send + Sync,
     P::InstanceId: Sync,
 {
@@ -583,12 +538,12 @@ where
     }
 }
 
-impl<S, P, SS> ProjectionSnapshots<S, P> for Snapshots<SS>
+impl<S, P, SS> ProjectionSnapshots<S, P> for snapshot::Enabled<SS>
 where
-    S: SubscribableStore,
+    S: Store,
     P: Projection + Serialize + DeserializeOwned + Send + Sync,
     P::InstanceId: Sync,
-    SS: SnapshotStore<P::InstanceId, Position = S::Checkpoint> + Sync,
+    SS: snapshot::Store<P::InstanceId, Position = S::Checkpoint> + Sync,
 {
     async fn load(&self, instance_id: &P::InstanceId) -> (P, Option<S::Checkpoint>) {
         load_snapshot(&self.store, instance_id).await
@@ -623,7 +578,7 @@ where
 /// [`start()`]: Builder::start
 pub struct Builder<S, P, M>
 where
-    S: EventStore,
+    S: event::Store,
     P: Projection,
 {
     store: S,
@@ -633,10 +588,10 @@ where
 
 impl<S, P, M> Builder<S, P, M>
 where
-    S: SubscribableStore + Clone + Send + Sync + 'static,
+    S: Store + Clone + Send + Sync + 'static,
     S::Data: Send,
     S::Metadata: Send + Sync,
-    P: Projection<Id = S::Id, Metadata = S::Metadata> + Send + Sync + 'static,
+    P: Projection<AggregateId = S::Id, Metadata = S::Metadata> + Send + Sync + 'static,
     P::InstanceId: Clone + Send + Sync + 'static,
     P::Metadata: Send,
     M: ProjectionSnapshots<S, P> + Send + Sync + 'static,
@@ -658,14 +613,14 @@ where
         self,
         store: SS,
         policy: snapshot::Policy,
-    ) -> Builder<S, P, Snapshots<SS>>
+    ) -> Builder<S, P, snapshot::Enabled<SS>>
     where
         P: Serialize + DeserializeOwned,
-        SS: SnapshotStore<P::InstanceId, Position = S::Checkpoint>,
+        SS: snapshot::Store<P::InstanceId, Position = S::Checkpoint>,
     {
         Builder {
             store: self.store,
-            snapshots: Snapshots::new(store, policy),
+            snapshots: snapshot::Enabled::new(store, policy),
             instance_id: self.instance_id,
         }
     }
@@ -707,7 +662,7 @@ where
         // Read-your-writes progress channel. Seeded with the resume checkpoint
         // so `processed()`/`wait_for()` account for the snapshot baseline. The
         // background task advances it as it processes events; when the task
-        // ends the sender drops, waking any waiters with `SubscriptionStopped`.
+        // ends the sender drops, waking any waiters with `Stopped`.
         let (progress_tx, progress_rx) = watch::channel(from_checkpoint.clone());
 
         // Filters are position-free: the subscription cursor is the checkpoint,
@@ -717,7 +672,7 @@ where
 
         // Snapshot the catch-up target before subscribing.
         let catchup_target = store
-            .current_checkpoint(&event_filters)
+            .latest_matching_checkpoint(&event_filters)
             .await
             .map_err(Error::Store)?;
 
@@ -784,7 +739,7 @@ pub(crate) enum RunEventOutcome {
 /// Per-consumer strategy plugged into the shared catch-up + live event runner.
 pub(crate) trait RunStrategy<S>: Send
 where
-    S: SubscribableStore,
+    S: Store,
 {
     /// Error surfaced by this consumer.
     type Error: From<Error<S::Error>> + Send + 'static;
@@ -793,7 +748,7 @@ where
     fn on_event<'a>(
         &'a mut self,
         checkpoint: &'a S::Checkpoint,
-        event: &'a StoredEvent<S::Id, S::Position, S::Data, S::Metadata>,
+        event: &'a event::Envelope<S::Id, S::Position, S::Data, S::Metadata>,
         store: &'a S,
         stop_rx: &'a mut tokio::sync::oneshot::Receiver<()>,
     ) -> impl Future<Output = Result<RunEventOutcome, Self::Error>> + Send + 'a;
@@ -811,7 +766,7 @@ where
 /// Shared background runner for catch-up + live subscriptions.
 pub(crate) struct EventRunner<S, Strategy>
 where
-    S: SubscribableStore,
+    S: Store,
     Strategy: RunStrategy<S>,
 {
     pub(crate) strategy: Strategy,
@@ -824,7 +779,7 @@ where
 
 impl<S, Strategy> EventRunner<S, Strategy>
 where
-    S: SubscribableStore + Clone + Send + Sync + 'static,
+    S: Store + Clone + Send + Sync + 'static,
     S::Data: Send,
     S::Metadata: Send + Sync,
     Strategy: RunStrategy<S> + 'static,
@@ -833,7 +788,7 @@ where
     pub(crate) async fn run(
         mut self,
         store: S,
-        event_filters: Vec<EventFilter<S::Id, S::Position>>,
+        event_filters: Vec<event::Filter<S::Id, S::Position>>,
         from_checkpoint: Option<S::Checkpoint>,
         mut stop_rx: tokio::sync::oneshot::Receiver<()>,
         ready_tx: tokio::sync::oneshot::Sender<()>,
@@ -935,8 +890,8 @@ where
 /// Projection-specific work plugged into the shared runner.
 struct ProjectionStrategy<S, P, M>
 where
-    S: EventStore,
-    P: Projection<Id = S::Id>,
+    S: event::Store,
+    P: Projection<AggregateId = S::Id>,
 {
     snapshots: M,
     instance_id: P::InstanceId,
@@ -952,10 +907,10 @@ where
 #[allow(clippy::manual_async_fn)]
 impl<S, P, M> RunStrategy<S> for ProjectionStrategy<S, P, M>
 where
-    S: SubscribableStore + Send + Sync + 'static,
+    S: Store + Send + Sync + 'static,
     S::Data: Send,
     S::Metadata: Send + Sync,
-    P: Projection<Id = S::Id, Metadata = S::Metadata> + Clone + Send + Sync + 'static,
+    P: Projection<AggregateId = S::Id, Metadata = S::Metadata> + Clone + Send + Sync + 'static,
     P::InstanceId: Send + Sync + 'static,
     P::Metadata: Send,
     M: ProjectionSnapshots<S, P> + Send + Sync + 'static,
@@ -965,7 +920,7 @@ where
     fn on_event<'a>(
         &'a mut self,
         _checkpoint: &'a S::Checkpoint,
-        event: &'a StoredEvent<S::Id, S::Position, S::Data, S::Metadata>,
+        event: &'a event::Envelope<S::Id, S::Position, S::Data, S::Metadata>,
         store: &'a S,
         _stop_rx: &'a mut tokio::sync::oneshot::Receiver<()>,
     ) -> impl Future<Output = Result<RunEventOutcome, Self::Error>> + Send + 'a {
@@ -1038,7 +993,7 @@ pub(crate) async fn load_snapshot<P, SS>(
 where
     P: Projection + DeserializeOwned,
     P::InstanceId: Sync,
-    SS: SnapshotStore<P::InstanceId>,
+    SS: snapshot::Store<P::InstanceId>,
 {
     let snapshot_result = snapshots
         .load::<P>(P::KIND, instance_id)
@@ -1061,12 +1016,12 @@ where
 fn apply_handler<P, S>(
     handler: &crate::projection::EventHandler<P, S>,
     projection: &mut P,
-    stored: &StoredEvent<S::Id, S::Position, S::Data, S::Metadata>,
+    stored: &event::Envelope<S::Id, S::Position, S::Data, S::Metadata>,
     store: &S,
 ) -> Result<(), Error<S::Error>>
 where
-    P: Projection<Id = S::Id, Metadata = S::Metadata>,
-    S: EventStore,
+    P: Projection<AggregateId = S::Id, Metadata = S::Metadata>,
+    S: event::Store,
 {
     (handler)(projection, stored, store)
         .map_err(|error| Error::EventDecode(error.into_decode_error()))
@@ -1117,7 +1072,7 @@ mod tests {
 
     #[test]
     fn await_error_subscription_stopped_displays() {
-        let err = WaitError::SubscriptionStopped;
+        let err = WaitError::Stopped;
         assert!(err.to_string().contains("stopped"));
     }
 }

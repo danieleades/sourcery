@@ -3,7 +3,7 @@ extern crate self as sourcery;
 #[path = "../common.rs"]
 mod support;
 
-pub use support::{store, ApplyProjection, DomainEvent, Filters, Projection};
+pub use support::{ApplyProjection, DomainEvent, Filters, Projection, event, projection};
 
 use sourcery_macros::Projection;
 

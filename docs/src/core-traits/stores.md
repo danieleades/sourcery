@@ -1,16 +1,17 @@
 # Stores
 
-The crate separates storage concerns into two traits:
+Each kind of storage has its own trait, in the module it belongs to:
 
-- `EventStore` for event persistence
-- `SnapshotStore` for aggregate/projection snapshots
+- `event::Store` for event persistence
+- `subscription::Store` for event stores that can also push new events to subscribers
+- `snapshot::Store` for aggregate/projection snapshots
 
 Stores own serialisation and deserialisation.
 
-## The `EventStore` Trait
+## The `event::Store` Trait
 
 ```rust,ignore
-{{#include ../../../sourcery-core/src/store.rs:event_store_trait}}
+{{#include ../../../sourcery-core/src/event.rs:event_store_trait}}
 ```
 
 ## Built-in: `inmemory::Store`
@@ -18,7 +19,7 @@ Stores own serialisation and deserialisation.
 For testing and prototyping:
 
 ```rust,ignore
-use sourcery::store::inmemory;
+use sourcery::event::inmemory;
 
 // Unit metadata
 let store: inmemory::Store<String, ()> = inmemory::Store::new();
@@ -32,7 +33,7 @@ The in-memory store uses `serde_json` and supports globally ordered positions.
 ## Committing Events
 
 ```rust,ignore
-use nonempty::NonEmpty;
+use sourcery::event::NonEmpty;
 
 let events = NonEmpty::singleton(my_event);
 
@@ -45,34 +46,34 @@ store
     .await?;
 ```
 
-`commit_events_optimistic` fails with `ConcurrencyConflict` when the expected and actual stream versions differ.
+`commit_events_optimistic` fails with `event::ConcurrencyConflict` when the expected and actual stream versions differ.
 
 ## Loading Events with Filters
 
 ```rust,ignore
 // All events of one kind
-EventFilter::for_event("account.deposited")
+event::Filter::for_event("account.deposited")
 
 // One aggregate instance
-EventFilter::for_aggregate("account.deposited", "account", "ACC-001")
+event::Filter::for_aggregate("account.deposited", "account", "ACC-001")
 
 // Incremental loading
-EventFilter::for_event("account.deposited").after(100)
+event::Filter::for_event("account.deposited").after(100)
 ```
 
-## `StoredEvent` in Practice
+## `event::Envelope` in Practice
 
-`load_events` returns `StoredEvent<Id, Pos, Data, Metadata>`, containing:
+`load_events` returns `event::Envelope<Id, Pos, Data, Metadata>`, containing:
 
 - envelope fields (`aggregate_kind`, `aggregate_id`, `kind`, `position`)
 - serialised payload (`data`)
 - metadata (`metadata`)
 
-Use `EventStore::decode_event()` to deserialise payloads into domain events.
+Use `event::Store::decode_event()` to deserialise payloads into domain events.
 
-For the exact field layout, see API docs for `StoredEvent`.
+For the exact field layout, see API docs for `event::Envelope`.
 
-## The `SnapshotStore` Trait
+## The `snapshot::Store` Trait
 
 ```rust,ignore
 {{#include ../../../sourcery-core/src/snapshot.rs:snapshot_store_trait}}

@@ -9,9 +9,8 @@ use std::any::TypeId;
 use crate::{
     aggregate::Aggregate,
     event,
-    event::{DomainEvent, ProjectionEvent},
+    event::{DomainEvent, Uuid},
     key::StorageKey,
-    store::{EventFilter, EventStore, StoredEvent, Uuid},
 };
 
 /// A read model built by applying a filtered stream of events.
@@ -33,7 +32,7 @@ pub trait Projection: Sized {
     const KIND: &'static str;
 
     /// Aggregate identifier type this subscriber is compatible with.
-    type Id;
+    type AggregateId;
     /// Instance identifier for this subscriber.
     ///
     /// For singleton subscribers use `()`.
@@ -51,7 +50,7 @@ pub trait Projection: Sized {
     /// Build the filter set and handler map for this subscriber.
     fn filters<S>(instance_id: &Self::InstanceId) -> Filters<S, Self>
     where
-        S: EventStore<Id = Self::Id, Metadata = Self::Metadata>;
+        S: event::Store<Id = Self::AggregateId, Metadata = Self::Metadata>;
 }
 // ANCHOR_END: projection_trait
 
@@ -93,9 +92,9 @@ impl<'a, Id, M> EventContext<'a, Id, M> {
         }
     }
 
-    pub(crate) fn from_stored<Pos, Data>(stored: &'a StoredEvent<Id, Pos, Data, M>) -> Self {
+    pub(crate) fn from_stored<Pos, Data>(stored: &'a event::Envelope<Id, Pos, Data, M>) -> Self {
         Self::new(
-            stored.event_id,
+            stored.id,
             &stored.aggregate_kind,
             &stored.aggregate_id,
             &stored.kind,
@@ -111,7 +110,7 @@ impl<'a, Id, M> EventContext<'a, Id, M> {
 ///
 /// ```ignore
 /// impl ApplyProjection<InventoryAdjusted> for InventoryReport {
-///     fn apply_projection(&mut self, ctx: EventContext<'_, Self::Id, Self::Metadata>, event: &InventoryAdjusted) {
+///     fn apply_projection(&mut self, ctx: EventContext<'_, Self::AggregateId, Self::Metadata>, event: &InventoryAdjusted) {
 ///         let stats = self.products.entry(ctx.aggregate_id.clone()).or_default();
 ///         stats.quantity += event.delta;
 ///     }
@@ -119,7 +118,11 @@ impl<'a, Id, M> EventContext<'a, Id, M> {
 /// ```
 // ANCHOR: apply_projection_trait
 pub trait ApplyProjection<E>: Projection {
-    fn apply_projection(&mut self, ctx: EventContext<'_, Self::Id, Self::Metadata>, event: &E);
+    fn apply_projection(
+        &mut self,
+        ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
+        event: &E,
+    );
 }
 // ANCHOR_END: apply_projection_trait
 
@@ -168,22 +171,22 @@ impl<StoreError> HandlerError<StoreError> {
 pub(crate) type EventHandler<P, S> = Box<
     dyn Fn(
             &mut P,
-            &StoredEvent<
-                <S as EventStore>::Id,
-                <S as EventStore>::Position,
-                <S as EventStore>::Data,
-                <S as EventStore>::Metadata,
+            &event::Envelope<
+                <S as event::Store>::Id,
+                <S as event::Store>::Position,
+                <S as event::Store>::Data,
+                <S as event::Store>::Metadata,
             >,
             &S,
-        ) -> Result<(), HandlerError<<S as EventStore>::Error>>
+        ) -> Result<(), HandlerError<<S as event::Store>::Error>>
         + Send
         + Sync,
 >;
 
 /// One handler per event type, with every filter registered for that type.
-struct Route<S: EventStore, H> {
+struct Route<S: event::Store, H> {
     event_type: TypeId,
-    filters: Vec<EventFilter<S::Id, S::Position>>,
+    filters: Vec<event::Filter<S::Id, S::Position>>,
     handler: H,
 }
 
@@ -191,9 +194,9 @@ struct Route<S: EventStore, H> {
 ///
 /// Handlers are identified by the event type they decode, so overlapping
 /// filters for one type still deliver an event to its handler once.
-pub(crate) struct Routes<S: EventStore, H>(Vec<Route<S, H>>);
+pub(crate) struct Routes<S: event::Store, H>(Vec<Route<S, H>>);
 
-impl<S: EventStore, H> Routes<S, H> {
+impl<S: event::Store, H> Routes<S, H> {
     pub(crate) const fn new() -> Self {
         Self(Vec::new())
     }
@@ -201,7 +204,7 @@ impl<S: EventStore, H> Routes<S, H> {
     /// Send events matching any of `filters` to the handler for `E`.
     pub(crate) fn add<E: 'static>(
         &mut self,
-        filters: impl IntoIterator<Item = EventFilter<S::Id, S::Position>>,
+        filters: impl IntoIterator<Item = event::Filter<S::Id, S::Position>>,
         handler: H,
     ) {
         let event_type = TypeId::of::<E>();
@@ -217,14 +220,14 @@ impl<S: EventStore, H> Routes<S, H> {
     }
 
     /// The filters to load or subscribe with.
-    pub(crate) fn event_filters(&self) -> Vec<EventFilter<S::Id, S::Position>> {
+    pub(crate) fn event_filters(&self) -> Vec<event::Filter<S::Id, S::Position>> {
         self.0.iter().flat_map(|r| &r.filters).cloned().collect()
     }
 
     /// The handlers that receive `event`, in registration order.
     pub(crate) fn handlers_for<'a>(
         &'a self,
-        event: &'a StoredEvent<S::Id, S::Position, S::Data, S::Metadata>,
+        event: &'a event::Envelope<S::Id, S::Position, S::Data, S::Metadata>,
     ) -> impl Iterator<Item = &'a H> {
         self.0
             .iter()
@@ -244,15 +247,15 @@ impl<S: EventStore, H> Routes<S, H> {
 /// `E` do not apply an event twice.
 pub struct Filters<S, P>
 where
-    S: EventStore,
+    S: event::Store,
 {
     pub(crate) routes: Routes<S, EventHandler<P, S>>,
 }
 
 impl<S, P> Default for Filters<S, P>
 where
-    S: EventStore,
-    P: Projection<Id = S::Id, Metadata = S::Metadata>,
+    S: event::Store,
+    P: Projection<AggregateId = S::Id, Metadata = S::Metadata>,
 {
     fn default() -> Self {
         Self::new()
@@ -261,8 +264,8 @@ where
 
 impl<S, P> Filters<S, P>
 where
-    S: EventStore,
-    P: Projection<Id = S::Id, Metadata = S::Metadata>,
+    S: event::Store,
+    P: Projection<AggregateId = S::Id, Metadata = S::Metadata>,
 {
     /// Create an empty filter set.
     #[must_use]
@@ -273,7 +276,7 @@ where
     }
 
     /// Register the handler for a single domain event type.
-    fn push_domain_event<E>(&mut self, filter: EventFilter<S::Id, S::Position>)
+    fn push_domain_event<E>(&mut self, filter: event::Filter<S::Id, S::Position>)
     where
         E: DomainEvent + serde::de::DeserializeOwned + 'static,
         P: ApplyProjection<E>,
@@ -288,12 +291,12 @@ where
         );
     }
 
-    /// Register the handler for a [`ProjectionEvent`] sum type.
+    /// Register the handler for an [`event::Decode`] sum type.
     fn push_projection_event<E>(
         &mut self,
-        filters: impl IntoIterator<Item = EventFilter<S::Id, S::Position>>,
+        filters: impl IntoIterator<Item = event::Filter<S::Id, S::Position>>,
     ) where
-        E: ProjectionEvent + 'static,
+        E: event::Decode + 'static,
         P: ApplyProjection<E>,
     {
         self.routes.add::<E>(
@@ -313,24 +316,22 @@ where
         E: DomainEvent + serde::de::DeserializeOwned + 'static,
         P: ApplyProjection<E>,
     {
-        self.push_domain_event::<E>(EventFilter::for_event(E::KIND));
+        self.push_domain_event::<E>(event::Filter::for_event(E::KIND));
         self
     }
 
-    /// Subscribe to all event kinds supported by a [`ProjectionEvent`] sum
+    /// Subscribe to all event kinds supported by an [`event::Decode`] sum
     /// type across all aggregates.
     ///
     /// Other kinds of event are skipped, even from the same aggregates.
     #[must_use]
     pub fn events<E>(mut self) -> Self
     where
-        E: ProjectionEvent + 'static,
+        E: event::Decode + 'static,
         P: ApplyProjection<E>,
     {
         self.push_projection_event::<E>(
-            E::EVENT_KINDS
-                .iter()
-                .map(|kind| EventFilter::for_event(*kind)),
+            E::KINDS.iter().map(|kind| event::Filter::for_event(*kind)),
         );
         self
     }
@@ -349,7 +350,7 @@ where
         E: DomainEvent + serde::de::DeserializeOwned + 'static,
         P: ApplyProjection<E>,
     {
-        self.push_domain_event::<E>(EventFilter::for_aggregate(
+        self.push_domain_event::<E>(event::Filter::for_aggregate(
             E::KIND,
             A::KIND,
             aggregate_id.to_key(),
@@ -369,10 +370,10 @@ where
     where
         A: Aggregate,
         A::Id: StorageKey<S::Id>,
-        A::Event: ProjectionEvent + 'static,
+        A::Event: event::Decode + 'static,
         P: ApplyProjection<A::Event>,
     {
-        self.push_projection_event::<A::Event>([EventFilter::for_stream(
+        self.push_projection_event::<A::Event>([event::Filter::for_stream(
             A::KIND,
             aggregate_id.to_key(),
         )]);

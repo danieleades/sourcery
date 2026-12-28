@@ -24,7 +24,7 @@ pub struct EventMetadata {
 Configure your store with the metadata type:
 
 ```rust,ignore
-use sourcery::store::inmemory;
+use sourcery::event::inmemory;
 
 let store: inmemory::Store<String, EventMetadata> = inmemory::Store::new();
 ```
@@ -68,7 +68,7 @@ pub struct AuditLog {
 impl ApplyProjection<FundsDeposited> for AuditLog {
     fn apply_projection(
         &mut self,
-        ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         event: &FundsDeposited,
     ) {
         self.entries.push(AuditEntry {
@@ -134,7 +134,7 @@ Metadata enables tenant-scoped projections. With `type Metadata = TenantMetadata
 impl ApplyProjection<OrderPlaced> for TenantDashboard {
     fn apply_projection(
         &mut self,
-        ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         event: &OrderPlaced,
     ) {
         if ctx.metadata.tenant_id == self.tenant_id {

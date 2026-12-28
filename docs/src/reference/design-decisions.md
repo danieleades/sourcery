@@ -69,7 +69,7 @@ trait CommandBus {
 
 ## Event Serialisation in Stores
 
-**Decision**: EventStore implementations handle serialisation, not a separate Codec trait. The generated event enum implements `serde::Serialize` with custom logic that serialises only the inner event struct.
+**Decision**: `event::Store` implementations handle serialisation, not a separate Codec trait. The generated event enum implements `serde::Serialize` with custom logic that serialises only the inner event struct.
 
 **Why**:
 - Eliminates unnecessary abstraction layer (Codec trait)
@@ -101,7 +101,7 @@ impl serde::Serialize for AccountEvent {
     }
 }
 
-// EventStore uses kind() for routing and serde::Serialize for data
+// event::Store uses kind() for routing and serde::Serialize for data
 // - kind() returns the event type identifier ("account.deposited")
 // - Serialize serialises just the inner event data
 ```
@@ -133,13 +133,13 @@ struct Dashboard { /* ... */ }
 
 impl Projection for Dashboard {
     const KIND: &'static str = "dashboard";
-    type Id = String;
+    type AggregateId = String;
     type InstanceId = ();
     type Metadata = ();
     fn init((): &()) -> Self { Self::default() }
-    fn filters<S>((): &()) -> Filters<S, Self>
-    where S: EventStore<Id = String, Metadata = ()> {
-        Filters::new()
+    fn filters<S>((): &()) -> projection::Filters<S, Self>
+    where S: event::Store<Id = String, Metadata = ()> {
+        projection::Filters::new()
             .event::<OrderPlaced>()
             .event::<PaymentReceived>()
             .event::<ShipmentDispatched>()

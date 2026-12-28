@@ -88,5 +88,5 @@ projection loading and snapshot-backed projection loading; live subscriptions
 (`subscribe`, `updates`, `current`, `wait_for`); a checkpointed reactor
 (`react`, `with_checkpoints`, `wait_for`) with compensation; read-your-writes
 consistency tokens (`tracked`); custom event metadata;
-additive event versioning via a serde default; and the `TestFramework` /
-`RepositoryTestExt` testing utilities.
+additive event versioning via a serde default; and the `test::Framework` /
+`RepositoryExt` testing utilities.

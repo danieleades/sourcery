@@ -294,11 +294,11 @@ impl Handle<FailPayment> for Payment {
 
 #[cfg(test)]
 mod tests {
-    use sourcery::test::TestFramework;
+    use sourcery::test;
 
     use super::*;
 
-    type PaymentTest = TestFramework<Payment>;
+    type PaymentTest = test::Framework<Payment>;
 
     fn authorized() -> PaymentAuthorized {
         PaymentAuthorized {

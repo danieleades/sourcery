@@ -7,9 +7,8 @@
 
 use sourcery::{
     Repository,
-    repository::SnapshotRepository,
+    event::{self, inmemory},
     snapshot,
-    store::{EventStore, inmemory},
 };
 
 use crate::metadata::RequestContext;
@@ -20,13 +19,13 @@ pub type AppStore = inmemory::Store<String, RequestContext>;
 
 /// The store's error type, surfaced for naming reactor and subscription
 /// handles.
-pub type AppError = <AppStore as EventStore>::Error;
+pub type AppError = <AppStore as event::Store>::Error;
 
 /// Snapshot store for aggregate state (positions are `u64` in memory).
 pub type AppSnapshots = snapshot::inmemory::Store<u64>;
 
 /// The application repository: optimistic concurrency, snapshot-backed.
-pub type AppRepo = SnapshotRepository<AppStore, AppSnapshots>;
+pub type AppRepo = Repository<AppStore, snapshot::Enabled<AppSnapshots>>;
 
 /// Build a fresh repository over an empty store.
 #[must_use]

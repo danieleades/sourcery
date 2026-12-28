@@ -13,10 +13,10 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 use sourcery::{
-    Aggregate, Apply, ApplyProjection, Create, DomainEvent, EventContext, Filters, Projection,
-    Repository,
-    store::{EventStore, inmemory},
-    test::RepositoryTestExt,
+    Aggregate, Apply, ApplyProjection, Create, DomainEvent, EventContext, Projection, Repository,
+    event::{self, inmemory},
+    projection,
+    test::RepositoryExt,
 };
 
 // =============================================================================
@@ -146,7 +146,7 @@ struct ProductSummary {
 /// using `#[derive(Projection)]`. The derive always generates a singleton
 /// (`InstanceId = ()`) with global-only filters.
 impl Projection for ProductSummary {
-    type Id = String;
+    type AggregateId = String;
     type InstanceId = ProductSummaryParams;
     type Metadata = ();
 
@@ -156,11 +156,11 @@ impl Projection for ProductSummary {
         Self::default()
     }
 
-    fn filters<S>(params: &ProductSummaryParams) -> Filters<S, Self>
+    fn filters<S>(params: &ProductSummaryParams) -> projection::Filters<S, Self>
     where
-        S: EventStore<Id = String, Metadata = ()>,
+        S: event::Store<Id = String, Metadata = ()>,
     {
-        Filters::new()
+        projection::Filters::new()
             .event::<ProductRestocked>() // global restocks
             .event_for::<Product, InventoryAdjusted>(&params.product)
             .event_for::<Sale, SaleCompleted>(&params.sale)
@@ -171,7 +171,7 @@ impl Projection for ProductSummary {
 impl ApplyProjection<ProductRestocked> for ProductSummary {
     fn apply_projection(
         &mut self,
-        _ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        _ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         event: &ProductRestocked,
     ) {
         *self.stock_levels.entry(event.sku.clone()).or_default() += event.quantity;
@@ -181,7 +181,7 @@ impl ApplyProjection<ProductRestocked> for ProductSummary {
 impl ApplyProjection<InventoryAdjusted> for ProductSummary {
     fn apply_projection(
         &mut self,
-        _ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        _ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         event: &InventoryAdjusted,
     ) {
         *self.stock_levels.entry(event.sku.clone()).or_default() += event.delta;
@@ -191,7 +191,7 @@ impl ApplyProjection<InventoryAdjusted> for ProductSummary {
 impl ApplyProjection<SaleCompleted> for ProductSummary {
     fn apply_projection(
         &mut self,
-        _ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        _ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         event: &SaleCompleted,
     ) {
         *self.sales.entry(event.product_sku.clone()).or_default() += event.quantity;
@@ -201,7 +201,7 @@ impl ApplyProjection<SaleCompleted> for ProductSummary {
 impl ApplyProjection<PromotionApplied> for ProductSummary {
     fn apply_projection(
         &mut self,
-        _ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        _ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         event: &PromotionApplied,
     ) {
         *self

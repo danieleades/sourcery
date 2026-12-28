@@ -3,7 +3,7 @@ extern crate self as sourcery;
 #[path = "../common.rs"]
 mod support;
 
-pub use support::{event, store, Aggregate, Apply, Create, DomainEvent, ProjectionEvent};
+pub use support::{event, Aggregate, Apply, Create, DomainEvent, Decode};
 
 mod events {
     #[derive(Clone, serde::Serialize, serde::Deserialize)]

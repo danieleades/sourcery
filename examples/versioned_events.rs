@@ -22,8 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_evolve::Versioned;
 use sourcery::{
     Aggregate, Apply, Create, Created, DomainEvent, Handle, HandleCreate, Repository,
-    event::ProjectionEvent,
-    store::{EventFilter, EventStore, inmemory},
+    event::{self, Decode as _, Store as _, inmemory},
 };
 
 // =============================================================================
@@ -455,7 +454,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Inspect the stored event
     let events = repository
         .event_store()
-        .load_events(&[EventFilter::for_aggregate(
+        .load_events(&[event::Filter::for_aggregate(
             OrderPlaced::KIND,
             Order::KIND,
             order_id.clone(),
@@ -491,17 +490,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let events = repository
         .event_store()
         .load_events(&[
-            EventFilter::for_aggregate(OrderPlaced::KIND, Order::KIND, order_id.clone()),
-            EventFilter::for_aggregate(OrderShipped::KIND, Order::KIND, order_id.clone()),
-            EventFilter::for_aggregate(OrderCancelled::KIND, Order::KIND, order_id.clone()),
+            event::Filter::for_aggregate(OrderPlaced::KIND, Order::KIND, order_id.clone()),
+            event::Filter::for_aggregate(OrderShipped::KIND, Order::KIND, order_id.clone()),
+            event::Filter::for_aggregate(OrderCancelled::KIND, Order::KIND, order_id.clone()),
         ])
         .await?;
     let mut order = Order::default();
 
     for stored_event in &events {
         let event = OrderEvent::from_stored(stored_event, repository.event_store())?;
-        Aggregate::apply(&mut order, &event);
-        println!("   Applied event: {}", stored_event.kind());
+        order.apply_event(&event);
+        println!("   Applied event: {}", stored_event.kind);
     }
 
     println!("\n   Final aggregate state:");

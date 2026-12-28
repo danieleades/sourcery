@@ -2,22 +2,22 @@
 //!
 //! This module provides testing utilities for event-sourced systems:
 //!
-//! - [`TestFramework`]: BDD-style unit testing for aggregates in isolation
-//! - [`RepositoryTestExt`]: Extension trait for integration testing with real
+//! - [`Framework`]: BDD-style unit testing for aggregates in isolation
+//! - [`RepositoryExt`]: Extension trait for integration testing with real
 //!   repositories
 //!
-//! # Unit Testing with [`TestFramework`]
+//! # Unit Testing with [`Framework`]
 //!
-//! The [`TestFramework`] is inspired by [cqrs-es](https://crates.io/crates/cqrs-es)
+//! The [`Framework`] is inspired by [cqrs-es](https://crates.io/crates/cqrs-es)
 //! for testing aggregate behaviour in isolation, without requiring a real event
 //! store.
 //!
 //! ```ignore
-//! use sourcery::test::TestFramework;
+//! use sourcery::test;
 //!
 //! #[test]
 //! fn adding_value_produces_event() {
-//!     TestFramework::<Counter>::new()
+//!     test::Framework::<Counter>::new()
 //!         .when_create(&AddValue { amount: 10 })
 //!         .then_expect_events(&[
 //!             CounterEvent::Added(ValueAdded { amount: 10 })
@@ -26,19 +26,19 @@
 //!
 //! #[test]
 //! fn cannot_subtract_more_than_balance() {
-//!     TestFramework::<Counter>::given(Created::new(ValueAdded { amount: 10 }))
+//!     test::Framework::<Counter>::given(Created::new(ValueAdded { amount: 10 }))
 //!     .when(&SubtractValue { amount: 20 })
 //!     .then_expect_error_message("insufficient value");
 //! }
 //! ```
 //!
-//! # Integration Testing with [`RepositoryTestExt`]
+//! # Integration Testing with [`RepositoryExt`]
 //!
 //! For integration tests that need a real repository, use
-//! [`RepositoryTestExt`]:
+//! [`RepositoryExt`]:
 //!
 //! ```ignore
-//! use sourcery::test::RepositoryTestExt;
+//! use sourcery::test::RepositoryExt;
 //!
 //! // Seed initial events (e.g., for projection tests)
 //! repo.seed_events::<Product>(&product_id, vec![
@@ -58,10 +58,9 @@ use serde::Serialize;
 
 use crate::{
     aggregate::{Aggregate, Created, Handle, HandleCreate},
-    event::EventKind,
+    event,
     key::StorageKey,
     repository::Repository,
-    store::{CommitError, EventStore},
 };
 
 // =============================================================================
@@ -74,14 +73,14 @@ use crate::{
 /// up history or act as another writer.
 ///
 /// ```ignore
-/// use sourcery::test::RepositoryTestExt;
+/// use sourcery::test::RepositoryExt;
 ///
 /// repo.seed_events::<Product>(&product_id, vec![Restocked { quantity: 100 }.into()])
 ///     .await?;
 /// ```
-pub trait RepositoryTestExt {
+pub trait RepositoryExt {
     /// The repository's event store.
-    type Store: EventStore;
+    type Store: event::Store;
 
     /// Append events to an aggregate's stream, whatever its version.
     ///
@@ -95,12 +94,12 @@ pub trait RepositoryTestExt {
         &'a self,
         id: &'a A::Id,
         events: Vec<A::Event>,
-    ) -> impl Future<Output = Result<(), <Self::Store as EventStore>::Error>> + Send + 'a
+    ) -> impl Future<Output = Result<(), <Self::Store as event::Store>::Error>> + Send + 'a
     where
         A: Aggregate + 'a,
-        A::Id: StorageKey<<Self::Store as EventStore>::Id> + Sync,
-        A::Event: EventKind + Serialize + Send + Sync,
-        <Self::Store as EventStore>::Metadata: Default + Clone;
+        A::Id: StorageKey<<Self::Store as event::Store>::Id> + Sync,
+        A::Event: event::Kind + Serialize + Send + Sync,
+        <Self::Store as event::Store>::Metadata: Default + Clone;
 
     /// Append one event to any stream, given its raw kind and key.
     ///
@@ -113,16 +112,16 @@ pub trait RepositoryTestExt {
     fn inject_event<'a, E>(
         &'a self,
         aggregate_kind: &'a str,
-        id: &'a <Self::Store as EventStore>::Id,
+        id: &'a <Self::Store as event::Store>::Id,
         event: E,
-        metadata: <Self::Store as EventStore>::Metadata,
-    ) -> impl Future<Output = Result<(), <Self::Store as EventStore>::Error>> + Send + 'a
+        metadata: <Self::Store as event::Store>::Metadata,
+    ) -> impl Future<Output = Result<(), <Self::Store as event::Store>::Error>> + Send + 'a
     where
-        E: EventKind + Serialize + Send + Sync + 'a,
-        <Self::Store as EventStore>::Metadata: Clone;
+        E: event::Kind + Serialize + Send + Sync + 'a,
+        <Self::Store as event::Store>::Metadata: Clone;
 }
 
-impl<S: EventStore, M: Sync> RepositoryTestExt for Repository<S, M> {
+impl<S: event::Store, M: Sync> RepositoryExt for Repository<S, M> {
     type Store = S;
 
     async fn seed_events<'a, A>(
@@ -133,7 +132,7 @@ impl<S: EventStore, M: Sync> RepositoryTestExt for Repository<S, M> {
     where
         A: Aggregate + 'a,
         A::Id: StorageKey<S::Id> + Sync,
-        A::Event: EventKind + Serialize + Send + Sync,
+        A::Event: event::Kind + Serialize + Send + Sync,
         S::Metadata: Default + Clone,
     {
         match NonEmpty::from_vec(events) {
@@ -159,7 +158,7 @@ impl<S: EventStore, M: Sync> RepositoryTestExt for Repository<S, M> {
         metadata: S::Metadata,
     ) -> Result<(), S::Error>
     where
-        E: EventKind + Serialize + Send + Sync + 'a,
+        E: event::Kind + Serialize + Send + Sync + 'a,
         S::Metadata: Clone,
     {
         let events = NonEmpty::singleton(event);
@@ -175,18 +174,19 @@ async fn append<S, E>(
     metadata: &S::Metadata,
 ) -> Result<(), S::Error>
 where
-    S: EventStore,
+    S: event::Store,
     S::Metadata: Clone,
-    E: EventKind + Serialize + Send + Sync,
+    E: event::Kind + Serialize + Send + Sync,
 {
     match store
         .commit_events(aggregate_kind, id, events, metadata)
         .await
     {
         Ok(_) => Ok(()),
-        Err(CommitError::Store(error) | CommitError::Serialization { source: error, .. }) => {
-            Err(error)
-        }
+        Err(
+            event::CommitError::Store(error)
+            | event::CommitError::Serialization { source: error, .. },
+        ) => Err(error),
     }
 }
 
@@ -202,11 +202,11 @@ where
 /// # Type Parameters
 ///
 /// * `A` - The aggregate type being tested
-pub struct TestFramework<A: Aggregate> {
+pub struct Framework<A: Aggregate> {
     aggregate: Option<A>,
 }
 
-impl<A: Aggregate> TestFramework<A> {
+impl<A: Aggregate> Framework<A> {
     /// Start a test scenario with no existing aggregate stream.
     ///
     /// Use [`when_create`](Self::when_create) to execute creation commands.
@@ -221,9 +221,9 @@ impl<A: Aggregate> TestFramework<A> {
     #[must_use]
     pub fn given(events: Created<A>) -> Self {
         let Created { first, rest } = events;
-        let mut aggregate = A::create(&first);
+        let mut aggregate = A::from_first_event(&first);
         for event in rest {
-            aggregate.apply(&event);
+            aggregate.apply_event(&event);
         }
         Self {
             aggregate: Some(aggregate),
@@ -231,23 +231,23 @@ impl<A: Aggregate> TestFramework<A> {
     }
 }
 
-impl<A: Aggregate> Default for TestFramework<A> {
+impl<A: Aggregate> Default for Framework<A> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<A: Aggregate> TestFramework<A> {
+impl<A: Aggregate> Framework<A> {
     /// Execute a creation command against a stream that does not yet exist.
     ///
-    /// Returns a `TestResult` that can be used to verify the outcome.
+    /// Returns an [`Outcome`] to check against what you expect.
     ///
     /// # Panics
     ///
     /// Panics if the framework already has aggregate state from
     /// [`given`](Self::given) or [`and`](Self::and).
     #[must_use]
-    pub fn when_create<C>(self, command: &C) -> TestResult<A, A::Error>
+    pub fn when_create<C>(self, command: &C) -> Outcome<A, A::Error>
     where
         A: HandleCreate<C>,
     {
@@ -261,19 +261,19 @@ impl<A: Aggregate> TestFramework<A> {
                 .chain(created.rest)
                 .collect()
         });
-        TestResult { result }
+        Outcome { result }
     }
 
     /// Execute a command against an existing aggregate.
     ///
-    /// Returns a `TestResult` that can be used to verify the outcome.
+    /// Returns an [`Outcome`] to check against what you expect.
     ///
     /// # Panics
     ///
     /// Panics if no aggregate exists. Use [`when_create`](Self::when_create)
     /// for creation commands.
     #[must_use]
-    pub fn when<C>(self, command: &C) -> TestResult<A, A::Error>
+    pub fn when<C>(self, command: &C) -> Outcome<A, A::Error>
     where
         A: Handle<C>,
     {
@@ -283,7 +283,7 @@ impl<A: Aggregate> TestFramework<A> {
         );
 
         let result = aggregate.handle(command);
-        TestResult { result }
+        Outcome { result }
     }
 
     /// Add more events to the aggregate state before executing a command.
@@ -301,18 +301,18 @@ impl<A: Aggregate> TestFramework<A> {
             .as_mut()
             .expect("cannot add events without aggregate state; start with given()");
         for event in events {
-            aggregate.apply(&event);
+            aggregate.apply_event(&event);
         }
         self
     }
 }
 
 /// Result of executing a command, ready for assertions.
-pub struct TestResult<A: Aggregate, E> {
+pub struct Outcome<A: Aggregate, E> {
     result: Result<Vec<A::Event>, E>,
 }
 
-impl<A: Aggregate, E> TestResult<A, E> {
+impl<A: Aggregate, E> Outcome<A, E> {
     /// Assert that the command produced exactly the expected events.
     ///
     /// # Panics
@@ -478,14 +478,14 @@ mod tests {
 
         const KIND: &'static str = "counter";
 
-        fn create(event: &Self::Event) -> Self {
+        fn from_first_event(event: &Self::Event) -> Self {
             match event {
                 CounterEvent::Added(e) => Self { value: e.amount },
                 CounterEvent::Subtracted(e) => Self { value: -e.amount },
             }
         }
 
-        fn apply(&mut self, event: &Self::Event) {
+        fn apply_event(&mut self, event: &Self::Event) {
             match event {
                 CounterEvent::Added(e) => self.value += e.amount,
                 CounterEvent::Subtracted(e) => self.value -= e.amount,
@@ -543,7 +543,7 @@ mod tests {
         }
     }
 
-    type CounterTest = TestFramework<Counter>;
+    type CounterTest = Framework<Counter>;
 
     #[test]
     fn new_stream_when_create_then_produces_event() {
@@ -632,10 +632,7 @@ mod tests {
 #[cfg(test)]
 mod repository_test_ext_tests {
     use super::*;
-    use crate::{
-        event::{DomainEvent, EventKind, ProjectionEvent},
-        store::inmemory,
-    };
+    use crate::event::{self, Decode, DomainEvent, Store as _, inmemory};
 
     #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
     struct PointsAdded {
@@ -651,7 +648,7 @@ mod repository_test_ext_tests {
         Added(PointsAdded),
     }
 
-    impl EventKind for ScoreEvent {
+    impl event::Kind for ScoreEvent {
         fn kind(&self) -> &'static str {
             match self {
                 Self::Added(_) => PointsAdded::KIND,
@@ -670,22 +667,22 @@ mod repository_test_ext_tests {
         }
     }
 
-    impl ProjectionEvent for ScoreEvent {
-        const EVENT_KINDS: &'static [&'static str] = &[PointsAdded::KIND];
+    impl Decode for ScoreEvent {
+        const KINDS: &'static [&'static str] = &[PointsAdded::KIND];
 
-        fn from_stored<S: crate::store::EventStore>(
-            stored: &crate::store::StoredEvent<S::Id, S::Position, S::Data, S::Metadata>,
+        fn from_stored<S: crate::event::Store>(
+            stored: &crate::event::Envelope<S::Id, S::Position, S::Data, S::Metadata>,
             store: &S,
         ) -> Result<Self, crate::event::DecodeError<S::Error>> {
-            match stored.kind() {
+            match stored.kind.as_str() {
                 "points-added" => Ok(Self::Added(
                     store
                         .decode_event(stored)
                         .map_err(crate::event::DecodeError::Store)?,
                 )),
                 _ => Err(crate::event::DecodeError::UnknownKind {
-                    kind: stored.kind().to_string(),
-                    expected: Self::EVENT_KINDS,
+                    kind: stored.kind.clone(),
+                    expected: Self::KINDS,
                 }),
             }
         }
@@ -709,13 +706,13 @@ mod repository_test_ext_tests {
 
         const KIND: &'static str = "score";
 
-        fn create(event: &Self::Event) -> Self {
+        fn from_first_event(event: &Self::Event) -> Self {
             let mut this = Self::default();
-            this.apply(event);
+            this.apply_event(event);
             this
         }
 
-        fn apply(&mut self, event: &Self::Event) {
+        fn apply_event(&mut self, event: &Self::Event) {
             match event {
                 ScoreEvent::Added(e) => self.total += e.points,
             }

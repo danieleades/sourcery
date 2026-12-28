@@ -6,13 +6,11 @@ use std::{collections::HashMap, time::Duration};
 
 use serde::{Deserialize, Serialize};
 use sourcery::{
-    Aggregate, Apply, ApplyProjection, Create, Created, DomainEvent, EventContext, Filters, Handle,
+    Aggregate, Apply, ApplyProjection, Create, Created, DomainEvent, EventContext, Handle,
     HandleCreate, Projection, Repository,
-    event::{self, EventKind},
-    projection, snapshot,
-    store::{EventStore, inmemory},
-    subscription,
-    test::RepositoryTestExt,
+    event::{self, inmemory},
+    projection, snapshot, subscription,
+    test::RepositoryExt,
 };
 
 // ============================================================================
@@ -33,7 +31,7 @@ impl DomainEvent for ValueAdded {
 /// string instead of an object.
 struct InvalidValueAdded;
 
-impl EventKind for InvalidValueAdded {
+impl event::Kind for InvalidValueAdded {
     fn kind(&self) -> &'static str {
         ValueAdded::KIND
     }
@@ -119,7 +117,7 @@ struct TotalsProjection {
 impl ApplyProjection<ValueAdded> for TotalsProjection {
     fn apply_projection(
         &mut self,
-        ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         event: &ValueAdded,
     ) {
         *self.totals.entry(ctx.aggregate_id.clone()).or_insert(0) += event.amount;
@@ -139,7 +137,7 @@ struct FilteredTotalsProjection {
 impl ApplyProjection<ValueAdded> for FilteredTotalsProjection {
     fn apply_projection(
         &mut self,
-        ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         event: &ValueAdded,
     ) {
         *self.totals.entry(ctx.aggregate_id.clone()).or_insert(0) += event.amount;
@@ -308,7 +306,7 @@ struct EnumProjection {
 }
 
 impl Projection for EnumProjection {
-    type Id = String;
+    type AggregateId = String;
     type InstanceId = ();
     type Metadata = ();
 
@@ -318,18 +316,18 @@ impl Projection for EnumProjection {
         Self::default()
     }
 
-    fn filters<S>((): &()) -> Filters<S, Self>
+    fn filters<S>((): &()) -> projection::Filters<S, Self>
     where
-        S: EventStore<Id = String, Metadata = ()>,
+        S: event::Store<Id = String, Metadata = ()>,
     {
-        Filters::new().events::<MultiEventCounterEvent>()
+        projection::Filters::new().events::<MultiEventCounterEvent>()
     }
 }
 
 impl ApplyProjection<MultiEventCounterEvent> for EnumProjection {
     fn apply_projection(
         &mut self,
-        _ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        _ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         event: &MultiEventCounterEvent,
     ) {
         match event {
@@ -356,7 +354,7 @@ struct EventsForProjection {
 impl ApplyProjection<MultiEventCounterEvent> for EventsForProjection {
     fn apply_projection(
         &mut self,
-        _ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        _ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         event: &MultiEventCounterEvent,
     ) {
         match event {
@@ -444,7 +442,7 @@ struct SnapshotProjection {
 impl ApplyProjection<ValueAdded> for SnapshotProjection {
     fn apply_projection(
         &mut self,
-        _ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        _ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         event: &ValueAdded,
     ) {
         self.total += event.amount;
@@ -464,7 +462,7 @@ struct GlobalTotal {
 impl ApplyProjection<ValueAdded> for GlobalTotal {
     fn apply_projection(
         &mut self,
-        _ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        _ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         event: &ValueAdded,
     ) {
         self.sum += event.amount;
@@ -490,8 +488,8 @@ async fn one_repo_snapshots_projections_of_different_instance_id_types() {
     // One key-generic snapshot store serves BOTH a `String`-keyed projection
     // and a `()`-keyed singleton projection from the same repository over the
     // same event store. Before E3 this was impossible: the single ambient
-    // `Snapshots<SS>` could key only one `InstanceId` type, and the in-memory
-    // store was monomorphic in its key.
+    // `snapshot::Enabled<SS>` could key only one `InstanceId` type, and the
+    // in-memory store was monomorphic in its key.
     let snaps = SnapshotStore::<u64>::new();
 
     let by_string: SnapshotProjection = repo
@@ -634,7 +632,7 @@ struct Opened {
 }
 
 impl Projection for Opened {
-    type Id = String;
+    type AggregateId = String;
     type InstanceId = ();
     type Metadata = ();
 
@@ -644,11 +642,11 @@ impl Projection for Opened {
         Self::default()
     }
 
-    fn filters<S>((): &()) -> Filters<S, Self>
+    fn filters<S>((): &()) -> projection::Filters<S, Self>
     where
-        S: EventStore<Id = Self::Id, Metadata = Self::Metadata>,
+        S: event::Store<Id = Self::AggregateId, Metadata = Self::Metadata>,
     {
-        Filters::new()
+        projection::Filters::new()
             .events_for::<Door>(&"d1".to_string())
             .events_for::<Ticket>(&"t1".to_string())
     }
@@ -706,7 +704,7 @@ struct Overlapping {
 }
 
 impl Projection for Overlapping {
-    type Id = String;
+    type AggregateId = String;
     type InstanceId = ();
     type Metadata = ();
 
@@ -716,12 +714,12 @@ impl Projection for Overlapping {
         Self::default()
     }
 
-    fn filters<S>((): &()) -> Filters<S, Self>
+    fn filters<S>((): &()) -> projection::Filters<S, Self>
     where
-        S: EventStore<Id = Self::Id, Metadata = Self::Metadata>,
+        S: event::Store<Id = Self::AggregateId, Metadata = Self::Metadata>,
     {
         let id = "d1".to_string();
-        Filters::new()
+        projection::Filters::new()
             .event::<DoorOpened>()
             .event_for::<Door, DoorOpened>(&id)
             .events_for::<Door>(&id)

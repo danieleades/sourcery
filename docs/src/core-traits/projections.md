@@ -22,7 +22,7 @@ pub struct AccountSummary {
 impl ApplyProjection<FundsDeposited> for AccountSummary {
     fn apply_projection(
         &mut self,
-        ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         event: &FundsDeposited,
     ) {
         *self.accounts.entry(ctx.aggregate_id.clone()).or_default() += event.amount;
@@ -32,7 +32,7 @@ impl ApplyProjection<FundsDeposited> for AccountSummary {
 impl ApplyProjection<FundsWithdrawn> for AccountSummary {
     fn apply_projection(
         &mut self,
-        ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         event: &FundsWithdrawn,
     ) {
         *self.accounts.entry(ctx.aggregate_id.clone()).or_default() -= event.amount;
@@ -70,7 +70,7 @@ Use manual filters when you need:
 ```rust,ignore
 impl Projection for AccountComparison {
     const KIND: &'static str = "account-comparison";
-    type Id = String;
+    type AggregateId = String;
     type InstanceId = (String, String);
     type Metadata = ();
 
@@ -82,22 +82,22 @@ impl Projection for AccountComparison {
         }
     }
 
-    fn filters<S>(ids: &Self::InstanceId) -> Filters<S, Self>
+    fn filters<S>(ids: &Self::InstanceId) -> projection::Filters<S, Self>
     where
-        S: EventStore<Id = Self::Id, Metadata = Self::Metadata>,
+        S: event::Store<Id = Self::AggregateId, Metadata = Self::Metadata>,
     {
         let (left, right) = ids;
-        Filters::new()
+        projection::Filters::new()
             .events_for::<Account>(left)
             .events_for::<Account>(right)
     }
 }
 ```
 
-## `Filters` Cheat Sheet
+## `projection::Filters` Cheat Sheet
 
 ```rust,ignore
-Filters::new()
+projection::Filters::new()
     .event::<FundsDeposited>()                 // Global: all aggregates
     .event_for::<Account, FundsWithdrawn>(&id) // One event type, one aggregate instance
     .events::<AccountEvent>()                  // All kinds in an event enum
@@ -108,7 +108,7 @@ Filters::new()
 |--------|-------|
 | `.event::<E>()` | All events of type `E` across all aggregates |
 | `.event_for::<A, E>(&id)` | Events of type `E` from one aggregate instance |
-| `.events::<Enum>()` | All event kinds in a `ProjectionEvent` enum |
+| `.events::<Enum>()` | All event kinds of a type that implements `event::Decode` |
 | `.events_for::<A>(&id)` | All event kinds for one aggregate instance. Fails on [events that the aggregate doesn't list](../advanced/event-versioning.md#removing-an-event) |
 
 Filters can overlap. Each `ApplyProjection<E>` implementation receives a matching event once, however many filters for `E` match it. If you register both an event type and an enum containing it, both implementations run, so make sure they don't count the same thing twice.
@@ -127,7 +127,7 @@ struct AuditLog {
 impl ApplyProjection<FundsDeposited> for AuditLog {
     fn apply_projection(
         &mut self,
-        ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         event: &FundsDeposited,
     ) {
         self.entries.push(AuditEntry {

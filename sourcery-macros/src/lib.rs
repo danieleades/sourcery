@@ -96,7 +96,7 @@ struct ProjectionArgs {
     #[darling(default)]
     kind: Option<String>,
     #[darling(default)]
-    id: Option<TypeExpr>,
+    aggregate_id: Option<TypeExpr>,
     #[darling(default)]
     aggregate: Option<TypeExpr>,
     #[darling(default)]
@@ -145,8 +145,8 @@ where
 ///
 /// This macro generates:
 /// - An event enum containing all aggregate event types
-/// - `EventKind` trait implementation for runtime kind dispatch
-/// - `ProjectionEvent` trait implementation for event deserialisation
+/// - `event::Kind` trait implementation for runtime kind dispatch
+/// - `Decode` trait implementation for event deserialisation
 /// - `From<E>` implementations for each event type
 /// - `Aggregate` trait implementation that dispatches to `Apply<E>` for events
 ///
@@ -218,7 +218,7 @@ fn generate_event_enum(
             ),*
         }
 
-        impl ::sourcery::event::EventKind for #name {
+        impl ::sourcery::event::Kind for #name {
             fn kind(&self) -> &'static str {
                 match self {
                     #(Self::#variant_names(_) => <#event_types as ::sourcery::DomainEvent>::KIND),*
@@ -237,20 +237,20 @@ fn generate_event_enum(
             }
         }
 
-        impl ::sourcery::event::ProjectionEvent for #name {
-            const EVENT_KINDS: &'static [&'static str] = &[#(<#event_types as ::sourcery::DomainEvent>::KIND),*];
+        impl ::sourcery::event::Decode for #name {
+            const KINDS: &'static [&'static str] = &[#(<#event_types as ::sourcery::DomainEvent>::KIND),*];
 
-            fn from_stored<S: ::sourcery::store::EventStore>(
-                stored: &::sourcery::store::StoredEvent<S::Id, S::Position, S::Data, S::Metadata>,
+            fn from_stored<S: ::sourcery::event::Store>(
+                stored: &::sourcery::event::Envelope<S::Id, S::Position, S::Data, S::Metadata>,
                 store: &S,
             ) -> Result<Self, ::sourcery::event::DecodeError<S::Error>> {
-                match stored.kind() {
+                match stored.kind.as_str() {
                     #(<#event_types as ::sourcery::DomainEvent>::KIND => Ok(Self::#variant_names(
                         store.decode_event(stored).map_err(::sourcery::event::DecodeError::Store)?
                     )),)*
                     _ => Err(::sourcery::event::DecodeError::UnknownKind {
-                        kind: stored.kind().to_string(),
-                        expected: Self::EVENT_KINDS,
+                        kind: stored.kind.clone(),
+                        expected: Self::KINDS,
                     }),
                 }
             }
@@ -308,7 +308,7 @@ fn generate_aggregate_impl(args: AggregateArgs, input: &DeriveInput) -> TokenStr
     let (creation_enum_name, creation_enum, create_body) = if create_specs.is_empty() {
         let body = quote! {
             let mut this = <Self as ::core::default::Default>::default();
-            <Self as ::sourcery::Aggregate>::apply(&mut this, event);
+            <Self as ::sourcery::Aggregate>::apply_event(&mut this, event);
             this
         };
         (event_enum_name.clone(), None, body)
@@ -348,11 +348,11 @@ fn generate_aggregate_impl(args: AggregateArgs, input: &DeriveInput) -> TokenStr
 
             type CreationEvent = #creation_enum_name;
 
-            fn create(event: &Self::CreationEvent) -> Self {
+            fn from_first_event(event: &Self::CreationEvent) -> Self {
                 #create_body
             }
 
-            fn apply(&mut self, event: &Self::Event) {
+            fn apply_event(&mut self, event: &Self::Event) {
                 match event {
                     #(#event_enum_name::#variant_names(e) => ::sourcery::Apply::apply(self, e)),*
                 }
@@ -382,7 +382,8 @@ fn generate_aggregate_impl(args: AggregateArgs, input: &DeriveInput) -> TokenStr
 /// - `aggregate = Type` - Only read events from the aggregate whose ID is the
 ///   instance ID. Without `events(...)`, reads all of its events through
 ///   `ApplyProjection<Type::Event>`.
-/// - `id = Type` - Override `Projection::Id` (default: `String`)
+/// - `aggregate_id = Type` - Override `Projection::AggregateId` (default:
+///   `String`)
 /// - `metadata = Type` - Override `Projection::Metadata` (default: `()`)
 ///
 /// # Example
@@ -412,14 +413,16 @@ fn generate_projection_impl(args: ProjectionArgs, input: &DeriveInput) -> TokenS
     let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
     let kind = default_kind(struct_name, args.kind);
 
-    let id_ty = args.id.map_or_else(|| parse_quote!(String), |ty| ty.0);
+    let aggregate_id_ty = args
+        .aggregate_id
+        .map_or_else(|| parse_quote!(String), |ty| ty.0);
     let metadata_ty = args.metadata.map_or_else(|| parse_quote!(()), |ty| ty.0);
     let events: Vec<&Path> = args.events.iter().collect();
 
     let (instance_id_ty, filters) = match args.aggregate {
         None => (
             quote! { () },
-            quote! { ::sourcery::Filters::new() #(.event::<#events>())* },
+            quote! { ::sourcery::projection::Filters::new() #(.event::<#events>())* },
         ),
         Some(TypeExpr(aggregate)) => {
             let aggregate_ty = quote! { <#aggregate as ::sourcery::Aggregate> };
@@ -437,7 +440,7 @@ fn generate_projection_impl(args: ProjectionArgs, input: &DeriveInput) -> TokenS
             };
             (
                 quote! { #aggregate_ty::Id },
-                quote! { #(#checks)* ::sourcery::Filters::new() #calls },
+                quote! { #(#checks)* ::sourcery::projection::Filters::new() #calls },
             )
         }
     };
@@ -451,7 +454,7 @@ fn generate_projection_impl(args: ProjectionArgs, input: &DeriveInput) -> TokenS
             #struct_name #ty_generics: ::core::default::Default
         {
             const KIND: &'static str = #kind;
-            type Id = #id_ty;
+            type AggregateId = #aggregate_id_ty;
             type InstanceId = #instance_id_ty;
             type Metadata = #metadata_ty;
 
@@ -460,9 +463,9 @@ fn generate_projection_impl(args: ProjectionArgs, input: &DeriveInput) -> TokenS
             }
 
             #[allow(unused_variables)]
-            fn filters<S>(instance_id: &Self::InstanceId) -> ::sourcery::Filters<S, Self>
+            fn filters<S>(instance_id: &Self::InstanceId) -> ::sourcery::projection::Filters<S, Self>
             where
-                S: ::sourcery::store::EventStore<Id = Self::Id, Metadata = Self::Metadata>,
+                S: ::sourcery::event::Store<Id = Self::AggregateId, Metadata = Self::Metadata>,
             {
                 #filters
             }
@@ -601,7 +604,7 @@ mod tests {
 
         assert!(compact.contains("impl::sourcery::ProjectionforAccountLedger"));
         assert!(compact.contains("constKIND:&'staticstr=\"account-ledger\""));
-        assert!(compact.contains("typeId=String"));
+        assert!(compact.contains("typeAggregateId=String"));
         assert!(compact.contains("typeInstanceId=()"));
         assert!(compact.contains("typeMetadata=()"));
     }
@@ -633,7 +636,7 @@ mod tests {
         let compact = compact(&expanded);
 
         assert!(compact.contains("impl::sourcery::ProjectionforAccountLedger"));
-        assert!(compact.contains("typeId=String"));
+        assert!(compact.contains("typeAggregateId=String"));
         assert!(compact.contains("typeInstanceId=()"));
         assert!(compact.contains("typeMetadata=()"));
         assert!(compact.contains("event::<FundsDeposited>()"));
@@ -645,7 +648,7 @@ mod tests {
     fn generate_projection_impl_respects_projection_filter_type_overrides() {
         let input: DeriveInput = parse_quote! {
             #[projection(
-                id = uuid::Uuid,
+                aggregate_id = uuid::Uuid,
                 metadata = EventMetadata,
                 events(FundsDeposited)
             )]
@@ -655,7 +658,7 @@ mod tests {
         let expanded = derive_projection_impl(&input);
         let compact = compact(&expanded);
 
-        assert!(compact.contains("typeId=uuid::Uuid"));
+        assert!(compact.contains("typeAggregateId=uuid::Uuid"));
         assert!(compact.contains("typeMetadata=EventMetadata"));
     }
 

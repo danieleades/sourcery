@@ -11,17 +11,13 @@ use serde::de::DeserializeOwned;
 use crate::{
     aggregate::Aggregate,
     event,
-    event::{DomainEvent, ProjectionEvent},
+    event::DomainEvent,
     key::StorageKey,
     projection::{EventContext, Routes},
-    repository::Snapshots,
-    snapshot,
-    snapshot::{Snapshot, SnapshotStore},
-    store::{EventFilter, EventStore, StoredEvent},
+    snapshot::{self, Snapshot},
     subscription,
     subscription::{
-        ConsistencyToken, EventRunner, RunEventOutcome, RunStrategy, SubscribableStore,
-        SubscriptionHandle,
+        ConsistencyToken, EventRunner, RunEventOutcome, RunStrategy, SubscriptionHandle,
     },
 };
 
@@ -35,7 +31,7 @@ pub trait Reactor: Send + Sync + Sized + 'static {
     const KIND: &'static str;
 
     /// Raw store stream-key type.
-    type Id;
+    type AggregateId;
     /// Metadata type expected by this reactor's handlers.
     type Metadata;
 
@@ -45,9 +41,9 @@ pub trait Reactor: Send + Sync + Sized + 'static {
     }
 
     /// Declare the event filters and handlers this reactor consumes.
-    fn filters<S>(&self) -> ReactFilters<S, Self>
+    fn filters<S>(&self) -> Filters<S, Self>
     where
-        S: EventStore<Id = Self::Id, Metadata = Self::Metadata>;
+        S: event::Store<Id = Self::AggregateId, Metadata = Self::Metadata>;
 }
 
 /// Handle one concrete event type.
@@ -64,14 +60,14 @@ pub trait React<E>: Reactor {
     /// each action to its key.
     fn react(
         &self,
-        ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         event: &E,
-    ) -> impl Future<Output = Result<(), ReactError>> + Send;
+    ) -> impl Future<Output = Result<(), Failure>> + Send;
 }
 
 /// Error returned by a reaction.
 #[derive(Debug, thiserror::Error)]
-pub enum ReactError {
+pub enum Failure {
     /// Transient error; the runner retries according to its policy.
     #[error("retryable reaction error: {0}")]
     Retry(#[source] Box<dyn StdError + Send + Sync>),
@@ -80,7 +76,7 @@ pub enum ReactError {
     Fatal(#[source] Box<dyn StdError + Send + Sync>),
 }
 
-impl ReactError {
+impl Failure {
     /// Wrap a retryable infrastructure failure.
     pub fn retry(error: impl StdError + Send + Sync + 'static) -> Self {
         Self::Retry(Box::new(error))
@@ -115,7 +111,7 @@ where
     Reaction(#[source] Box<dyn StdError + Send + Sync>),
 }
 
-/// Retry/backoff policy for [`ReactError::Retry`], and for saving progress.
+/// Retry/backoff policy for [`Failure::Retry`], and for saving progress.
 #[derive(Clone, Debug)]
 pub struct RetryPolicy {
     initial_delay: Duration,
@@ -181,22 +177,22 @@ where
     StoreError: StdError + 'static,
 {
     EventDecode(event::DecodeError<StoreError>),
-    Reaction(ReactError),
+    Reaction(Failure),
 }
 
 type ReactHandler<R, S> = Box<
     dyn for<'a> Fn(
             &'a R,
-            &'a StoredEvent<
-                <S as EventStore>::Id,
-                <S as EventStore>::Position,
-                <S as EventStore>::Data,
-                <S as EventStore>::Metadata,
+            &'a event::Envelope<
+                <S as event::Store>::Id,
+                <S as event::Store>::Position,
+                <S as event::Store>::Data,
+                <S as event::Store>::Metadata,
             >,
             &'a S,
         ) -> Pin<
             Box<
-                dyn Future<Output = Result<(), ReactDispatchError<<S as EventStore>::Error>>>
+                dyn Future<Output = Result<(), ReactDispatchError<<S as event::Store>::Error>>>
                     + Send
                     + 'a,
             >,
@@ -209,27 +205,27 @@ type ReactHandler<R, S> = Box<
 /// An event goes to the [`React<E>`] impl of every registered event type `E`
 /// with a matching filter, once each. They run in registration order, and each
 /// is retried on its own.
-pub struct ReactFilters<S, R>
+pub struct Filters<S, R>
 where
-    S: EventStore,
+    S: event::Store,
 {
     pub(crate) routes: Routes<S, ReactHandler<R, S>>,
 }
 
-impl<S, R> Default for ReactFilters<S, R>
+impl<S, R> Default for Filters<S, R>
 where
-    S: EventStore,
-    R: Reactor<Id = S::Id, Metadata = S::Metadata>,
+    S: event::Store,
+    R: Reactor<AggregateId = S::Id, Metadata = S::Metadata>,
 {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<S, R> ReactFilters<S, R>
+impl<S, R> Filters<S, R>
 where
-    S: EventStore,
-    R: Reactor<Id = S::Id, Metadata = S::Metadata>,
+    S: event::Store,
+    R: Reactor<AggregateId = S::Id, Metadata = S::Metadata>,
 {
     /// Create an empty filter set.
     #[must_use]
@@ -239,7 +235,7 @@ where
         }
     }
 
-    fn push_domain_event<E>(&mut self, filter: EventFilter<S::Id, S::Position>)
+    fn push_domain_event<E>(&mut self, filter: event::Filter<S::Id, S::Position>)
     where
         E: DomainEvent + DeserializeOwned + Send + Sync + 'static,
         R: React<E>,
@@ -262,9 +258,9 @@ where
 
     fn push_projection_event<E>(
         &mut self,
-        filters: impl IntoIterator<Item = EventFilter<S::Id, S::Position>>,
+        filters: impl IntoIterator<Item = event::Filter<S::Id, S::Position>>,
     ) where
-        E: ProjectionEvent + Send + Sync + 'static,
+        E: event::Decode + Send + Sync + 'static,
         R: React<E>,
     {
         self.routes.add::<E>(
@@ -289,24 +285,22 @@ where
         E: DomainEvent + DeserializeOwned + Send + Sync + 'static,
         R: React<E>,
     {
-        self.push_domain_event::<E>(EventFilter::for_event(E::KIND));
+        self.push_domain_event::<E>(event::Filter::for_event(E::KIND));
         self
     }
 
-    /// Subscribe to all event kinds supported by a [`ProjectionEvent`] sum
+    /// Subscribe to all event kinds supported by an [`event::Decode`] sum
     /// type.
     ///
     /// Other kinds of event are skipped, even from the same aggregates.
     #[must_use]
     pub fn events<E>(mut self) -> Self
     where
-        E: ProjectionEvent + Send + Sync + 'static,
+        E: event::Decode + Send + Sync + 'static,
         R: React<E>,
     {
         self.push_projection_event::<E>(
-            E::EVENT_KINDS
-                .iter()
-                .map(|kind| EventFilter::for_event(*kind)),
+            E::KINDS.iter().map(|kind| event::Filter::for_event(*kind)),
         );
         self
     }
@@ -325,7 +319,7 @@ where
         E: DomainEvent + DeserializeOwned + Send + Sync + 'static,
         R: React<E>,
     {
-        self.push_domain_event::<E>(EventFilter::for_aggregate(
+        self.push_domain_event::<E>(event::Filter::for_aggregate(
             E::KIND,
             A::KIND,
             aggregate_id.to_key(),
@@ -345,10 +339,10 @@ where
     where
         A: Aggregate,
         A::Id: StorageKey<S::Id>,
-        A::Event: ProjectionEvent + Send + Sync + 'static,
+        A::Event: event::Decode + Send + Sync + 'static,
         R: React<A::Event>,
     {
-        self.push_projection_event::<A::Event>([EventFilter::for_stream(
+        self.push_projection_event::<A::Event>([event::Filter::for_stream(
             A::KIND,
             aggregate_id.to_key(),
         )]);
@@ -359,23 +353,23 @@ where
 /// Builder for configuring and starting a reactor.
 pub struct Builder<S, R, CS>
 where
-    S: EventStore,
+    S: event::Store,
     R: Reactor,
 {
     pub(crate) store: S,
     pub(crate) reactor: R,
-    pub(crate) checkpoints: Snapshots<CS>,
+    pub(crate) checkpoints: snapshot::Enabled<CS>,
     pub(crate) retry_policy: RetryPolicy,
 }
 
 impl<S, R, CS> Builder<S, R, CS>
 where
-    S: EventStore,
+    S: event::Store,
     R: Reactor,
 {
     /// Create a builder. Called internally by
     /// [`Repository::react`](crate::repository::Repository::react).
-    pub(crate) fn new(store: S, reactor: R, checkpoints: Snapshots<CS>) -> Self {
+    pub(crate) fn new(store: S, reactor: R, checkpoints: snapshot::Enabled<CS>) -> Self {
         Self {
             store,
             reactor,
@@ -390,18 +384,18 @@ where
     /// again.
     pub fn with_checkpoints<CS2>(self, store: CS2, policy: snapshot::Policy) -> Builder<S, R, CS2>
     where
-        S: SubscribableStore,
-        CS2: SnapshotStore<String, Position = S::Checkpoint>,
+        S: subscription::Store,
+        CS2: snapshot::Store<String, Position = S::Checkpoint>,
     {
         Builder {
             store: self.store,
             reactor: self.reactor,
-            checkpoints: Snapshots::new(store, policy),
+            checkpoints: snapshot::Enabled::new(store, policy),
             retry_policy: self.retry_policy,
         }
     }
 
-    /// Configure retry/backoff for [`ReactError::Retry`], and for saving
+    /// Configure retry/backoff for [`Failure::Retry`], and for saving
     /// progress. By default, retries never run out.
     #[must_use]
     pub const fn with_retry(mut self, policy: RetryPolicy) -> Self {
@@ -412,11 +406,11 @@ where
 
 impl<S, R, CS> Builder<S, R, CS>
 where
-    S: SubscribableStore + Clone + Send + Sync + 'static,
+    S: subscription::Store + Clone + Send + Sync + 'static,
     S::Data: Send,
     S::Metadata: Send + Sync,
-    R: Reactor<Id = S::Id, Metadata = S::Metadata> + Send + Sync + 'static,
-    CS: SnapshotStore<String, Position = S::Checkpoint> + Send + Sync + 'static,
+    R: Reactor<AggregateId = S::Id, Metadata = S::Metadata> + Send + Sync + 'static,
+    CS: snapshot::Store<String, Position = S::Checkpoint> + Send + Sync + 'static,
 {
     /// Start the reactor background task.
     ///
@@ -426,7 +420,7 @@ where
     ///
     /// Returns a [`Error`] if checkpoint loading, initial store access,
     /// catch-up, or the background task fails before startup is ready.
-    pub async fn start(self) -> Result<Handle<S::Checkpoint, S::Error>, Error<S::Error>> {
+    pub async fn start(self) -> Result<Running<S::Checkpoint, S::Error>, Error<S::Error>> {
         let Self {
             store,
             reactor,
@@ -446,7 +440,7 @@ where
         let routes = reactor.filters::<S>().routes;
         let event_filters = routes.event_filters();
         let catchup_target = store
-            .current_checkpoint(&event_filters)
+            .latest_matching_checkpoint(&event_filters)
             .await
             .map_err(subscription::Error::Store)?;
 
@@ -475,7 +469,7 @@ where
             tokio::spawn(runner.run(store, event_filters, from_checkpoint, stop_rx, ready_tx));
 
         match ready_rx.await {
-            Ok(()) => Ok(Handle {
+            Ok(()) => Ok(Running {
                 progress: progress_rx,
                 handle: SubscriptionHandle::new(stop_tx, task),
             }),
@@ -488,8 +482,8 @@ where
     }
 }
 
-/// Handle to a running reactor.
-pub struct Handle<Cp, StoreError>
+/// A running reactor, returned by [`Builder::start`].
+pub struct Running<Cp, StoreError>
 where
     StoreError: StdError + 'static,
 {
@@ -497,7 +491,7 @@ where
     handle: SubscriptionHandle<StoreError, Error<StoreError>>,
 }
 
-impl<Cp, StoreError> Handle<Cp, StoreError>
+impl<Cp, StoreError> Running<Cp, StoreError>
 where
     StoreError: StdError + 'static,
 {
@@ -533,7 +527,7 @@ where
     ///
     /// # Errors
     ///
-    /// Returns [`subscription::WaitError::SubscriptionStopped`] if the runtime
+    /// Returns [`subscription::WaitError::Stopped`] if the runtime
     /// stops before reaching `token`.
     pub async fn wait_for(&self, token: ConsistencyToken<Cp>) -> Result<(), subscription::WaitError>
     where
@@ -546,18 +540,18 @@ where
             .wait_for(|processed| processed.as_ref().is_some_and(|cp| cp >= target))
             .await
             .map(|_| ())
-            .map_err(|_| subscription::WaitError::SubscriptionStopped)
+            .map_err(|_| subscription::WaitError::Stopped)
     }
 }
 
 struct ReactorStrategy<S, R, CS>
 where
-    S: EventStore,
-    R: Reactor<Id = S::Id, Metadata = S::Metadata>,
+    S: event::Store,
+    R: Reactor<AggregateId = S::Id, Metadata = S::Metadata>,
 {
     reactor: R,
     checkpoint_id: String,
-    checkpoints: Snapshots<CS>,
+    checkpoints: snapshot::Enabled<CS>,
     routes: Routes<S, ReactHandler<R, S>>,
     retry_policy: RetryPolicy,
     events_since_checkpoint: u64,
@@ -569,18 +563,18 @@ where
 #[allow(clippy::manual_async_fn)]
 impl<S, R, CS> RunStrategy<S> for ReactorStrategy<S, R, CS>
 where
-    S: SubscribableStore + Send + Sync + 'static,
+    S: subscription::Store + Send + Sync + 'static,
     S::Data: Send,
     S::Metadata: Send + Sync,
-    R: Reactor<Id = S::Id, Metadata = S::Metadata> + Send + Sync + 'static,
-    CS: SnapshotStore<String, Position = S::Checkpoint> + Send + Sync + 'static,
+    R: Reactor<AggregateId = S::Id, Metadata = S::Metadata> + Send + Sync + 'static,
+    CS: snapshot::Store<String, Position = S::Checkpoint> + Send + Sync + 'static,
 {
     type Error = Error<S::Error>;
 
     fn on_event<'a>(
         &'a mut self,
         _checkpoint: &'a S::Checkpoint,
-        event: &'a StoredEvent<S::Id, S::Position, S::Data, S::Metadata>,
+        event: &'a event::Envelope<S::Id, S::Position, S::Data, S::Metadata>,
         store: &'a S,
         stop_rx: &'a mut tokio::sync::oneshot::Receiver<()>,
     ) -> impl Future<Output = Result<RunEventOutcome, Self::Error>> + Send + 'a {
@@ -593,10 +587,10 @@ where
                         Err(ReactDispatchError::EventDecode(error)) => {
                             return Err(subscription::Error::EventDecode(error).into());
                         }
-                        Err(ReactDispatchError::Reaction(ReactError::Fatal(error))) => {
+                        Err(ReactDispatchError::Reaction(Failure::Fatal(error))) => {
                             return Err(Error::Reaction(error));
                         }
-                        Err(ReactDispatchError::Reaction(error @ ReactError::Retry(_))) => {
+                        Err(ReactDispatchError::Reaction(error @ Failure::Retry(_))) => {
                             match self.retry_policy.wait(&mut retry_index, stop_rx).await {
                                 Some(RunEventOutcome::Processed) => {}
                                 Some(RunEventOutcome::Stop) => return Ok(RunEventOutcome::Stop),
@@ -659,7 +653,7 @@ async fn load_checkpoint<CS, Cp, SE>(
     id: &String,
 ) -> Result<Option<Cp>, Error<SE>>
 where
-    CS: SnapshotStore<String, Position = Cp>,
+    CS: snapshot::Store<String, Position = Cp>,
     SE: StdError + 'static,
 {
     store
@@ -674,7 +668,7 @@ mod tests {
     use std::{io, time::Duration};
 
     use super::*;
-    use crate::{snapshot::NoSnapshots, subscription};
+    use crate::subscription;
 
     // --- RetryPolicy ---
 
@@ -721,18 +715,18 @@ mod tests {
         assert_eq!(policy.next_delay(usize::MAX), policy.max_delay);
     }
 
-    // --- ReactError ---
+    // --- Failure ---
 
     #[test]
     fn react_error_retry_display_mentions_retryable() {
-        let err = ReactError::retry(io::Error::other("transient failure"));
+        let err = Failure::retry(io::Error::other("transient failure"));
         assert!(err.to_string().contains("retryable"));
         assert!(err.source().is_some());
     }
 
     #[test]
     fn react_error_fatal_display_mentions_fatal() {
-        let err = ReactError::fatal(io::Error::other("permanent failure"));
+        let err = Failure::fatal(io::Error::other("permanent failure"));
         assert!(err.to_string().contains("fatal"));
         assert!(err.source().is_some());
     }
@@ -767,7 +761,7 @@ mod tests {
     async fn load_checkpoint_returns_none_for_fresh_reactor() {
         // A brand-new reactor with no prior checkpoint should start from the
         // beginning of the stream (None position).
-        let store: NoSnapshots<i64> = NoSnapshots::new();
+        let store: snapshot::Disabled<i64> = snapshot::Disabled::new();
         let id = "reactor-instance".to_string();
         let result = load_checkpoint::<_, i64, io::Error>(&store, "MyReactor", &id).await;
         assert_eq!(result.unwrap(), None);

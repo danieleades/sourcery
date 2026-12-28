@@ -18,8 +18,8 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use sourcery::{
     Aggregate, Apply, ApplyProjection, Create, Created, DomainEvent, EventContext, Handle,
-    HandleCreate, Repository, snapshot, snapshot::inmemory::Store as InMemorySnapshotStore,
-    store::inmemory,
+    HandleCreate, Repository, event::inmemory, snapshot,
+    snapshot::inmemory::Store as InMemorySnapshotStore,
 };
 use thiserror::Error;
 
@@ -204,7 +204,7 @@ pub struct LoyaltySummary {
 impl ApplyProjection<PointsEarned> for LoyaltySummary {
     fn apply_projection(
         &mut self,
-        ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         event: &PointsEarned,
     ) {
         self.total_earned += event.amount;
@@ -218,7 +218,7 @@ impl ApplyProjection<PointsEarned> for LoyaltySummary {
 impl ApplyProjection<PointsRedeemed> for LoyaltySummary {
     fn apply_projection(
         &mut self,
-        ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         event: &PointsRedeemed,
     ) {
         self.total_redeemed += event.amount;

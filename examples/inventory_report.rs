@@ -26,7 +26,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use sourcery::{
     Aggregate, Apply, ApplyProjection, Create, Created, DomainEvent, EventContext, Handle,
-    HandleCreate, Repository, store::inmemory,
+    HandleCreate, Repository, event::inmemory,
 };
 
 // =============================================================================
@@ -330,7 +330,7 @@ pub struct ProductStats {
 impl ApplyProjection<ProductRestocked> for InventoryReport {
     fn apply_projection(
         &mut self,
-        ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         event: &ProductRestocked,
     ) {
         // aggregate_id already has the "product::" prefix stripped
@@ -350,7 +350,7 @@ impl ApplyProjection<ProductRestocked> for InventoryReport {
 impl ApplyProjection<InventoryAdjusted> for InventoryReport {
     fn apply_projection(
         &mut self,
-        ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         event: &InventoryAdjusted,
     ) {
         // aggregate_id already has the "product::" prefix stripped
@@ -370,7 +370,7 @@ impl ApplyProjection<InventoryAdjusted> for InventoryReport {
 impl ApplyProjection<SaleCompleted> for InventoryReport {
     fn apply_projection(
         &mut self,
-        ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         event: &SaleCompleted,
     ) {
         // Parse the composite ID to extract product SKU
@@ -396,7 +396,7 @@ impl ApplyProjection<SaleCompleted> for InventoryReport {
 impl ApplyProjection<SaleRefunded> for InventoryReport {
     fn apply_projection(
         &mut self,
-        _ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        _ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         event: &SaleRefunded,
     ) {
         self.total_refunds_cents += event.amount_cents;

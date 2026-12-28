@@ -84,9 +84,9 @@ The macro generates:
 - `enum AccountEvent { ... }`
 - `impl Aggregate for Account`
 - `impl From<E> for AccountEvent` per event
-- `impl EventKind for AccountEvent`
+- `impl event::Kind for AccountEvent`
 - `impl serde::Serialize for AccountEvent`
-- `impl ProjectionEvent for AccountEvent`
+- `impl event::Decode for AccountEvent`
 
 ### Event Enum
 
@@ -116,7 +116,7 @@ impl Aggregate for Account {
     type Event = AccountEvent;
     type Id = String;
 
-    fn apply(&mut self, event: &Self::Event) {
+    fn apply_event(&mut self, event: &Self::Event) {
         match event {
             AccountEvent::FundsDeposited(e) => Apply::apply(self, e),
             AccountEvent::FundsWithdrawn(e) => Apply::apply(self, e),
@@ -125,7 +125,7 @@ impl Aggregate for Account {
 }
 ```
 
-### `ProjectionEvent` Implementation
+### `event::Decode` Implementation
 
 The generated enum supports replay/deserialisation from stored events by kind.
 

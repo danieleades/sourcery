@@ -6,16 +6,15 @@
 //! - [`projection`] - Read-side primitives (`Projection`, `ApplyProjection`,
 //!   `EventContext`, `Filters`)
 //! - [`repository`] - Command execution and aggregate lifecycle (`Repository`)
-//! - [`store`] - Event persistence abstraction (`EventStore`)
-//! - [`snapshot`] - Snapshot storage abstraction (`SnapshotStore`)
-//! - [`event`] - Event marker traits (`DomainEvent`, `EventKind`,
-//!   `ProjectionEvent`)
-//! - [`concurrency`] - Optimistic concurrency conflict error
+//! - [`snapshot`] - Snapshot storage abstraction (`Store`)
+//! - [`event`] - Event traits (`DomainEvent`, `Kind`, `Decode`), the event
+//!   persistence abstraction (`Store`), the types it uses, and an in-memory
+//!   store
 //!
 //! # Example
 //!
 //! ```
-//! use sourcery_core::{repository::Repository, store::inmemory};
+//! use sourcery_core::{event::inmemory, repository::Repository};
 //!
 //! // Create an in-memory store and repository
 //! let store: inmemory::Store<String, ()> = inmemory::Store::new();
@@ -27,17 +26,13 @@
 
 pub mod aggregate;
 pub mod command;
-pub mod concurrency;
 pub mod event;
 pub mod key;
 pub mod projection;
 pub mod reactor;
 pub mod repository;
 pub mod snapshot;
-pub mod store;
 pub mod subscription;
-
-pub use key::StorageKey;
 
 // Test utilities module: public when feature enabled, internal for crate tests
 #[cfg(feature = "test-util")]

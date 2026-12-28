@@ -24,7 +24,7 @@
 //! transaction until its `xid < xmin`, and `xmin` only advances, every
 //! subsequently delivered event has a strictly greater `xid` than anything
 //! delivered before — so delivery is gap-free and strictly increasing in
-//! `(xid, position)`, exactly what [`SubscribableStore`] requires.
+//! `(xid, position)`, exactly what [`subscription::Store`] requires.
 //!
 //! `LISTEN/NOTIFY` provides low-latency wake-ups; a periodic poll is the
 //! correctness safety-net, because a rolled-back oldest transaction advances
@@ -34,8 +34,8 @@ use std::{fmt::Display, pin::Pin, str::FromStr, sync::Arc, time::Duration};
 
 use serde::{Deserialize, Serialize};
 use sourcery_core::{
-    store::{EventFilter, StoredEvent},
-    subscription::{Checkpointed, CheckpointedEvents, Delivery, SubscribableStore},
+    event,
+    subscription::{self, Checkpointed, CheckpointedEvents, Delivery},
 };
 use sqlx::{PgPool, Postgres, QueryBuilder, Row};
 
@@ -54,7 +54,7 @@ const MAX_RETRY_DELAY: Duration = Duration::from_secs(5);
 const BATCH_LIMIT: usize = 1024;
 
 /// A result row: the writing transaction id paired with the decoded event.
-type EventRow<Id, M> = (i64, StoredEvent<Id, i64, serde_json::Value, M>);
+type EventRow<Id, M> = (i64, event::Envelope<Id, i64, serde_json::Value, M>);
 
 /// Commit-ordered subscription cursor: `(xid, position)`, lexicographically
 /// ordered (the `xid` field first, so derived `Ord` gives the right order).
@@ -93,7 +93,7 @@ impl Watermark {
 /// parentheses. An empty filter set matches nothing (`false`).
 fn push_filter_predicate<Id: Display>(
     qb: &mut QueryBuilder<Postgres>,
-    filters: &[EventFilter<Id, i64>],
+    filters: &[event::Filter<Id, i64>],
 ) {
     qb.push("(");
     if filters.is_empty() {
@@ -121,7 +121,7 @@ fn push_filter_predicate<Id: Display>(
     qb.push(")");
 }
 
-/// Build a [`StoredEvent`] and its `xid` from a result row.
+/// Build an [`event::Envelope`] and its `xid` from a result row.
 fn row_to_event<Id, M>(row: &sqlx::postgres::PgRow) -> Result<EventRow<Id, M>, Error>
 where
     Id: FromStr,
@@ -196,7 +196,7 @@ async fn current_xmin(pool: &PgPool) -> Result<i64, Error> {
 /// boundary.
 async fn load_stable_batch<Id, M>(
     pool: &PgPool,
-    filters: &[EventFilter<Id, i64>],
+    filters: &[event::Filter<Id, i64>],
     cursor: Watermark,
     xmin: i64,
 ) -> Result<Vec<EventRow<Id, M>>, Error>
@@ -222,7 +222,7 @@ where
     rows.iter().map(row_to_event::<Id, M>).collect()
 }
 
-impl<Id, M> SubscribableStore for Store<Id, M>
+impl<Id, M> subscription::Store for Store<Id, M>
 where
     Id: Clone + PartialEq + Send + Sync + 'static + Display + FromStr,
     <Id as FromStr>::Err: std::error::Error + Send + Sync + 'static,
@@ -230,7 +230,7 @@ where
 {
     fn subscribe(
         &self,
-        filters: &[EventFilter<Self::Id, Self::Position>],
+        filters: &[event::Filter<Self::Id, Self::Position>],
         from: Option<Self::Checkpoint>,
     ) -> Pin<Box<impl futures_core::Stream<Item = Result<Delivery<Self>, Self::Error>> + Send + '_>>
     {
@@ -307,7 +307,7 @@ where
 
     async fn load_checkpointed(
         &self,
-        filters: &[EventFilter<Self::Id, Self::Position>],
+        filters: &[event::Filter<Self::Id, Self::Position>],
         from: Option<&Self::Checkpoint>,
     ) -> Result<CheckpointedEvents<Self>, Self::Error> {
         let from = from.copied().unwrap_or(Watermark::START);
@@ -342,9 +342,9 @@ where
         Ok(CheckpointedEvents { settled, unsettled })
     }
 
-    async fn current_checkpoint(
+    async fn latest_matching_checkpoint(
         &self,
-        filters: &[EventFilter<Self::Id, Self::Position>],
+        filters: &[event::Filter<Self::Id, Self::Position>],
     ) -> Result<Option<Self::Checkpoint>, Self::Error> {
         let mut qb = QueryBuilder::<Postgres>::new("SELECT xid, position FROM es_events WHERE ");
         push_filter_predicate(&mut qb, filters);

@@ -40,7 +40,7 @@ shape: sequence_diagram
 
 App: Application
 Sub: Subscription
-Store: EventStore
+Store: "event::Store"
 
 App -> Sub: "subscribe::<P>(instance_id)"
 Sub -> Store: "subscribe(filters, from_checkpoint)"
@@ -120,7 +120,7 @@ let dashboard = subscription.read_after(token).await?;
 
 `read_after` is convenience sugar for `wait_for(token).await?` followed by `current()`. `current()` is a non-blocking read of the live projection that does **not** consume the update stream, so the lower-level pair is still useful when you need only a progress barrier, want to await several tokens before one read, or want multiple reads after a single wait.
 
-The token is `None` only when the command produced no events (nothing to wait for). Because the token is bound to your commit — not the global head — awaiting it never blocks on unrelated concurrent writes. `wait_for` is event-driven — it wakes when the runtime advances, without polling — and carries no timeout, so wrap it in `tokio::time::timeout` or `select!` to bound the wait. It returns `subscription::WaitError::SubscriptionStopped` if the runtime stops before reaching the token, rather than hanging.
+The token is `None` only when the command produced no events (nothing to wait for). Because the token is bound to your commit — not the global head — awaiting it never blocks on unrelated concurrent writes. `wait_for` is event-driven — it wakes when the runtime advances, without polling — and carries no timeout, so wrap it in `tokio::time::timeout` or `select!` to bound the wait. It returns `subscription::WaitError::Stopped` if the runtime stops before reaching the token, rather than hanging.
 
 For a non-blocking snapshot of progress, use `processed()`, which returns the latest checkpoint the subscription has applied (or `None`).
 
@@ -146,15 +146,15 @@ A `ConsistencyToken` is **global** — a point in the commit order, independent 
 
 `load_projection` rebuilds from the event stream on each call and is already strongly consistent with prior writes — it never observes the eventual-consistency window. Tokens exist specifically for *subscription-fed* read models. For "is **my entity** updated?", the on-demand `load_projection` path is simpler and immune to global-checkpoint latency.
 
-## The `SubscribableStore` Trait
+## The `subscription::Store` Trait
 
-Not all stores support push notifications. The `SubscribableStore` trait extends `EventStore` with a `subscribe` method that returns a stream of `Delivery` items:
+Not all stores support push notifications. The `subscription::Store` trait extends `event::Store` with a `subscribe` method that returns a stream of `Delivery` items:
 
 ```rust,ignore
-{{#include ../../../sourcery-core/src/subscription.rs:subscribable_store_trait}}
+{{#include ../../../sourcery-core/src/subscription.rs:subscription_store_trait}}
 ```
 
-The cursor is `EventStore::Checkpoint`, not an `EventStore::Position`. `Position` is the per-stream version used for optimistic concurrency; `Checkpoint` orders events for *delivery* and is gap-free for resumption. Delivery is at-least-once and strictly increasing in checkpoint — the subscription loop deduplicates by checkpoint, so handlers must be idempotent.
+The cursor is `event::Store::Checkpoint`, not an `event::Store::Position`. `Position` is the per-stream version used for optimistic concurrency; `Checkpoint` orders events for *delivery* and is gap-free for resumption. Delivery is at-least-once and strictly increasing in checkpoint — the subscription loop deduplicates by checkpoint, so handlers must be idempotent.
 
 Each stream item is a `Delivery`:
 

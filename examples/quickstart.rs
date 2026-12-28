@@ -8,7 +8,7 @@
 use serde::{Deserialize, Serialize};
 use sourcery::{
     Apply, ApplyProjection, Create, Created, DomainEvent, EventContext, Handle, HandleCreate,
-    Repository, store::inmemory,
+    Repository, event::inmemory,
 };
 
 // ANCHOR: events
@@ -121,7 +121,7 @@ pub struct TotalDeposits {
 impl ApplyProjection<FundsDeposited> for TotalDeposits {
     fn apply_projection(
         &mut self,
-        _ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        _ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         event: &FundsDeposited,
     ) {
         self.total += event.amount;
