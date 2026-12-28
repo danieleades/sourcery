@@ -9,13 +9,14 @@ fn test_framework_is_publicly_reexported() {
     struct Empty;
 
     impl Aggregate for Empty {
+        type CreationEvent = ();
         type Error = String;
         type Event = ();
         type Id = String;
 
         const KIND: &'static str = "empty";
 
-        fn create(_event: &Self::Event) -> Self {
+        fn create(_event: &Self::CreationEvent) -> Self {
             Self
         }
 

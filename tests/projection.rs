@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 use sourcery::{
-    Aggregate, Apply, ApplyProjection, Create, DomainEvent, EventContext, Filters, Handle,
+    Aggregate, Apply, ApplyProjection, Create, Created, DomainEvent, EventContext, Filters, Handle,
     HandleCreate, Projection, Repository,
     event::EventKind,
     projection::ProjectionError,
@@ -96,16 +96,13 @@ impl Handle<AddValue> for Counter {
 impl HandleCreate<AddValue> for Counter {
     type HandleCreateError = Self::Error;
 
-    fn handle_create(command: &AddValue) -> Result<Vec<Self::Event>, Self::HandleCreateError> {
+    fn handle_create(command: &AddValue) -> Result<Created<Self>, Self::HandleCreateError> {
         if command.amount <= 0 {
             return Err("amount must be positive".to_string());
         }
-        Ok(vec![
-            ValueAdded {
-                amount: command.amount,
-            }
-            .into(),
-        ])
+        Ok(Created::new(ValueAdded {
+            amount: command.amount,
+        }))
     }
 }
 
@@ -299,13 +296,10 @@ impl Handle<AddValue> for MultiEventCounter {
 impl HandleCreate<AddValue> for MultiEventCounter {
     type HandleCreateError = Self::Error;
 
-    fn handle_create(command: &AddValue) -> Result<Vec<Self::Event>, Self::HandleCreateError> {
-        Ok(vec![
-            ValueAdded {
-                amount: command.amount,
-            }
-            .into(),
-        ])
+    fn handle_create(command: &AddValue) -> Result<Created<Self>, Self::HandleCreateError> {
+        Ok(Created::new(ValueAdded {
+            amount: command.amount,
+        }))
     }
 }
 

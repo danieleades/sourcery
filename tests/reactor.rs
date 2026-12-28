@@ -14,8 +14,8 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use sourcery::{
-    Aggregate, Apply, Create, DomainEvent, EventContext, Handle, HandleCreate, React, ReactError,
-    ReactFilters, Reactor, ReactorError, Repository, RetryPolicy,
+    Aggregate, Apply, Create, Created, DomainEvent, EventContext, Handle, HandleCreate, React,
+    ReactError, ReactFilters, Reactor, ReactorError, Repository, RetryPolicy,
     repository::CommandError,
     snapshot::{Snapshot, SnapshotPolicy, SnapshotStore},
     store::inmemory,
@@ -74,13 +74,10 @@ impl Handle<AddItem> for Inventory {
 impl HandleCreate<AddItem> for Inventory {
     type HandleCreateError = Self::Error;
 
-    fn handle_create(command: &AddItem) -> Result<Vec<Self::Event>, Self::HandleCreateError> {
-        Ok(vec![
-            ItemAdded {
-                name: command.name.clone(),
-            }
-            .into(),
-        ])
+    fn handle_create(command: &AddItem) -> Result<Created<Self>, Self::HandleCreateError> {
+        Ok(Created::new(ItemAdded {
+            name: command.name.clone(),
+        }))
     }
 }
 

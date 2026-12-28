@@ -74,6 +74,22 @@ Key points:
 {{#include ../../../sourcery-core/src/aggregate.rs:handle_create_trait}}
 ```
 
+A creation command returns `Created`, which holds the events of the new stream. The first must be one of the aggregate's creation events, listed in `create(...)`, or the code doesn't compile:
+
+```rust,ignore
+Ok(Created::new(AccountOpened { initial_balance: 0 }))
+
+// Save more events along with it
+Ok(Created::new(AccountOpened { initial_balance: 0 }).and(FundsDeposited { amount: 100 }))
+
+// Or as many as there are
+let mut created = Created::new(AccountOpened { initial_balance: 0 });
+created.extend(command.deposits.iter().map(|&amount| FundsDeposited { amount }));
+Ok(created)
+```
+
+To create nothing, return an error.
+
 ## Command Naming
 
 Commands are imperative:

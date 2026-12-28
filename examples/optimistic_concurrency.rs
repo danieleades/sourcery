@@ -8,8 +8,8 @@
 
 use serde::{Deserialize, Serialize};
 use sourcery::{
-    Apply, Create, DomainEvent, Handle, HandleCreate, Repository, repository::CommandError,
-    store::inmemory, test::RepositoryTestExt,
+    Apply, Create, Created, DomainEvent, Handle, HandleCreate, Repository,
+    repository::CommandError, store::inmemory, test::RepositoryTestExt,
 };
 
 // =============================================================================
@@ -113,13 +113,10 @@ impl Handle<RestockItem> for InventoryItem {
 impl HandleCreate<RestockItem> for InventoryItem {
     type HandleCreateError = Self::Error;
 
-    fn handle_create(cmd: &RestockItem) -> Result<Vec<Self::Event>, Self::HandleCreateError> {
-        Ok(vec![
-            ItemRestocked {
-                quantity: cmd.quantity,
-            }
-            .into(),
-        ])
+    fn handle_create(cmd: &RestockItem) -> Result<Created<Self>, Self::HandleCreateError> {
+        Ok(Created::new(ItemRestocked {
+            quantity: cmd.quantity,
+        }))
     }
 }
 

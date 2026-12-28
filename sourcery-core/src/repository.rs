@@ -37,7 +37,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use thiserror::Error;
 
 use crate::{
-    aggregate::{Aggregate, Handle, HandleCreate},
+    aggregate::{Aggregate, Created, Handle, HandleCreate},
     concurrency::ConcurrencyConflict,
     event::{EventKind, ProjectionEvent},
     key::StorageKey,
@@ -181,6 +181,7 @@ fn create_from_stored_events<A, S>(
 ) -> Result<RebuiltAggregate<A, S>, EventDecodeError<S>>
 where
     A: Aggregate,
+    A::CreationEvent: ProjectionEvent,
     A::Event: ProjectionEvent,
     S: EventStore,
     S::Position: Clone,
@@ -189,10 +190,9 @@ where
     let mut last_position: Option<S::Position> = None;
 
     for stored in events {
-        let event = A::Event::from_stored(stored, store)?;
         match aggregate.as_mut() {
-            Some(agg) => agg.apply(&event),
-            None => aggregate = Some(A::create(&event)),
+            Some(agg) => agg.apply(&A::Event::from_stored(stored, store)?),
+            None => aggregate = Some(A::create(&A::CreationEvent::from_stored(stored, store)?)),
         }
         last_position = Some(stored.position());
     }
@@ -200,20 +200,25 @@ where
     Ok(aggregate.zip(last_position))
 }
 
-/// Build aggregate state from newly emitted events (before persistence).
-fn create_from_new_events<A>(events: &NonEmpty<A::Event>) -> A
-where
-    A: Aggregate,
-{
-    let mut iter = events.iter();
-    let first = iter
-        .next()
-        .expect("NonEmpty guarantees at least one event when creating aggregate");
-    let mut aggregate = A::create(first);
-    for event in iter {
-        aggregate.apply(event);
-    }
-    aggregate
+/// The state a commit builds on.
+enum Stream<A, Pos> {
+    /// A new stream, with the aggregate built from its first event.
+    New(A),
+    /// A stream that already has events.
+    Existing(LoadedAggregate<A, Pos>),
+}
+
+/// Build the aggregate from its first event, and gather the events to save.
+fn new_stream<A: Aggregate, Pos>(created: Created<A>) -> (Stream<A, Pos>, NonEmpty<A::Event>) {
+    let Created { first, rest } = created;
+    let stream = Stream::New(A::create(&first));
+    (
+        stream,
+        NonEmpty {
+            head: first.into(),
+            tail: rest,
+        },
+    )
 }
 
 /// Replay projection events using the projection's registered handlers.
@@ -528,6 +533,7 @@ where
     where
         A: Aggregate + Send,
         A::Id: StorageKey<S::Id> + Sync,
+        A::CreationEvent: ProjectionEvent,
         A::Event: ProjectionEvent,
         M: AggregateSnapshots<S, A> + Sync,
     {
@@ -543,6 +549,7 @@ where
     ) -> Result<Option<LoadedAggregate<A, S::Position>>, LoadError<S>>
     where
         A: Aggregate + Send,
+        A::CreationEvent: ProjectionEvent,
         A::Event: ProjectionEvent,
         M: AggregateSnapshots<S, A> + Sync,
     {
@@ -597,7 +604,7 @@ where
     async fn commit<A>(
         &self,
         id: &S::Id,
-        loaded: Option<LoadedAggregate<A, S::Position>>,
+        stream: Stream<A, S::Position>,
         events: NonEmpty<A::Event>,
         metadata: &S::Metadata,
     ) -> Result<S::Checkpoint, CommandError<A::Error, S::Position, S::Error>>
@@ -607,14 +614,16 @@ where
         S::Metadata: Clone,
         M: AggregateSnapshots<S, A> + Sync,
     {
-        let is_new = loaded.is_none();
-        let (aggregate, version, events_since_snapshot) = match loaded {
-            Some(loaded) => (
-                Some(loaded.aggregate),
+        let is_new = matches!(stream, Stream::New(_));
+        // A new aggregate already includes its first event.
+        let (mut aggregate, version, events_since_snapshot, applied) = match stream {
+            Stream::New(aggregate) => (aggregate, None, 0, 1),
+            Stream::Existing(loaded) => (
+                loaded.aggregate,
                 loaded.version,
                 loaded.events_since_snapshot,
+                0,
             ),
-            None => (None, None, 0),
         };
 
         // Built before the commit, which consumes the events, and only if it
@@ -623,15 +632,10 @@ where
             .snapshots
             .should_snapshot(events_since_snapshot + events.len() as u64)
             .then(|| {
-                aggregate.map_or_else(
-                    || create_from_new_events::<A>(&events),
-                    |mut aggregate| {
-                        for event in &events {
-                            aggregate.apply(event);
-                        }
-                        aggregate
-                    },
-                )
+                for event in events.iter().skip(applied) {
+                    aggregate.apply(event);
+                }
+                aggregate
             });
 
         let committed = self
@@ -708,16 +712,15 @@ where
         S::Metadata: Clone,
         M: AggregateSnapshots<S, A> + Sync,
     {
-        let new_events = <A as HandleCreate<Cmd>>::handle_create(command)
+        let (stream, events) = <A as HandleCreate<Cmd>>::handle_create(command)
+            .map(new_stream)
             .map_err(|error| CommandError::Aggregate(error.into()))?;
-
-        let Some(events) = NonEmpty::from_vec(new_events) else {
-            return Ok(None);
-        };
 
         // No preflight existence check: `commit` commits as a new
         // stream and reports `AggregateAlreadyExists` atomically on conflict.
-        self.commit::<A>(id, None, events, metadata).await.map(Some)
+        self.commit::<A>(id, stream, events, metadata)
+            .await
+            .map(Some)
     }
 
     /// Execute a command against an existing aggregate stream.
@@ -739,6 +742,7 @@ where
     where
         A: Aggregate + Handle<Cmd> + Send + 'a,
         A::Id: StorageKey<S::Id> + Sync,
+        A::CreationEvent: ProjectionEvent,
         A::Event: ProjectionEvent + EventKind + Serialize + Send + Sync,
         Cmd: Sync,
         S::Metadata: Clone,
@@ -763,6 +767,7 @@ where
     ) -> Result<Option<S::Checkpoint>, CommandError<A::Error, S::Position, S::Error>>
     where
         A: Aggregate + Handle<Cmd> + Send,
+        A::CreationEvent: ProjectionEvent,
         A::Event: ProjectionEvent + EventKind + Serialize + Send + Sync,
         Cmd: Sync,
         S::Metadata: Clone,
@@ -781,7 +786,7 @@ where
             return Ok(None);
         };
 
-        self.commit::<A>(id, Some(loaded), events, metadata)
+        self.commit::<A>(id, Stream::Existing(loaded), events, metadata)
             .await
             .map(Some)
     }
@@ -810,6 +815,7 @@ where
     where
         A: Aggregate + Handle<Cmd> + HandleCreate<Cmd> + Send + 'a,
         A::Id: StorageKey<S::Id> + Sync,
+        A::CreationEvent: ProjectionEvent,
         A::Event: ProjectionEvent + EventKind + Serialize + Send + Sync,
         Cmd: Sync,
         S::Metadata: Clone,
@@ -834,6 +840,7 @@ where
     ) -> Result<Option<S::Checkpoint>, CommandError<A::Error, S::Position, S::Error>>
     where
         A: Aggregate + Handle<Cmd> + HandleCreate<Cmd> + Send,
+        A::CreationEvent: ProjectionEvent,
         A::Event: ProjectionEvent + EventKind + Serialize + Send + Sync,
         Cmd: Sync,
         S::Metadata: Clone,
@@ -852,18 +859,17 @@ where
                 return Ok(None);
             };
 
-            self.commit::<A>(id, Some(loaded), events, metadata)
+            self.commit::<A>(id, Stream::Existing(loaded), events, metadata)
                 .await
                 .map(Some)
         } else {
-            let new_events = <A as HandleCreate<Cmd>>::handle_create(command)
+            let (stream, events) = <A as HandleCreate<Cmd>>::handle_create(command)
+                .map(new_stream)
                 .map_err(|error| CommandError::Aggregate(error.into()))?;
 
-            let Some(events) = NonEmpty::from_vec(new_events) else {
-                return Ok(None);
-            };
-
-            self.commit::<A>(id, None, events, metadata).await.map(Some)
+            self.commit::<A>(id, stream, events, metadata)
+                .await
+                .map(Some)
         }
     }
 }
@@ -1065,6 +1071,7 @@ where
         S: SubscribableStore,
         A: Aggregate + Handle<Cmd> + Send + 'a,
         A::Id: StorageKey<S::Id> + Sync,
+        A::CreationEvent: ProjectionEvent,
         A::Event: ProjectionEvent + EventKind + Serialize + Send + Sync,
         Cmd: Sync,
         S::Metadata: Clone,
@@ -1107,6 +1114,7 @@ where
         S: SubscribableStore,
         A: Aggregate + Handle<Cmd> + HandleCreate<Cmd> + Send + 'a,
         A::Id: StorageKey<S::Id> + Sync,
+        A::CreationEvent: ProjectionEvent,
         A::Event: ProjectionEvent + EventKind + Serialize + Send + Sync,
         Cmd: Sync,
         S::Metadata: Clone,
@@ -1245,6 +1253,7 @@ where
     where
         A: Aggregate + Handle<Cmd> + Send + 'a,
         A::Id: StorageKey<S::Id> + Sync,
+        A::CreationEvent: ProjectionEvent,
         A::Event: ProjectionEvent + EventKind + serde::Serialize + Send + Sync,
         Cmd: Sync,
         S::Metadata: Clone,

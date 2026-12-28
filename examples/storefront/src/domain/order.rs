@@ -6,7 +6,7 @@
 //! the coordinator uses to reserve stock.
 
 use serde::{Deserialize, Serialize};
-use sourcery::{Aggregate, Apply, Create, DomainEvent, Handle, HandleCreate};
+use sourcery::{Aggregate, Apply, Create, Created, DomainEvent, Handle, HandleCreate};
 
 use super::ids::{CustomerId, OrderId, ProductId};
 
@@ -195,17 +195,14 @@ pub struct ShipOrder {
 impl HandleCreate<PlaceOrder> for Order {
     type HandleCreateError = OrderError;
 
-    fn handle_create(command: &PlaceOrder) -> Result<Vec<Self::Event>, Self::HandleCreateError> {
+    fn handle_create(command: &PlaceOrder) -> Result<Created<Self>, Self::HandleCreateError> {
         if command.lines.is_empty() {
             return Err(OrderError::EmptyCart);
         }
-        Ok(vec![
-            OrderPlaced {
-                customer_id: command.customer_id.clone(),
-                lines: command.lines.clone(),
-            }
-            .into(),
-        ])
+        Ok(Created::new(OrderPlaced {
+            customer_id: command.customer_id.clone(),
+            lines: command.lines.clone(),
+        }))
     }
 }
 
@@ -303,14 +300,14 @@ mod tests {
 
     #[test]
     fn confirming_a_placed_order_emits_confirmed() {
-        OrderTest::given(&[placed().into()])
+        OrderTest::given(Created::new(placed()))
             .when(&ConfirmOrder)
             .then_expect_events(&[OrderConfirmed {}.into()]);
     }
 
     #[test]
     fn confirming_a_confirmed_order_is_rejected() {
-        OrderTest::given(&[placed().into(), OrderConfirmed {}.into()])
+        OrderTest::given(Created::new(placed()).and(OrderConfirmed {}))
             .when(&ConfirmOrder)
             .then_expect_error_eq(&OrderError::InvalidTransition {
                 action: "confirm",
@@ -320,7 +317,7 @@ mod tests {
 
     #[test]
     fn cancelling_a_placed_order_emits_cancelled() {
-        OrderTest::given(&[placed().into()])
+        OrderTest::given(Created::new(placed()))
             .when(&CancelOrder {
                 reason: "changed mind".to_string(),
             })
@@ -332,15 +329,14 @@ mod tests {
 
     #[test]
     fn cancelling_a_shipped_order_is_rejected() {
-        OrderTest::given(&[
-            placed().into(),
-            OrderConfirmed {}.into(),
-            OrderShipped {
-                carrier: "DHL".to_string(),
-                tracking: "T1".to_string(),
-            }
-            .into(),
-        ])
+        OrderTest::given(
+            Created::new(placed())
+                .and(OrderConfirmed {})
+                .and(OrderShipped {
+                    carrier: "DHL".to_string(),
+                    tracking: "T1".to_string(),
+                }),
+        )
         .when(&CancelOrder {
             reason: "too late".to_string(),
         })
@@ -352,7 +348,7 @@ mod tests {
 
     #[test]
     fn shipping_a_confirmed_order_emits_shipped() {
-        OrderTest::given(&[placed().into(), OrderConfirmed {}.into()])
+        OrderTest::given(Created::new(placed()).and(OrderConfirmed {}))
             .when(&ShipOrder {
                 carrier: "DHL".to_string(),
                 tracking: "T1".to_string(),
@@ -366,7 +362,7 @@ mod tests {
 
     #[test]
     fn shipping_a_placed_order_is_rejected() {
-        OrderTest::given(&[placed().into()])
+        OrderTest::given(Created::new(placed()))
             .when(&ShipOrder {
                 carrier: "DHL".to_string(),
                 tracking: "T1".to_string(),

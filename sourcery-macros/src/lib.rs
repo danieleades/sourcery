@@ -200,6 +200,75 @@ fn derive_aggregate_impl(input: &DeriveInput) -> TokenStream2 {
     parse_or_error::<AggregateArgs, _>(input, |args| generate_aggregate_impl(args, input))
 }
 
+/// Generate an enum over `specs`, with everything needed to save and load it.
+fn generate_event_enum(
+    name: &Ident,
+    struct_name: &Ident,
+    vis: &syn::Visibility,
+    derives: &TokenStream2,
+    specs: &[EventSpec<'_>],
+) -> TokenStream2 {
+    let event_types: Vec<&Path> = specs.iter().map(|spec| spec.path).collect();
+    let variant_names: Vec<&Ident> = specs.iter().map(|spec| &spec.variant).collect();
+
+    quote! {
+        #[doc = concat!("Event type for the [`", stringify!(#struct_name), "`] aggregate.")]
+        #derives
+        #vis enum #name {
+            #(
+                #[doc = concat!("[`", stringify!(#event_types), "`]")]
+                #variant_names(#event_types)
+            ),*
+        }
+
+        impl ::sourcery::event::EventKind for #name {
+            fn kind(&self) -> &'static str {
+                match self {
+                    #(Self::#variant_names(_) => <#event_types as ::sourcery::DomainEvent>::KIND),*
+                }
+            }
+        }
+
+        impl ::serde::Serialize for #name {
+            fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+            where
+                S: ::serde::Serializer,
+            {
+                match self {
+                    #(Self::#variant_names(inner) => ::serde::Serialize::serialize(inner, serializer)),*
+                }
+            }
+        }
+
+        impl ::sourcery::ProjectionEvent for #name {
+            const EVENT_KINDS: &'static [&'static str] = &[#(<#event_types as ::sourcery::DomainEvent>::KIND),*];
+
+            fn from_stored<S: ::sourcery::store::EventStore>(
+                stored: &::sourcery::store::StoredEvent<S::Id, S::Position, S::Data, S::Metadata>,
+                store: &S,
+            ) -> Result<Self, ::sourcery::event::EventDecodeError<S::Error>> {
+                match stored.kind() {
+                    #(<#event_types as ::sourcery::DomainEvent>::KIND => Ok(Self::#variant_names(
+                        store.decode_event(stored).map_err(::sourcery::event::EventDecodeError::Store)?
+                    )),)*
+                    _ => Err(::sourcery::event::EventDecodeError::UnknownKind {
+                        kind: stored.kind().to_string(),
+                        expected: Self::EVENT_KINDS,
+                    }),
+                }
+            }
+        }
+
+        #(
+            impl From<#event_types> for #name {
+                fn from(event: #event_types) -> Self {
+                    Self::#variant_names(event)
+                }
+            }
+        )*
+    }
+}
+
 /// Generate the aggregate derive implementation tokens.
 #[allow(clippy::too_many_lines)]
 fn generate_aggregate_impl(args: AggregateArgs, input: &DeriveInput) -> TokenStream2 {
@@ -224,100 +293,57 @@ fn generate_aggregate_impl(args: AggregateArgs, input: &DeriveInput) -> TokenStr
         |name| Ident::new(&name, struct_name.span()),
     );
 
-    let event_types: Vec<&Path> = event_specs.iter().map(|spec| spec.path).collect();
     let variant_names: Vec<&Ident> = event_specs.iter().map(|spec| &spec.variant).collect();
 
     // Build derives list - always include Clone, add user-specified traits
     let user_derives = args.derives.unwrap_or_default();
     let derives = quote! { #[derive(Clone, #(#user_derives),*)] };
 
-    // Generate fn create — dispatching to Create<E> impls for each listed
-    // creation event type, or falling back to Default + apply when none are
-    // specified.
+    let event_enum = generate_event_enum(
+        &event_enum_name,
+        struct_name,
+        struct_vis,
+        &derives,
+        &event_specs,
+    );
+
+    // Without `create(...)`, any event can start a stream.
     let create_specs: Vec<EventSpec<'_>> = args.create.iter().map(EventSpec::new).collect();
-    let create_fn = if create_specs.is_empty() {
-        quote! {
-            fn create(event: &Self::Event) -> Self {
-                let mut this = <Self as ::core::default::Default>::default();
-                <Self as ::sourcery::Aggregate>::apply(&mut this, event);
-                this
-            }
-        }
+    let (creation_enum_name, creation_enum, create_body) = if create_specs.is_empty() {
+        let body = quote! {
+            let mut this = <Self as ::core::default::Default>::default();
+            <Self as ::sourcery::Aggregate>::apply(&mut this, event);
+            this
+        };
+        (event_enum_name.clone(), None, body)
     } else {
-        let create_event_types = create_specs.iter().map(|s| s.path);
-        let create_variant_names = create_specs.iter().map(|s| &s.variant);
-        quote! {
-            fn create(event: &Self::Event) -> Self {
-                match event {
-                    #(#event_enum_name::#create_variant_names(e) => {
-                        <Self as ::sourcery::Create<#create_event_types>>::create(e)
-                    }),*,
-                    _ => panic!(
-                        "event `{}` is not a creation event for aggregate `{}`; \
-                         check the `create(...)` attribute or inspect for stream corruption",
-                        ::sourcery::event::EventKind::kind(event),
-                        Self::KIND,
-                    ),
+        let name = Ident::new(&format!("{struct_name}CreationEvent"), struct_name.span());
+        let creation_enum =
+            generate_event_enum(&name, struct_name, struct_vis, &derives, &create_specs);
+        let types = create_specs.iter().map(|spec| spec.path);
+        let variants: Vec<&Ident> = create_specs.iter().map(|spec| &spec.variant).collect();
+        let creation_enum = quote! {
+            #creation_enum
+
+            impl From<#name> for #event_enum_name {
+                fn from(event: #name) -> Self {
+                    match event {
+                        #(#name::#variants(inner) => Self::#variants(inner)),*
+                    }
                 }
             }
-        }
+        };
+        let body = quote! {
+            match event {
+                #(#name::#variants(e) => <Self as ::sourcery::Create<#types>>::create(e)),*
+            }
+        };
+        (name, Some(creation_enum), body)
     };
 
-    let expanded = quote! {
-        #[doc = concat!("Event type for the [`", stringify!(#struct_name), "`] aggregate.")]
-        #derives
-        #struct_vis enum #event_enum_name {
-            #(
-                #[doc = concat!("[`", stringify!(#event_types), "`]")]
-                #variant_names(#event_types)
-            ),*
-        }
-
-        impl ::sourcery::event::EventKind for #event_enum_name {
-            fn kind(&self) -> &'static str {
-                match self {
-                    #(Self::#variant_names(_) => <#event_types as ::sourcery::DomainEvent>::KIND),*
-                }
-            }
-        }
-
-        impl ::serde::Serialize for #event_enum_name {
-            fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-            where
-                S: ::serde::Serializer,
-            {
-                match self {
-                    #(Self::#variant_names(inner) => ::serde::Serialize::serialize(inner, serializer)),*
-                }
-            }
-        }
-
-        impl ::sourcery::ProjectionEvent for #event_enum_name {
-            const EVENT_KINDS: &'static [&'static str] = &[#(<#event_types as ::sourcery::DomainEvent>::KIND),*];
-
-            fn from_stored<S: ::sourcery::store::EventStore>(
-                stored: &::sourcery::store::StoredEvent<S::Id, S::Position, S::Data, S::Metadata>,
-                store: &S,
-            ) -> Result<Self, ::sourcery::event::EventDecodeError<S::Error>> {
-                match stored.kind() {
-                    #(<#event_types as ::sourcery::DomainEvent>::KIND => Ok(Self::#variant_names(
-                        store.decode_event(stored).map_err(::sourcery::event::EventDecodeError::Store)?
-                    )),)*
-                    _ => Err(::sourcery::event::EventDecodeError::UnknownKind {
-                        kind: stored.kind().to_string(),
-                        expected: Self::EVENT_KINDS,
-                    }),
-                }
-            }
-        }
-
-        #(
-            impl From<#event_types> for #event_enum_name {
-                fn from(event: #event_types) -> Self {
-                    Self::#variant_names(event)
-                }
-            }
-        )*
+    quote! {
+        #event_enum
+        #creation_enum
 
         impl #impl_generics ::sourcery::Aggregate for #struct_name #ty_generics #where_clause {
             const KIND: &'static str = #kind;
@@ -325,7 +351,11 @@ fn generate_aggregate_impl(args: AggregateArgs, input: &DeriveInput) -> TokenStr
             type Error = #error_type;
             type Id = #id_type;
 
-            #create_fn
+            type CreationEvent = #creation_enum_name;
+
+            fn create(event: &Self::CreationEvent) -> Self {
+                #create_body
+            }
 
             fn apply(&mut self, event: &Self::Event) {
                 match event {
@@ -333,9 +363,7 @@ fn generate_aggregate_impl(args: AggregateArgs, input: &DeriveInput) -> TokenStr
                 }
             }
         }
-    };
-
-    expanded
+    }
 }
 
 /// Derives the `Projection` trait for a struct.

@@ -25,8 +25,8 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 use sourcery::{
-    Aggregate, Apply, ApplyProjection, Create, DomainEvent, EventContext, Handle, HandleCreate,
-    Repository, store::inmemory,
+    Aggregate, Apply, ApplyProjection, Create, Created, DomainEvent, EventContext, Handle,
+    HandleCreate, Repository, store::inmemory,
 };
 
 // =============================================================================
@@ -120,17 +120,14 @@ impl Handle<Restock> for Product {
 impl HandleCreate<Restock> for Product {
     type HandleCreateError = Self::Error;
 
-    fn handle_create(command: &Restock) -> Result<Vec<Self::Event>, Self::HandleCreateError> {
+    fn handle_create(command: &Restock) -> Result<Created<Self>, Self::HandleCreateError> {
         if command.quantity <= 0 {
             return Err(ProductError::QuantityNotPositive);
         }
-        Ok(vec![
-            ProductRestocked {
-                quantity: command.quantity,
-                unit_price_cents: command.unit_price_cents,
-            }
-            .into(),
-        ])
+        Ok(Created::new(ProductRestocked {
+            quantity: command.quantity,
+            unit_price_cents: command.unit_price_cents,
+        }))
     }
 }
 
@@ -278,17 +275,14 @@ impl Handle<CompleteSale> for Sale {
 impl HandleCreate<CompleteSale> for Sale {
     type HandleCreateError = Self::Error;
 
-    fn handle_create(command: &CompleteSale) -> Result<Vec<Self::Event>, Self::HandleCreateError> {
+    fn handle_create(command: &CompleteSale) -> Result<Created<Self>, Self::HandleCreateError> {
         if command.quantity <= 0 {
             return Err(SaleError::QuantityNotPositive);
         }
-        Ok(vec![
-            SaleCompleted {
-                quantity: command.quantity,
-                sale_price_cents: command.sale_price_cents,
-            }
-            .into(),
-        ])
+        Ok(Created::new(SaleCompleted {
+            quantity: command.quantity,
+            sale_price_cents: command.sale_price_cents,
+        }))
     }
 }
 

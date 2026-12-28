@@ -11,8 +11,8 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 use sourcery::{
-    Aggregate, Apply, ApplyProjection, Create, DomainEvent, EventContext, Handle, HandleCreate,
-    Projection, Repository, store::inmemory,
+    Aggregate, Apply, ApplyProjection, Create, Created, DomainEvent, EventContext, Handle,
+    HandleCreate, Projection, Repository, store::inmemory,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, DomainEvent)]
@@ -68,13 +68,10 @@ pub struct OpenAccount {
 impl HandleCreate<OpenAccount> for Account {
     type HandleCreateError = Self::Error;
 
-    fn handle_create(command: &OpenAccount) -> Result<Vec<Self::Event>, Self::HandleCreateError> {
-        Ok(vec![
-            AccountOpened {
-                owner: command.owner.clone(),
-            }
-            .into(),
-        ])
+    fn handle_create(command: &OpenAccount) -> Result<Created<Self>, Self::HandleCreateError> {
+        Ok(Created::new(AccountOpened {
+            owner: command.owner.clone(),
+        }))
     }
 }
 

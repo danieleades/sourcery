@@ -11,7 +11,7 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use sourcery::{Aggregate, Apply, Create, DomainEvent, Handle, HandleCreate};
+use sourcery::{Aggregate, Apply, Create, Created, DomainEvent, Handle, HandleCreate};
 
 use super::ids::{OrderId, ProductId};
 
@@ -241,16 +241,13 @@ pub struct CommitReservation {
 impl HandleCreate<ListProduct> for Product {
     type HandleCreateError = ProductError;
 
-    fn handle_create(command: &ListProduct) -> Result<Vec<Self::Event>, Self::HandleCreateError> {
-        Ok(vec![
-            ProductListed {
-                sku: command.sku.clone(),
-                name: command.name.clone(),
-                initial_stock: command.initial_stock,
-                unit_price_cents: command.unit_price_cents,
-            }
-            .into(),
-        ])
+    fn handle_create(command: &ListProduct) -> Result<Created<Self>, Self::HandleCreateError> {
+        Ok(Created::new(ProductListed {
+            sku: command.sku.clone(),
+            name: command.name.clone(),
+            initial_stock: command.initial_stock,
+            unit_price_cents: command.unit_price_cents,
+        }))
     }
 }
 
@@ -366,14 +363,14 @@ mod tests {
 
     #[test]
     fn replenish_emits_stock_replenished() {
-        ProductTest::given(&[listed(10).into()])
+        ProductTest::given(Created::new(listed(10)))
             .when(&Replenish { quantity: 5 })
             .then_expect_events(&[StockReplenished { quantity: 5 }.into()]);
     }
 
     #[test]
     fn replenish_zero_is_rejected() {
-        ProductTest::given(&[listed(10).into()])
+        ProductTest::given(Created::new(listed(10)))
             .when(&Replenish { quantity: 0 })
             .then_expect_error_eq(&ProductError::NonPositiveQuantity);
     }
@@ -381,7 +378,7 @@ mod tests {
     #[test]
     fn reserve_within_stock_emits_stock_reserved() {
         let order = OrderId::new();
-        ProductTest::given(&[listed(10).into()])
+        ProductTest::given(Created::new(listed(10)))
             .when(&Reserve {
                 order_id: order,
                 quantity: 3,
@@ -396,7 +393,7 @@ mod tests {
     #[test]
     fn reserve_beyond_available_is_rejected() {
         let order = OrderId::new();
-        ProductTest::given(&[listed(2).into()])
+        ProductTest::given(Created::new(listed(2)))
             .when(&Reserve {
                 order_id: order,
                 quantity: 5,
@@ -410,14 +407,10 @@ mod tests {
     #[test]
     fn reserving_twice_for_the_same_order_is_idempotent() {
         let order = OrderId::new();
-        ProductTest::given(&[
-            listed(10).into(),
-            StockReserved {
-                order_id: order,
-                quantity: 3,
-            }
-            .into(),
-        ])
+        ProductTest::given(Created::new(listed(10)).and(StockReserved {
+            order_id: order,
+            quantity: 3,
+        }))
         .when(&Reserve {
             order_id: order,
             quantity: 3,
@@ -428,14 +421,10 @@ mod tests {
     #[test]
     fn releasing_a_held_reservation_emits_release() {
         let order = OrderId::new();
-        ProductTest::given(&[
-            listed(10).into(),
-            StockReserved {
-                order_id: order,
-                quantity: 3,
-            }
-            .into(),
-        ])
+        ProductTest::given(Created::new(listed(10)).and(StockReserved {
+            order_id: order,
+            quantity: 3,
+        }))
         .when(&ReleaseReservation {
             order_id: order,
             quantity: 3,
@@ -450,7 +439,7 @@ mod tests {
     #[test]
     fn releasing_an_unknown_reservation_is_a_no_op() {
         let order = OrderId::new();
-        ProductTest::given(&[listed(10).into()])
+        ProductTest::given(Created::new(listed(10)))
             .when(&ReleaseReservation {
                 order_id: order,
                 quantity: 3,
@@ -461,14 +450,10 @@ mod tests {
     #[test]
     fn committing_a_held_reservation_emits_commit() {
         let order = OrderId::new();
-        ProductTest::given(&[
-            listed(10).into(),
-            StockReserved {
-                order_id: order,
-                quantity: 3,
-            }
-            .into(),
-        ])
+        ProductTest::given(Created::new(listed(10)).and(StockReserved {
+            order_id: order,
+            quantity: 3,
+        }))
         .when(&CommitReservation {
             order_id: order,
             quantity: 3,

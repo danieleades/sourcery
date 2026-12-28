@@ -11,8 +11,8 @@ use std::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value as JsonValue;
 use sourcery::{
-    Aggregate, Apply, ApplyProjection, ConcurrencyConflict, Create, DomainEvent, EventContext,
-    Filters, Handle, HandleCreate, Projection, Repository, StorageKey,
+    Aggregate, Apply, ApplyProjection, ConcurrencyConflict, Create, Created, DomainEvent,
+    EventContext, Filters, Handle, HandleCreate, Projection, Repository, StorageKey,
     event::EventKind,
     repository::CommandError,
     snapshot::{Snapshot, SnapshotPolicy, SnapshotStore, inmemory::Store as InMemorySnapshotStore},
@@ -20,6 +20,7 @@ use sourcery::{
         CommitError, Committed, EventFilter, EventStore, NonEmpty, OptimisticCommitError,
         StoredEvent, inmemory,
     },
+    test::RepositoryTestExt,
 };
 use thiserror::Error;
 
@@ -85,16 +86,13 @@ impl Handle<AddValue> for Counter {
 impl HandleCreate<AddValue> for Counter {
     type HandleCreateError = Self::Error;
 
-    fn handle_create(command: &AddValue) -> Result<Vec<Self::Event>, Self::HandleCreateError> {
+    fn handle_create(command: &AddValue) -> Result<Created<Self>, Self::HandleCreateError> {
         if command.amount <= 0 {
             return Err("amount must be positive".to_string());
         }
-        Ok(vec![
-            ValueAdded {
-                amount: command.amount,
-            }
-            .into(),
-        ])
+        Ok(Created::new(ValueAdded {
+            amount: command.amount,
+        }))
     }
 }
 
@@ -104,14 +102,6 @@ impl Handle<NoOp> for Counter {
     type HandleError = Self::Error;
 
     fn handle(&self, _: &NoOp) -> Result<Vec<Self::Event>, Self::Error> {
-        Ok(vec![])
-    }
-}
-
-impl HandleCreate<NoOp> for Counter {
-    type HandleCreateError = Self::Error;
-
-    fn handle_create(_: &NoOp) -> Result<Vec<Self::Event>, Self::HandleCreateError> {
         Ok(vec![])
     }
 }
@@ -216,14 +206,11 @@ struct CreateProduct {
 impl HandleCreate<CreateProduct> for Product {
     type HandleCreateError = Self::Error;
 
-    fn handle_create(command: &CreateProduct) -> Result<Vec<Self::Event>, Self::HandleCreateError> {
-        Ok(vec![
-            ProductCreated {
-                product_id: command.id.0.clone(),
-                name: command.name.clone(),
-            }
-            .into(),
-        ])
+    fn handle_create(command: &CreateProduct) -> Result<Created<Self>, Self::HandleCreateError> {
+        Ok(Created::new(ProductCreated {
+            product_id: command.id.0.clone(),
+            name: command.name.clone(),
+        }))
     }
 }
 
@@ -305,13 +292,10 @@ struct PlaceOrder {
 impl HandleCreate<PlaceOrder> for Order {
     type HandleCreateError = Self::Error;
 
-    fn handle_create(command: &PlaceOrder) -> Result<Vec<Self::Event>, Self::HandleCreateError> {
-        Ok(vec![
-            OrderPlaced {
-                order_id: command.id.0,
-            }
-            .into(),
-        ])
+    fn handle_create(command: &PlaceOrder) -> Result<Created<Self>, Self::HandleCreateError> {
+        Ok(Created::new(OrderPlaced {
+            order_id: command.id.0,
+        }))
     }
 }
 
@@ -888,22 +872,23 @@ async fn no_events_does_not_persist_or_snapshot() {
     let repo = Repository::new(store).with_snapshots(snapshots, SnapshotPolicy::Always);
 
     let id = "c1".to_string();
-    repo.create::<Counter, NoOp>(&id, &NoOp, &()).await.unwrap();
+    repo.create::<Counter, AddValue>(&id, &AddValue { amount: 1 }, &())
+        .await
+        .unwrap();
+    let version = repo.event_store().stream_version(Counter::KIND, &id);
+    let version = version.await.unwrap();
 
-    assert!(
-        repo.event_store()
-            .stream_version(Counter::KIND, &id)
-            .await
-            .unwrap()
-            .is_none()
-    );
-    assert!(
-        repo.snapshot_store()
-            .load::<Counter>(Counter::KIND, &id)
-            .await
-            .unwrap()
-            .is_none()
-    );
+    repo.update::<Counter, NoOp>(&id, &NoOp, &()).await.unwrap();
+
+    let after = repo.event_store().stream_version(Counter::KIND, &id);
+    assert_eq!(after.await.unwrap(), version);
+    let snapshot = repo
+        .snapshot_store()
+        .load::<Counter>(Counter::KIND, &id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(Some(snapshot.position), version);
 }
 
 #[tokio::test]
@@ -1141,4 +1126,87 @@ async fn load_projection_with_snapshot_can_be_spawned() {
     .unwrap();
 
     assert_eq!(projection.total, 0);
+}
+
+// ============================================================================
+// Creation events
+// ============================================================================
+
+#[derive(Aggregate)]
+#[aggregate(
+    id = String,
+    error = String,
+    events(ProductCreated, ProductRenamed),
+    create(ProductCreated),
+    derives(Debug)
+)]
+struct Listing {
+    name: String,
+}
+
+impl Create<ProductCreated> for Listing {
+    fn create(event: &ProductCreated) -> Self {
+        Self {
+            name: event.name.clone(),
+        }
+    }
+}
+
+impl Apply<ProductCreated> for Listing {
+    fn apply(&mut self, _: &ProductCreated) {}
+}
+
+impl Apply<ProductRenamed> for Listing {
+    fn apply(&mut self, event: &ProductRenamed) {
+        self.name.clone_from(&event.name);
+    }
+}
+
+struct AddAll(i32, Vec<i32>);
+
+impl HandleCreate<AddAll> for Counter {
+    type HandleCreateError = Self::Error;
+
+    fn handle_create(command: &AddAll) -> Result<Created<Self>, Self::Error> {
+        let mut created =
+            Created::new(ValueAdded { amount: command.0 }).and(ValueAdded { amount: 10 });
+        created.extend(command.1.iter().map(|&amount| ValueAdded { amount }));
+        Ok(created)
+    }
+}
+
+/// The first event must be applied exactly once, both when saving the snapshot
+/// and when replaying the events.
+#[tokio::test]
+async fn creating_with_several_events_applies_each_once() {
+    let store = inmemory::Store::<String, ()>::new();
+    let snapshots = InMemorySnapshotStore::<u64>::new();
+    let repo = Repository::new(store.clone()).with_snapshots(snapshots, SnapshotPolicy::Always);
+    let id = "c1".to_string();
+
+    repo.create::<Counter, AddAll>(&id, &AddAll(1, vec![100, 1000]), &())
+        .await
+        .unwrap();
+
+    let from_snapshot = repo.load::<Counter>(&id).await.unwrap().unwrap();
+    assert_eq!(from_snapshot.value, 1111);
+    let replayed = Repository::new(store).load::<Counter>(&id).await;
+    assert_eq!(replayed.unwrap().unwrap().value, 1111);
+}
+
+#[tokio::test]
+async fn loading_a_stream_with_the_wrong_first_event_is_an_error() {
+    let mut repo = Repository::new(inmemory::Store::<String, ()>::new());
+    let id = "p1".to_string();
+    let name = "new".to_string();
+    repo.seed_events::<Listing>(&id, vec![ProductRenamed { name }.into()])
+        .await
+        .unwrap();
+
+    let error = repo.load::<Listing>(&id).await.err().unwrap();
+
+    assert_eq!(
+        std::error::Error::source(&error).unwrap().to_string(),
+        "unknown event kind `product-renamed`, expected one of [\"product-created\"]"
+    );
 }

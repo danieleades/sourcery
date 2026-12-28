@@ -11,10 +11,21 @@ pub trait Aggregate {
     type Event;
     type Error;
     type Id;
+    type CreationEvent: Into<Self::Event>;
 
-    fn create(event: &Self::Event) -> Self;
+    fn create(event: &Self::CreationEvent) -> Self;
 
     fn apply(&mut self, event: &Self::Event);
+}
+
+#[allow(dead_code)]
+pub struct Created<A: Aggregate>(A::CreationEvent);
+
+#[allow(dead_code)]
+impl<A: Aggregate> Created<A> {
+    pub fn new(event: impl Into<A::CreationEvent>) -> Self {
+        Self(event.into())
+    }
 }
 
 // Re-export at root for macro-generated code
