@@ -14,12 +14,14 @@ use sourcery::{
     Aggregate, Apply, ApplyProjection, ConcurrencyConflict, Create, DomainEvent, EventContext,
     Filters, Handle, HandleCreate, Projection, Repository, StorageKey,
     event::EventKind,
+    projection::ProjectionError,
     repository::CommandError,
     snapshot::{Snapshot, SnapshotPolicy, SnapshotStore, inmemory::Store as InMemorySnapshotStore},
     store::{
         CommitError, Committed, EventFilter, EventStore, NonEmpty, OptimisticCommitError,
         StoredEvent, inmemory,
     },
+    test::{RepositoryTestExt, TestFramework},
 };
 use thiserror::Error;
 
@@ -1141,4 +1143,87 @@ async fn load_projection_with_snapshot_can_be_spawned() {
     .unwrap();
 
     assert_eq!(projection.total, 0);
+}
+
+// ============================================================================
+// Creation events
+// ============================================================================
+
+#[derive(Aggregate)]
+#[aggregate(
+    id = String,
+    error = String,
+    events(ProductCreated, ProductRenamed),
+    create(ProductCreated),
+    derives(Debug)
+)]
+struct Listing;
+
+impl Create<ProductCreated> for Listing {
+    fn create(_: &ProductCreated) -> Self {
+        Self
+    }
+}
+
+impl Apply<ProductCreated> for Listing {
+    fn apply(&mut self, _: &ProductCreated) {}
+}
+
+impl Apply<ProductRenamed> for Listing {
+    fn apply(&mut self, _: &ProductRenamed) {}
+}
+
+struct Rename;
+
+/// A mistake: `ProductRenamed` is not in `create(...)`.
+impl HandleCreate<Rename> for Listing {
+    type HandleCreateError = Self::Error;
+
+    fn handle_create(_: &Rename) -> Result<Vec<Self::Event>, Self::Error> {
+        let name = "new".to_string();
+        Ok(vec![ProductRenamed { name }.into()])
+    }
+}
+
+#[tokio::test]
+async fn creating_with_the_wrong_event_saves_nothing() {
+    let repo = Repository::new(inmemory::Store::<String, ()>::new());
+    let id = "p1".to_string();
+
+    let error = repo
+        .create::<Listing, Rename>(&id, &Rename, &())
+        .await
+        .unwrap_err();
+
+    assert!(matches!(
+        &error,
+        CommandError::Projection(ProjectionError::NotACreationEvent {
+            aggregate_kind: "listing",
+            event_kind,
+        }) if event_kind == ProductRenamed::KIND
+    ));
+    assert!(repo.load::<Listing>(&id).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn loading_a_stream_with_the_wrong_first_event_is_an_error() {
+    let mut repo = Repository::new(inmemory::Store::<String, ()>::new());
+    let id = "p1".to_string();
+    let name = "new".to_string();
+    repo.seed_events::<Listing>(&id, vec![ProductRenamed { name }.into()])
+        .await
+        .unwrap();
+
+    let result = repo.load::<Listing>(&id).await;
+
+    assert!(matches!(
+        result,
+        Err(ProjectionError::NotACreationEvent { .. })
+    ));
+}
+
+#[test]
+#[should_panic(expected = "the first event cannot start a stream of aggregate `listing`")]
+fn test_framework_rejects_the_wrong_creation_event() {
+    let _ = TestFramework::<Listing>::new().when_create(&Rename);
 }

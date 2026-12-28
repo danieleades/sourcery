@@ -256,6 +256,17 @@ pub struct TestFramework<A: Aggregate> {
     aggregate: Option<A>,
 }
 
+/// Build an aggregate from the first event in its stream.
+#[track_caller]
+fn create<A: Aggregate>(event: &A::Event) -> A {
+    A::create(event).unwrap_or_else(|| {
+        panic!(
+            "the first event cannot start a stream of aggregate `{}`",
+            A::KIND
+        )
+    })
+}
+
 impl<A: Aggregate> TestFramework<A> {
     /// Start a test scenario with no existing aggregate stream.
     ///
@@ -274,11 +285,16 @@ impl<A: Aggregate> TestFramework<A> {
     /// Pass an empty slice `&[]` to represent a stream that does not yet
     /// exist. In that case, use [`when_create`](Self::when_create) to test
     /// creation commands.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the first event can't start a stream.
     #[must_use]
+    #[track_caller]
     pub fn given(events: &[A::Event]) -> Self {
         let mut iter = events.iter();
         let aggregate = iter.next().map(|first| {
-            let mut aggregate = A::create(first);
+            let mut aggregate = create::<A>(first);
             for event in iter {
                 aggregate.apply(event);
             }
@@ -303,8 +319,10 @@ impl<A: Aggregate> TestFramework<A> {
     /// # Panics
     ///
     /// Panics if the framework already has aggregate state from
-    /// [`given`](Self::given) or [`and`](Self::and).
+    /// [`given`](Self::given) or [`and`](Self::and), or if the first event
+    /// produced can't start a stream. The repository would reject the command.
     #[must_use]
+    #[track_caller]
     pub fn when_create<C>(self, command: &C) -> TestResult<A>
     where
         A: HandleCreate<C>,
@@ -315,6 +333,9 @@ impl<A: Aggregate> TestFramework<A> {
         );
 
         let result = <A as HandleCreate<C>>::handle_create(command).map_err(Into::into);
+        if let Ok([first, ..]) = result.as_deref() {
+            create::<A>(first);
+        }
         TestResult { result }
     }
 
@@ -343,12 +364,18 @@ impl<A: Aggregate> TestFramework<A> {
     /// Add more events to the aggregate state before executing a command.
     ///
     /// Useful for building up complex state in multiple steps.
+    ///
+    /// # Panics
+    ///
+    /// Panics if there is no state yet and the first event can't start a
+    /// stream.
     #[must_use]
+    #[track_caller]
     pub fn and(mut self, events: Vec<A::Event>) -> Self {
         for event in events {
             match self.aggregate.as_mut() {
                 Some(aggregate) => aggregate.apply(&event),
-                None => self.aggregate = Some(A::create(&event)),
+                None => self.aggregate = Some(create(&event)),
             }
         }
         self
@@ -526,10 +553,10 @@ mod tests {
 
         const KIND: &'static str = "counter";
 
-        fn create(event: &Self::Event) -> Self {
+        fn create(event: &Self::Event) -> Option<Self> {
             match event {
-                CounterEvent::Added(e) => Self { value: e.amount },
-                CounterEvent::Subtracted(e) => Self { value: -e.amount },
+                CounterEvent::Added(e) => Some(Self { value: e.amount }),
+                CounterEvent::Subtracted(_) => None,
             }
         }
 
@@ -757,10 +784,10 @@ mod repository_test_ext_tests {
 
         const KIND: &'static str = "score";
 
-        fn create(event: &Self::Event) -> Self {
+        fn create(event: &Self::Event) -> Option<Self> {
             let mut this = Self::default();
             this.apply(event);
-            this
+            Some(this)
         }
 
         fn apply(&mut self, event: &Self::Event) {

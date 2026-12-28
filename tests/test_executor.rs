@@ -15,8 +15,8 @@ fn test_framework_is_publicly_reexported() {
 
         const KIND: &'static str = "empty";
 
-        fn create(_event: &Self::Event) -> Self {
-            Self
+        fn create(_event: &Self::Event) -> Option<Self> {
+            Some(Self)
         }
 
         fn apply(&mut self, _event: &Self::Event) {}

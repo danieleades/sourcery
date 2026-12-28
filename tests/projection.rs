@@ -206,12 +206,7 @@ async fn load_surfaces_deserialization_error() {
         .unwrap_err();
 
     // Should get EventDecode error with Store variant inside
-    match err {
-        ProjectionError::EventDecode(_) => {
-            // Test passes - we got the expected error variant
-        }
-        other @ ProjectionError::Store(_) => panic!("unexpected error: {other:?}"),
-    }
+    assert!(matches!(err, ProjectionError::EventDecode(_)), "{err:?}");
 }
 
 // ============================================================================

@@ -50,8 +50,6 @@ use crate::{
 
 /// Internal alias for aggregate load/replay failures.
 type LoadError<S> = ProjectionError<<S as EventStore>::Error>;
-/// Internal alias for store-backed event decode failures.
-type EventDecodeError<S> = crate::event::EventDecodeError<<S as EventStore>::Error>;
 /// Internal representation of a rebuilt aggregate and its latest position.
 type RebuiltAggregate<A, S> = Option<(A, <S as EventStore>::Position)>;
 
@@ -176,7 +174,7 @@ where
 fn create_from_stored_events<A, S>(
     store: &S,
     events: &StoredEvents<S::Id, S::Position, S::Data, S::Metadata>,
-) -> Result<RebuiltAggregate<A, S>, EventDecodeError<S>>
+) -> Result<RebuiltAggregate<A, S>, LoadError<S>>
 where
     A: Aggregate,
     A::Event: ProjectionEvent,
@@ -187,10 +185,10 @@ where
     let mut last_position: Option<S::Position> = None;
 
     for stored in events {
-        let event = A::Event::from_stored(stored, store)?;
+        let event = A::Event::from_stored(stored, store).map_err(ProjectionError::EventDecode)?;
         match aggregate.as_mut() {
             Some(agg) => agg.apply(&event),
-            None => aggregate = Some(A::create(&event)),
+            None => aggregate = Some(create_aggregate(&event, stored.kind())?),
         }
         last_position = Some(stored.position());
     }
@@ -198,20 +196,19 @@ where
     Ok(aggregate.zip(last_position))
 }
 
-/// Build aggregate state from newly emitted events (before persistence).
-fn create_from_new_events<A>(events: &NonEmpty<A::Event>) -> A
+/// Build an aggregate from the first event in its stream.
+fn create_aggregate<A, StoreError>(
+    event: &A::Event,
+    event_kind: &str,
+) -> Result<A, ProjectionError<StoreError>>
 where
     A: Aggregate,
+    StoreError: std::error::Error + 'static,
 {
-    let mut iter = events.iter();
-    let first = iter
-        .next()
-        .expect("NonEmpty guarantees at least one event when creating aggregate");
-    let mut aggregate = A::create(first);
-    for event in iter {
-        aggregate.apply(event);
-    }
-    aggregate
+    A::create(event).ok_or_else(|| ProjectionError::NotACreationEvent {
+        aggregate_kind: A::KIND,
+        event_kind: event_kind.to_string(),
+    })
 }
 
 /// Replay projection events using the projection's registered handlers.
@@ -575,9 +572,7 @@ where
         }
 
         // No snapshot — build from events using create().
-        match create_from_stored_events::<A, S>(&self.store, &events)
-            .map_err(ProjectionError::EventDecode)?
-        {
+        match create_from_stored_events::<A, S>(&self.store, &events)? {
             None => Ok(None),
             Some((agg, pos)) => Ok(Some(LoadedAggregate {
                 aggregate: agg,
@@ -606,13 +601,20 @@ where
         M: AggregateSnapshots<S, A> + Sync,
     {
         let is_new = loaded.is_none();
-        let (aggregate, version, events_since_snapshot) = match loaded {
+        let (mut aggregate, version, events_since_snapshot) = match loaded {
             Some(loaded) => (
-                Some(loaded.aggregate),
+                loaded.aggregate,
                 loaded.version,
                 loaded.events_since_snapshot,
             ),
-            None => (None, None, 0),
+            // Before the commit, because a stream that starts with the wrong
+            // event could never be loaded.
+            None => (
+                create_aggregate(events.first(), events.first().kind())
+                    .map_err(CommandError::Projection)?,
+                None,
+                0,
+            ),
         };
 
         // Built before the commit, which consumes the events, and only if it
@@ -621,15 +623,10 @@ where
             .snapshots
             .should_snapshot(events_since_snapshot + events.len() as u64)
             .then(|| {
-                aggregate.map_or_else(
-                    || create_from_new_events::<A>(&events),
-                    |mut aggregate| {
-                        for event in &events {
-                            aggregate.apply(event);
-                        }
-                        aggregate
-                    },
-                )
+                for event in events.iter().skip(usize::from(is_new)) {
+                    aggregate.apply(event);
+                }
+                aggregate
             });
 
         let committed = self

@@ -145,6 +145,13 @@ impl Aggregate for Account {
     type Error = String;
     type Id = String;
 
+    // The first event in a stream. Return `None` for one that can't start it.
+    fn create(event: &Self::Event) -> Option<Self> {
+        let mut account = Self::default();
+        account.apply(event);
+        Some(account)
+    }
+
     fn apply(&mut self, event: &Self::Event) {
         match event {
             AccountEvent::Deposited(e) => self.balance += e.amount,

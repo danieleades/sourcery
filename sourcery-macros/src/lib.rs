@@ -83,8 +83,8 @@ struct AggregateArgs {
     /// Event types that act as creation events for this aggregate.
     ///
     /// When specified, `fn create` dispatches to `Create<E>::create` for each
-    /// listed event type and panics for all others. When absent, falls back to
-    /// `Default::default()` + `apply` (requires `Self: Default`).
+    /// listed event type and returns `None` for all others. When absent, falls
+    /// back to `Default::default()` + `apply` (requires `Self: Default`).
     #[darling(default)]
     create: PathList,
 }
@@ -237,27 +237,22 @@ fn generate_aggregate_impl(args: AggregateArgs, input: &DeriveInput) -> TokenStr
     let create_specs: Vec<EventSpec<'_>> = args.create.iter().map(EventSpec::new).collect();
     let create_fn = if create_specs.is_empty() {
         quote! {
-            fn create(event: &Self::Event) -> Self {
+            fn create(event: &Self::Event) -> ::core::option::Option<Self> {
                 let mut this = <Self as ::core::default::Default>::default();
                 <Self as ::sourcery::Aggregate>::apply(&mut this, event);
-                this
+                ::core::option::Option::Some(this)
             }
         }
     } else {
         let create_event_types = create_specs.iter().map(|s| s.path);
         let create_variant_names = create_specs.iter().map(|s| &s.variant);
         quote! {
-            fn create(event: &Self::Event) -> Self {
+            fn create(event: &Self::Event) -> ::core::option::Option<Self> {
                 match event {
-                    #(#event_enum_name::#create_variant_names(e) => {
+                    #(#event_enum_name::#create_variant_names(e) => ::core::option::Option::Some(
                         <Self as ::sourcery::Create<#create_event_types>>::create(e)
-                    }),*,
-                    _ => panic!(
-                        "event `{}` is not a creation event for aggregate `{}`; \
-                         check the `create(...)` attribute or inspect for stream corruption",
-                        ::sourcery::event::EventKind::kind(event),
-                        Self::KIND,
-                    ),
+                    ),)*
+                    _ => ::core::option::Option::None,
                 }
             }
         }

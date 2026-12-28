@@ -51,7 +51,13 @@ pub trait Aggregate {
     /// When using `#[derive(Aggregate)]` with a `create(EventType)` attribute,
     /// this dispatches to your [`Create<E>`] implementation. Without the
     /// `create(...)` attribute it falls back to `Default::default()` + `apply`.
-    fn create(event: &Self::Event) -> Self;
+    ///
+    /// Returns `None` if this event can't start a stream. The repository then
+    /// rejects a command that would save such a stream, and reports an error
+    /// when loading one.
+    fn create(event: &Self::Event) -> Option<Self>
+    where
+        Self: Sized;
 
     /// Apply an event to update aggregate state.
     ///

@@ -12,7 +12,9 @@ pub trait Aggregate {
     type Error;
     type Id;
 
-    fn create(event: &Self::Event) -> Self;
+    fn create(event: &Self::Event) -> Option<Self>
+    where
+        Self: Sized;
 
     fn apply(&mut self, event: &Self::Event);
 }

@@ -129,6 +129,16 @@ where
     Store(#[source] StoreError),
     #[error("failed to decode event: {0}")]
     EventDecode(#[source] EventDecodeError<StoreError>),
+    /// An aggregate's stream starts, or would start, with an event that can't
+    /// create it. With `#[derive(Aggregate)]`, that is any event missing from
+    /// `create(...)`.
+    #[error("event `{event_kind}` cannot start a stream of aggregate `{aggregate_kind}`")]
+    NotACreationEvent {
+        /// The aggregate being built.
+        aggregate_kind: &'static str,
+        /// The first event in the stream.
+        event_kind: String,
+    },
 }
 
 /// Internal error type for event handler closures.
