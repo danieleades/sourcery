@@ -141,8 +141,16 @@ pub struct Account {
 impl Aggregate for Account {
     const KIND: &'static str = "account";
     type Event = AccountEvent;
+    // Any event can start a stream. To allow only some, use an enum of those.
+    type CreationEvent = AccountEvent;
     type Error = AccountError;
     type Id = String;
+
+    fn create(event: &Self::CreationEvent) -> Self {
+        let mut account = Self::default();
+        account.apply(event);
+        account
+    }
 
     fn apply(&mut self, event: &Self::Event) {
         match event {
