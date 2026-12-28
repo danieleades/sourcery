@@ -1,11 +1,10 @@
 # Installation
 
-Add `sourcery` to your `Cargo.toml`:
+Add `sourcery` and `serde` to your project:
 
-```toml
-[dependencies]
-sourcery = "0.1"
-serde = { version = "1", features = ["derive"] }
+```shell
+cargo add sourcery
+cargo add serde --features derive
 ```
 
 The crate re-exports the derive macro, so you don't need a separate dependency for `sourcery-macros`.
@@ -19,16 +18,14 @@ The crate re-exports the derive macro, so you don't need a separate dependency f
 
 To enable test utilities:
 
-```toml
-[dev-dependencies]
-sourcery = { version = "0.1", features = ["test-util"] }
+```shell
+cargo add --dev sourcery --features test-util
 ```
 
 To use the PostgreSQL store:
 
-```toml
-[dependencies]
-sourcery = { version = "0.1", features = ["postgres"] }
+```shell
+cargo add sourcery --features postgres
 ```
 
 ## Minimum Rust Version

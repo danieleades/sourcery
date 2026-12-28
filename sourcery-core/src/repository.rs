@@ -724,8 +724,8 @@ where
     /// # Errors
     ///
     /// Returns [`CommandError`] when the aggregate rejects the command, events
-    /// cannot be encoded, the store fails to persist, snapshot persistence
-    /// fails, or the aggregate cannot be rebuilt. Returns
+    /// cannot be encoded, the store fails to persist, or the aggregate cannot
+    /// be rebuilt. Returns
     /// [`CommandError::Concurrency`] on conflicts. Returns
     /// [`LifecycleError::AggregateNotFound`] if the stream does not yet exist.
     #[allow(clippy::manual_async_fn, clippy::type_complexity)] // see `create`
@@ -796,8 +796,8 @@ where
     /// # Errors
     ///
     /// Returns [`CommandError`] when the aggregate rejects the command, events
-    /// cannot be encoded, the store fails to persist, snapshot persistence
-    /// fails, or the aggregate cannot be rebuilt. Returns
+    /// cannot be encoded, the store fails to persist, or the aggregate cannot
+    /// be rebuilt. Returns
     /// [`CommandError::Concurrency`] on conflicts.
     #[allow(clippy::manual_async_fn, clippy::type_complexity)] // see `create`
     pub fn upsert<'a, A, Cmd>(

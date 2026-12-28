@@ -11,7 +11,7 @@ For most projections, keep to this shape:
 3. `impl ApplyProjection<E>` for each event
 
 ```rust,ignore
-use sourcery::ApplyProjection;
+use sourcery::{ApplyProjection, EventContext};
 
 #[derive(Debug, Default, sourcery::Projection)]
 #[projection(events(FundsDeposited, FundsWithdrawn))]
@@ -20,14 +20,22 @@ pub struct AccountSummary {
 }
 
 impl ApplyProjection<FundsDeposited> for AccountSummary {
-    fn apply_projection(&mut self, id: &Self::Id, event: &FundsDeposited, _: &Self::Metadata) {
-        *self.accounts.entry(id.clone()).or_default() += event.amount;
+    fn apply_projection(
+        &mut self,
+        ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        event: &FundsDeposited,
+    ) {
+        *self.accounts.entry(ctx.aggregate_id.clone()).or_default() += event.amount;
     }
 }
 
 impl ApplyProjection<FundsWithdrawn> for AccountSummary {
-    fn apply_projection(&mut self, id: &Self::Id, event: &FundsWithdrawn, _: &Self::Metadata) {
-        *self.accounts.entry(id.clone()).or_default() -= event.amount;
+    fn apply_projection(
+        &mut self,
+        ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        event: &FundsWithdrawn,
+    ) {
+        *self.accounts.entry(ctx.aggregate_id.clone()).or_default() -= event.amount;
     }
 }
 ```
@@ -61,6 +69,7 @@ Use manual filters when you need:
 
 ```rust,ignore
 impl Projection for AccountComparison {
+    const KIND: &'static str = "account-comparison";
     type Id = String;
     type InstanceId = (String, String);
     type Metadata = ();
@@ -118,14 +127,13 @@ struct AuditLog {
 impl ApplyProjection<FundsDeposited> for AuditLog {
     fn apply_projection(
         &mut self,
-        id: &Self::Id,
+        ctx: EventContext<'_, Self::Id, Self::Metadata>,
         event: &FundsDeposited,
-        meta: &Self::Metadata,
     ) {
         self.entries.push(AuditEntry {
-            timestamp: meta.timestamp,
-            user: meta.user_id.clone(),
-            action: format!("Deposited {} to {}", event.amount, id),
+            timestamp: ctx.metadata.timestamp,
+            user: ctx.metadata.user_id.clone(),
+            action: format!("Deposited {} to {}", event.amount, ctx.aggregate_id),
         });
     }
 }
@@ -136,7 +144,7 @@ impl ApplyProjection<FundsDeposited> for AuditLog {
 - **Singleton** (`InstanceId = ()`): one global projection.
 - **Instance** (`InstanceId = String` or custom type): one projection per instance ID.
 
-`apply_projection` receives the aggregate ID, not the instance ID. If handlers need instance context, store it during `init`.
+`apply_projection` receives the aggregate ID in its `EventContext`, not the instance ID. If handlers need instance context, store it during `init`.
 
 ## Trait Reference
 
@@ -162,8 +170,8 @@ Projections support snapshots for faster loading. See [Snapshots — Projection 
 |--------|-----------|------------|
 | Purpose | Enforce invariants | Serve queries |
 | State source | Own events only | Any events |
-| Receives IDs | No (in envelope) | Yes (as parameter) |
-| Receives metadata | No | Yes |
+| Receives IDs | No (in envelope) | Yes (in `EventContext`) |
+| Receives metadata | No | Yes (in `EventContext`) |
 | Consistency | Strong | Eventual |
 | Mutability | Via commands only | Rebuilt on demand |
 

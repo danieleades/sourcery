@@ -8,7 +8,7 @@ For common cases, `#[projection(events(...))]` also generates
 ## Basic Usage
 
 ```rust,ignore
-use sourcery::ApplyProjection;
+use sourcery::{ApplyProjection, EventContext};
 
 #[derive(Debug, Default, sourcery::Projection)]
 #[projection(events(FundsDeposited, FundsWithdrawn))]
@@ -17,14 +17,22 @@ pub struct AccountSummary {
 }
 
 impl ApplyProjection<FundsDeposited> for AccountSummary {
-    fn apply_projection(&mut self, id: &Self::Id, event: &FundsDeposited, _: &Self::Metadata) {
-        *self.totals.entry(id.clone()).or_default() += event.amount;
+    fn apply_projection(
+        &mut self,
+        ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        event: &FundsDeposited,
+    ) {
+        *self.totals.entry(ctx.aggregate_id.clone()).or_default() += event.amount;
     }
 }
 
 impl ApplyProjection<FundsWithdrawn> for AccountSummary {
-    fn apply_projection(&mut self, id: &Self::Id, event: &FundsWithdrawn, _: &Self::Metadata) {
-        *self.totals.entry(id.clone()).or_default() -= event.amount;
+    fn apply_projection(
+        &mut self,
+        ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        event: &FundsWithdrawn,
+    ) {
+        *self.totals.entry(ctx.aggregate_id.clone()).or_default() -= event.amount;
     }
 }
 ```

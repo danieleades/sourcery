@@ -59,7 +59,7 @@ Each event produced by the command receives this metadata.
 Set metadata in the derive attribute and receive it in `ApplyProjection`:
 
 ```rust,ignore
-use sourcery::ApplyProjection;
+use sourcery::{ApplyProjection, EventContext};
 
 #[derive(Debug, Default, sourcery::Projection)]
 #[projection(metadata = EventMetadata, events(FundsDeposited))]
@@ -70,15 +70,14 @@ pub struct AuditLog {
 impl ApplyProjection<FundsDeposited> for AuditLog {
     fn apply_projection(
         &mut self,
-        aggregate_id: &Self::Id,
+        ctx: EventContext<'_, Self::Id, Self::Metadata>,
         event: &FundsDeposited,
-        meta: &Self::Metadata,
     ) {
         self.entries.push(AuditEntry {
-            timestamp: meta.timestamp,
-            user: meta.user_id.clone(),
-            correlation_id: meta.correlation_id.clone(),
-            action: format!("Deposited {} to account {}", event.amount, aggregate_id),
+            timestamp: ctx.metadata.timestamp,
+            user: ctx.metadata.user_id.clone(),
+            correlation_id: ctx.metadata.correlation_id.clone(),
+            action: format!("Deposited {} to account {}", event.amount, ctx.aggregate_id),
         });
     }
 }
@@ -115,7 +114,7 @@ repository
     .await?;
 ```
 
-Projections with `type Metadata = ()` ignore the metadata parameter.
+Projections with `type Metadata = ()` can ignore `ctx.metadata`.
 
 ## Metadata vs Event Data
 
@@ -136,11 +135,10 @@ Metadata enables tenant-scoped projections. With `type Metadata = TenantMetadata
 impl ApplyProjection<OrderPlaced> for TenantDashboard {
     fn apply_projection(
         &mut self,
-        _id: &Self::Id,
+        ctx: EventContext<'_, Self::Id, Self::Metadata>,
         event: &OrderPlaced,
-        meta: &Self::Metadata,
     ) {
-        if meta.tenant_id == self.tenant_id {
+        if ctx.metadata.tenant_id == self.tenant_id {
             self.order_count += 1;
             self.total_revenue += event.total;
         }

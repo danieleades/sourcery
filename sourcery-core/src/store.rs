@@ -212,8 +212,8 @@ pub type LoadEventsResult<Id, Pos, Data, M, E> = Result<StoredEvents<Id, Pos, Da
 ///
 /// Associated types allow stores to customise their behaviour:
 /// - `Id`: Aggregate identifier type
-/// - `Position`: Ordering strategy (`()` for stream-based, `u64` for global
-///   ordering)
+/// - `Position`: Where an event sits in its stream, which is also the stream's
+///   version (e.g., `u64`)
 /// - `Metadata`: Infrastructure metadata type (timestamps, causation tracking,
 ///   etc.)
 /// - `Data`: Serialised event payload type (e.g., `serde_json::Value` for JSON)
@@ -227,8 +227,9 @@ pub trait EventStore: Send + Sync {
 
     /// Position type used for ordering events and version checking.
     ///
-    /// Must be `Clone + PartialEq` to support optimistic concurrency.
-    /// Use `()` if ordering is not needed.
+    /// Every event in a stream must have a different position. Writes compare
+    /// positions to detect that the stream has changed since it was read, so a
+    /// type like `()`, whose values are all equal, would miss conflicts.
     type Position: Clone + PartialEq + std::fmt::Debug + Send + Sync + 'static;
 
     /// Store-specific error type.

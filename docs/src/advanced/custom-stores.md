@@ -10,11 +10,10 @@ See [Stores](../core-traits/stores.md) for the full trait definition.
 
 ### Position Type
 
-Choose based on your ordering needs:
+Positions must increase within a stream, because every write uses them to check that nobody else has written since the stream was read. Don't use `()`: all positions would be equal, so conflicting writes would go unnoticed.
 
 | Position Type | Use Case |
 |---------------|----------|
-| `()` | Unordered, append-only log |
 | `u64` / `i64` | Global sequence number |
 | `(i64, i32)` | Timestamp + sequence for distributed systems |
 
@@ -50,7 +49,7 @@ use sourcery::store::{
     CommitError, Committed, EventFilter, EventStore,
     OptimisticCommitError, StoredEvent,
 };
-use sourcery::concurrency::ConcurrencyConflict;
+use sourcery::ConcurrencyConflict;
 
 pub struct PostgresEventStore {
     pool: sqlx::PgPool,
@@ -149,7 +148,7 @@ fn load_events(&self, filters: &[EventFilter<String, i64>])
 
 ## Optimistic Concurrency
 
-For systems requiring strict ordering, add version checking:
+The repository relies on `commit_events_optimistic` to reject conflicting writes, so the check and the insert must be atomic. One way is a unique version per stream:
 
 ```sql
 ALTER TABLE events ADD COLUMN stream_version INT NOT NULL;
