@@ -293,42 +293,36 @@ async fn current_checkpoint_reports_latest() {
 }
 
 #[tokio::test]
-async fn checkpoint_for_position_resolves_exact_watermark() {
+async fn commits_return_the_checkpoint_of_their_last_event() {
     let db = TestDb::new().await;
     let store: Store<Uuid, TestMetadata> = Store::new(db.pool.clone());
     store.migrate().await.unwrap();
-
-    // No event at this position yet.
-    assert!(store.checkpoint_for_position(&1).await.unwrap().is_none());
-
     let id = Uuid::new_v4();
-    let committed = store
-        .commit_events(
+    let event = |data: &str| TestEvent {
+        data: data.to_string(),
+    };
+
+    let batch = NonEmpty::from_vec(vec![event("a"), event("b")]).unwrap();
+    let first = store
+        .commit_events("test.agg", &id, batch, &metadata())
+        .await
+        .unwrap();
+    let second = store
+        .commit_events_optimistic(
             "test.agg",
             &id,
-            NonEmpty::singleton(TestEvent {
-                data: "a".to_string(),
-            }),
+            Some(first.last_position),
+            NonEmpty::singleton(event("c")),
             &metadata(),
         )
         .await
         .unwrap();
-    let position = committed.last_position;
 
-    // The exact checkpoint carries the writing transaction's id and this
-    // position, matching what a subscription delivers for the same row.
-    let checkpoint = store
-        .checkpoint_for_position(&position)
-        .await
-        .unwrap()
-        .expect("checkpoint for committed position");
-    assert_eq!(checkpoint.position, position);
-
-    let delivered = {
-        let mut stream = store.subscribe(&event_filters(), None);
-        next_event(&mut stream).await.checkpoint
-    };
-    assert_eq!(checkpoint, delivered);
+    // They match what a subscription delivers for the same events.
+    let mut stream = store.subscribe(&event_filters(), None);
+    let _a = next_event(&mut stream).await;
+    assert_eq!(first.checkpoint, next_event(&mut stream).await.checkpoint);
+    assert_eq!(second.checkpoint, next_event(&mut stream).await.checkpoint);
 }
 
 #[tokio::test]

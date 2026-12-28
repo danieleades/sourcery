@@ -102,6 +102,9 @@ where
     Id: Clone + Eq + std::hash::Hash + Send + Sync + 'static,
     M: Clone + Send + Sync + 'static,
 {
+    // Positions are assigned and become visible in the same order, so they also
+    // work as the cursor.
+    type Checkpoint = u64;
     type Data = serde_json::Value;
     type Error = InMemoryError;
     type Id = Id;
@@ -144,7 +147,7 @@ where
         aggregate_id: &'a Self::Id,
         events: NonEmpty<E>,
         metadata: &'a Self::Metadata,
-    ) -> impl Future<Output = Result<Committed<u64>, CommitError<Self::Error>>> + Send + 'a
+    ) -> impl Future<Output = Result<Committed<u64, u64>, CommitError<Self::Error>>> + Send + 'a
     where
         E: crate::event::EventKind + serde::Serialize + Send + Sync + 'a,
         Self::Metadata: Clone,
@@ -161,7 +164,10 @@ where
             // receivers is fine)
             let _ = notify_tx.send(last_position);
             tracing::debug!(events_appended = events.len(), "events committed to stream");
-            Ok(Committed { last_position })
+            Ok(Committed {
+                last_position,
+                checkpoint: last_position,
+            })
         })();
 
         std::future::ready(result)
@@ -175,7 +181,9 @@ where
         expected_version: Option<Self::Position>,
         events: NonEmpty<E>,
         metadata: &'a Self::Metadata,
-    ) -> impl Future<Output = Result<Committed<u64>, OptimisticCommitError<u64, Self::Error>>> + Send + 'a
+    ) -> impl Future<Output = Result<Committed<u64, u64>, OptimisticCommitError<u64, Self::Error>>>
+    + Send
+    + 'a
     where
         E: crate::event::EventKind + serde::Serialize + Send + Sync + 'a,
         Self::Metadata: Clone,
@@ -210,7 +218,10 @@ where
                 events_appended = events.len(),
                 "events committed to stream (optimistic)"
             );
-            Ok(Committed { last_position })
+            Ok(Committed {
+                last_position,
+                checkpoint: last_position,
+            })
         })();
 
         std::future::ready(result)
@@ -248,8 +259,6 @@ where
     // The in-memory store assigns positions under a write lock from a single
     // global counter, so positions are already gap-free in commit order. The
     // checkpoint is therefore just the position.
-    type Checkpoint = u64;
-
     fn subscribe(
         &self,
         filters: &[EventFilter<Self::Id, Self::Position>],
@@ -359,21 +368,6 @@ where
             guard.next_position.checked_sub(1)
         };
         std::future::ready(Ok(latest))
-    }
-
-    fn checkpoint_for_position(
-        &self,
-        position: &Self::Position,
-    ) -> impl Future<Output = Result<Option<Self::Checkpoint>, Self::Error>> + Send {
-        // Checkpoint == position for the in-memory store: positions are
-        // gap-free and assigned under the write lock, so a committed position
-        // is itself a valid, exact cursor. Report `None` for positions not yet
-        // assigned.
-        let checkpoint = {
-            let guard = self.inner.read().expect("in-memory store lock poisoned");
-            (*position < guard.next_position).then_some(*position)
-        };
-        std::future::ready(Ok(checkpoint))
     }
 }
 

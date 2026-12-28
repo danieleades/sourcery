@@ -598,7 +598,7 @@ where
         loaded: Option<LoadedAggregate<A, S::Position>>,
         events: NonEmpty<A::Event>,
         metadata: &S::Metadata,
-    ) -> Result<S::Position, CommandError<A::Error, S::Position, S::Error>>
+    ) -> Result<S::Checkpoint, CommandError<A::Error, S::Position, S::Error>>
     where
         A: Aggregate + Send,
         A::Event: EventKind + Serialize + Send + Sync,
@@ -632,7 +632,7 @@ where
                 )
             });
 
-        let position = self
+        let committed = self
             .store
             .commit_events_optimistic::<A::Event>(A::KIND, id, version, events, metadata)
             .await
@@ -647,15 +647,14 @@ where
                 | OptimisticCommitError::Serialization { source: err, .. } => {
                     CommandError::Store(err)
                 }
-            })?
-            .last_position;
+            })?;
 
         if let Some(data) = snapshot {
-            let position = position.clone();
+            let position = committed.last_position;
             self.snapshots.save(id, Snapshot { position, data }).await;
         }
 
-        Ok(position)
+        Ok(committed.checkpoint)
     }
 
     /// Execute a creation command, initialising a new aggregate stream.
@@ -692,14 +691,14 @@ where
     }
 
     /// Shared body of [`create`](Self::create) and
-    /// [`create_tracked`](Self::create_tracked). Returns the committed last
-    /// position, or `None` when the command produced no events.
+    /// [`create_tracked`](Self::create_tracked). Returns the commit's
+    /// checkpoint, or `None` when the command produced no events.
     async fn create_committed<A, Cmd>(
         &self,
         id: &S::Id,
         command: &Cmd,
         metadata: &S::Metadata,
-    ) -> Result<Option<S::Position>, CommandError<A::Error, S::Position, S::Error>>
+    ) -> Result<Option<S::Checkpoint>, CommandError<A::Error, S::Position, S::Error>>
     where
         A: Aggregate + HandleCreate<Cmd> + Send,
         A::Event: EventKind + Serialize + Send + Sync,
@@ -752,14 +751,14 @@ where
     }
 
     /// Shared body of [`update`](Self::update) and
-    /// [`update_tracked`](Self::update_tracked). Returns the committed last
-    /// position, or `None` when the command produced no events.
+    /// [`update_tracked`](Self::update_tracked). Returns the commit's
+    /// checkpoint, or `None` when the command produced no events.
     async fn update_committed<A, Cmd>(
         &self,
         id: &S::Id,
         command: &Cmd,
         metadata: &S::Metadata,
-    ) -> Result<Option<S::Position>, CommandError<A::Error, S::Position, S::Error>>
+    ) -> Result<Option<S::Checkpoint>, CommandError<A::Error, S::Position, S::Error>>
     where
         A: Aggregate + Handle<Cmd> + Send,
         A::Event: ProjectionEvent + EventKind + Serialize + Send + Sync,
@@ -823,14 +822,14 @@ where
     }
 
     /// Shared body of [`upsert`](Self::upsert) and
-    /// [`upsert_tracked`](Self::upsert_tracked). Returns the committed last
-    /// position, or `None` when the command produced no events.
+    /// [`upsert_tracked`](Self::upsert_tracked). Returns the commit's
+    /// checkpoint, or `None` when the command produced no events.
     async fn upsert_committed<A, Cmd>(
         &self,
         id: &S::Id,
         command: &Cmd,
         metadata: &S::Metadata,
-    ) -> Result<Option<S::Position>, CommandError<A::Error, S::Position, S::Error>>
+    ) -> Result<Option<S::Checkpoint>, CommandError<A::Error, S::Position, S::Error>>
     where
         A: Aggregate + Handle<Cmd> + HandleCreate<Cmd> + Send,
         A::Event: ProjectionEvent + EventKind + Serialize + Send + Sync,
@@ -880,7 +879,7 @@ where
     /// covers only [settled](CheckpointedEvents::settled) events, so an event
     /// from a transaction still in flight is picked up by a later load rather
     /// than skipped. Snapshots are therefore keyed by
-    /// [`Checkpoint`](SubscribableStore::Checkpoint), not by position, and
+    /// [`Checkpoint`](EventStore::Checkpoint), not by position, and
     /// events are applied in checkpoint order, as in a subscription.
     ///
     /// The projection snapshot store is supplied explicitly and is independent
@@ -1046,8 +1045,7 @@ where
     /// # Errors
     ///
     /// Returns [`CommandError`] on the same conditions as
-    /// [`update`](Self::update), or [`CommandError::Store`] if the commit's
-    /// checkpoint cannot be resolved.
+    /// [`update`](Self::update).
     #[allow(clippy::manual_async_fn, clippy::type_complexity)] // see `create`
     pub fn update_tracked<'a, A, Cmd>(
         &'a self,
@@ -1072,10 +1070,10 @@ where
     {
         async move {
             let key = id.to_key();
-            let position = self
+            let checkpoint = self
                 .update_committed::<A, Cmd>(&key, command, metadata)
                 .await?;
-            self.token_for(position).await.map_err(CommandError::Store)
+            Ok(checkpoint.map(ConsistencyToken::new))
         }
     }
 
@@ -1089,8 +1087,7 @@ where
     /// # Errors
     ///
     /// Returns [`CommandError`] on the same conditions as
-    /// [`upsert`](Self::upsert), or [`CommandError::Store`] if the commit's
-    /// checkpoint cannot be resolved.
+    /// [`upsert`](Self::upsert).
     #[allow(clippy::manual_async_fn, clippy::type_complexity)] // see `create`
     pub fn upsert_tracked<'a, A, Cmd>(
         &'a self,
@@ -1115,10 +1112,10 @@ where
     {
         async move {
             let key = id.to_key();
-            let position = self
+            let checkpoint = self
                 .upsert_committed::<A, Cmd>(&key, command, metadata)
                 .await?;
-            self.token_for(position).await.map_err(CommandError::Store)
+            Ok(checkpoint.map(ConsistencyToken::new))
         }
     }
 
@@ -1132,8 +1129,7 @@ where
     /// # Errors
     ///
     /// Returns [`CommandError`] on the same conditions as
-    /// [`create`](Self::create), or [`CommandError::Store`] if the commit's
-    /// checkpoint cannot be resolved.
+    /// [`create`](Self::create).
     #[allow(clippy::manual_async_fn, clippy::type_complexity)] // see `create`
     pub fn create_tracked<'a, A, Cmd>(
         &'a self,
@@ -1158,31 +1154,11 @@ where
     {
         async move {
             let key = id.to_key();
-            let position = self
+            let checkpoint = self
                 .create_committed::<A, Cmd>(&key, command, metadata)
                 .await?;
-            self.token_for(position).await.map_err(CommandError::Store)
+            Ok(checkpoint.map(ConsistencyToken::new))
         }
-    }
-
-    /// Resolve the exact [`ConsistencyToken`] for a just-committed position,
-    /// or `None` when no events were committed.
-    async fn token_for(
-        &self,
-        position: Option<S::Position>,
-    ) -> Result<Option<ConsistencyToken<S::Checkpoint>>, S::Error>
-    where
-        S: SubscribableStore,
-        M: Sync,
-    {
-        let Some(position) = position else {
-            return Ok(None);
-        };
-        Ok(self
-            .store
-            .checkpoint_for_position(&position)
-            .await?
-            .map(ConsistencyToken::new))
     }
 
     /// Mint a global read-your-writes [`ConsistencyToken`] capturing the log's

@@ -27,7 +27,7 @@ use sourcery_core::{
 };
 use sqlx::{PgPool, Postgres, QueryBuilder, Row};
 
-use crate::wakeup::Wakeups;
+use crate::{subscription::Watermark, wakeup::Wakeups};
 
 /// Error type for `PostgreSQL` event store operations.
 #[derive(Debug, thiserror::Error)]
@@ -262,8 +262,8 @@ async fn lock_stream(
 /// Shared tail of both commit paths: insert the prepared events, advance the
 /// stream's `last_position`, commit the transaction, and wake subscribers.
 ///
-/// Takes ownership of `tx` and commits it. Returns the position of the last
-/// event written.
+/// Takes ownership of `tx` and commits it. Returns the position and checkpoint
+/// of the last event written.
 async fn append_events_and_commit<Id, M>(
     mut tx: sqlx::Transaction<'_, Postgres>,
     aggregate_kind: &str,
@@ -271,7 +271,7 @@ async fn append_events_and_commit<Id, M>(
     prepared: Vec<(String, serde_json::Value)>,
     metadata: &M,
     wakeups: &Arc<Wakeups>,
-) -> Result<i64, Error>
+) -> Result<Committed<i64, Watermark>, Error>
 where
     Id: Display + Sync,
     M: Serialize + Sync,
@@ -287,10 +287,10 @@ where
         b.push_bind(sqlx::types::Json(data));
         b.push_bind(sqlx::types::Json(metadata));
     });
-    qb.push(" RETURNING position");
+    qb.push(" RETURNING xid, position");
 
-    let rows: Vec<i64> = qb.build_query_scalar().fetch_all(&mut *tx).await?;
-    let last_position = *rows.last().ok_or(Error::MissingReturnedPosition)?;
+    let rows: Vec<(i64, i64)> = qb.build_query_as().fetch_all(&mut *tx).await?;
+    let &(xid, last_position) = rows.last().ok_or(Error::MissingReturnedPosition)?;
 
     sqlx::query(
         r"
@@ -307,7 +307,13 @@ where
 
     tx.commit().await?;
     wakeups.announce();
-    Ok(last_position)
+    Ok(Committed {
+        last_position,
+        checkpoint: Watermark {
+            xid,
+            position: last_position,
+        },
+    })
 }
 
 impl<Id, M> EventStore for Store<Id, M>
@@ -316,6 +322,7 @@ where
     <Id as FromStr>::Err: std::error::Error + Send + Sync + 'static,
     M: Serialize + DeserializeOwned + Clone + Send + Sync + 'static,
 {
+    type Checkpoint = Watermark;
     type Data = serde_json::Value;
     type Error = Error;
     type Id = Id;
@@ -363,7 +370,7 @@ where
         aggregate_id: &'a Self::Id,
         events: NonEmpty<E>,
         metadata: &'a Self::Metadata,
-    ) -> Result<Committed<i64>, CommitError<Self::Error>>
+    ) -> Result<Committed<i64, Watermark>, CommitError<Self::Error>>
     where
         E: sourcery_core::event::EventKind + serde::Serialize + Send + Sync + 'a,
         Self::Metadata: Clone,
@@ -381,7 +388,7 @@ where
             .await
             .map_err(CommitError::Store)?;
 
-        let last_position = append_events_and_commit(
+        let committed = append_events_and_commit(
             tx,
             aggregate_kind,
             aggregate_id,
@@ -392,7 +399,7 @@ where
         .await
         .map_err(CommitError::Store)?;
 
-        Ok(Committed { last_position })
+        Ok(committed)
     }
 
     #[tracing::instrument(
@@ -411,7 +418,7 @@ where
         expected_version: Option<Self::Position>,
         events: NonEmpty<E>,
         metadata: &'a Self::Metadata,
-    ) -> Result<Committed<i64>, OptimisticCommitError<i64, Self::Error>>
+    ) -> Result<Committed<i64, Watermark>, OptimisticCommitError<i64, Self::Error>>
     where
         E: sourcery_core::event::EventKind + serde::Serialize + Send + Sync + 'a,
         Self::Metadata: Clone,
@@ -436,7 +443,7 @@ where
             }));
         }
 
-        let last_position = append_events_and_commit(
+        let committed = append_events_and_commit(
             tx,
             aggregate_kind,
             aggregate_id,
@@ -447,7 +454,7 @@ where
         .await
         .map_err(OptimisticCommitError::Store)?;
 
-        Ok(Committed { last_position })
+        Ok(committed)
     }
 
     #[allow(clippy::type_complexity)]

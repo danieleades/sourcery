@@ -59,7 +59,7 @@ type EventOf<S> = StoredEvent<
     <S as EventStore>::Metadata,
 >;
 
-/// A stored event paired with the [`Checkpoint`](SubscribableStore::Checkpoint)
+/// A stored event paired with the [`Checkpoint`](EventStore::Checkpoint)
 /// that marks its place in the commit-ordered delivery stream.
 ///
 /// The `event` is the ordinary [`StoredEvent`]; the `checkpoint` is the opaque,
@@ -117,7 +117,7 @@ pub enum Delivery<S: SubscribableStore + ?Sized> {
 /// the write — turning an eventually-consistent projection into a monotonic,
 /// read-your-writes one on demand.
 ///
-/// The token wraps a store's [`Checkpoint`](SubscribableStore::Checkpoint), so
+/// The token wraps a store's [`Checkpoint`](EventStore::Checkpoint), so
 /// it inherits the checkpoint's total order. To await several writes at once,
 /// keep the largest (`tokens.into_iter().max()`). It is [`Serialize`]/
 /// [`DeserializeOwned`] so it can be returned to a client and presented on a
@@ -175,7 +175,7 @@ pub enum AwaitError {
 /// `tokio::sync::broadcast`; a `PostgreSQL` implementation uses `LISTEN/NOTIFY`
 /// plus transaction-id stability gating.
 ///
-/// Subscription delivery order comes from [`Checkpoint`](Self::Checkpoint), not
+/// Subscription delivery order comes from [`Checkpoint`](EventStore::Checkpoint), not
 /// from [`EventStore::Position`], so a store with per-stream (or `()`)
 /// positions can still be subscribable.
 ///
@@ -185,19 +185,10 @@ pub enum AwaitError {
 /// the per-stream version assigned at write time; it is dense per stream but
 /// not a safe global subscription cursor on stores where positions become
 /// visible out of assignment order (e.g. `BIGSERIAL` under concurrent commits).
-/// [`Checkpoint`](Self::Checkpoint) is a store-defined, opaque, ordered cursor
+/// [`Checkpoint`](EventStore::Checkpoint) is a store-defined, opaque, ordered cursor
 /// that advances in *delivery* order and is gap-free for resumption.
 // ANCHOR: subscribable_store_trait
 pub trait SubscribableStore: EventStore {
-    /// Opaque, ordered cursor into the commit-ordered delivery stream.
-    ///
-    /// The store guarantees that checkpoints emitted by [`subscribe`] are
-    /// strictly increasing in delivery order, so a subscriber can deduplicate
-    /// and resume using a single `Checkpoint` value.
-    ///
-    /// [`subscribe`]: Self::subscribe
-    type Checkpoint: Clone + Ord + Send + Sync + Serialize + DeserializeOwned + 'static;
-
     /// Subscribe to events matching the given filters.
     ///
     /// Returns a stream that:
@@ -209,7 +200,7 @@ pub trait SubscribableStore: EventStore {
     ///
     /// **Delivery guarantee**: matching events ([`Delivery::Event`]) are
     /// delivered at-least-once in strictly increasing
-    /// [`Checkpoint`](Self::Checkpoint) order. The stream may yield duplicate
+    /// [`Checkpoint`](EventStore::Checkpoint) order. The stream may yield duplicate
     /// events during the catch-up-to-live transition; the subscription loop
     /// deduplicates by checkpoint.
     ///
@@ -256,7 +247,7 @@ pub trait SubscribableStore: EventStore {
         filters: &[EventFilter<Self::Id, Self::Position>],
     ) -> impl Future<Output = Result<Option<Self::Checkpoint>, Self::Error>> + Send;
 
-    /// The latest committed [`Checkpoint`](Self::Checkpoint) across *all*
+    /// The latest committed [`Checkpoint`](EventStore::Checkpoint) across *all*
     /// events, ignoring filters; `None` when the store is empty.
     ///
     /// This mints a global, projection-independent read-your-writes token: call
@@ -276,23 +267,6 @@ pub trait SubscribableStore: EventStore {
     /// Returns a store-specific error when the query fails.
     fn latest_checkpoint(
         &self,
-    ) -> impl Future<Output = Result<Option<Self::Checkpoint>, Self::Error>> + Send;
-
-    /// Resolve the exact [`Checkpoint`](Self::Checkpoint) of the event
-    /// committed at `position` (the `last_position` returned by a commit).
-    ///
-    /// This mints an *exact* read-your-writes token bound to a specific write,
-    /// tighter than [`latest_checkpoint`](Self::latest_checkpoint): it names
-    /// precisely the caller's commit rather than the global head, so a
-    /// subscriber awaiting it never blocks on unrelated concurrent writes.
-    /// Returns `None` when no event exists at `position`.
-    ///
-    /// # Errors
-    ///
-    /// Returns a store-specific error when the query fails.
-    fn checkpoint_for_position(
-        &self,
-        position: &Self::Position,
     ) -> impl Future<Output = Result<Option<Self::Checkpoint>, Self::Error>> + Send;
 }
 // ANCHOR_END: subscribable_store_trait
