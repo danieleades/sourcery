@@ -754,12 +754,13 @@ where
     ) -> impl Future<Output = Result<RunEventOutcome, Self::Error>> + Send + 'a;
 
     /// Persist progress if the snapshot policy says so. Called after each
-    /// successful event and once more on shutdown. Strategies decide whether
-    /// persistence failures are fatal.
+    /// successful event, and once more on shutdown without `stop_rx`.
+    /// Strategies decide whether to retry a failure, and whether it is fatal.
     fn persist<'a>(
         &'a mut self,
         checkpoint: &'a S::Checkpoint,
-    ) -> impl Future<Output = Result<(), Self::Error>> + Send + 'a;
+        stop_rx: Option<&'a mut tokio::sync::oneshot::Receiver<()>>,
+    ) -> impl Future<Output = Result<RunEventOutcome, Self::Error>> + Send + 'a;
 }
 
 /// Shared background runner for catch-up + live subscriptions.
@@ -825,7 +826,7 @@ where
         }
 
         if let Some(checkpoint) = &self.last_checkpoint {
-            self.strategy.persist(checkpoint).await?;
+            self.strategy.persist(checkpoint, None).await?;
         }
         Ok(())
     }
@@ -867,7 +868,10 @@ where
         };
 
         self.last_checkpoint = Some(checkpoint.clone());
-        self.strategy.persist(&checkpoint).await?;
+        let outcome = self.strategy.persist(&checkpoint, Some(stop_rx)).await?;
+        if matches!(outcome, RunEventOutcome::Stop) {
+            return Ok(RunEventOutcome::Stop);
+        }
 
         advance_observed(&mut self.observed, &self.progress_tx, checkpoint);
 
@@ -940,7 +944,8 @@ where
     fn persist<'a>(
         &'a mut self,
         checkpoint: &'a S::Checkpoint,
-    ) -> impl Future<Output = Result<(), Self::Error>> + Send + 'a {
+        _stop_rx: Option<&'a mut tokio::sync::oneshot::Receiver<()>>,
+    ) -> impl Future<Output = Result<RunEventOutcome, Self::Error>> + Send + 'a {
         async move {
             let snapshot = Snapshot {
                 position: checkpoint.clone(),
@@ -960,7 +965,7 @@ where
             {
                 tracing::warn!(%error, "failed to store projection snapshot");
             }
-            Ok(())
+            Ok(RunEventOutcome::Processed)
         }
     }
 }
