@@ -1,62 +1,13 @@
-//! Compile-time concurrency strategy selection.
-//!
-//! This module provides marker types for choosing between optimistic
-//! (version-checked) and unchecked (last-writer-wins) concurrency control at
-//! the type level.
-//!
-//! # Example
-//!
-//! ```ignore
-//! // Default: optimistic concurrency (safe)
-//! let repo = Repository::new(store);
-//!
-//! // Opt-out for single-writer scenarios
-//! let repo = Repository::new(store).without_concurrency_checking();
-//! ```
+//! Optimistic concurrency conflicts.
 
 use std::fmt;
 
 use thiserror::Error;
 
-/// No version checking - last writer wins.
-///
-/// Events are appended without checking whether other events were added
-/// since loading. Suitable for single-writer scenarios or when conflicts
-/// are acceptable.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Unchecked;
-
-/// Optimistic concurrency control - version checked on every write.
-///
-/// This is the default concurrency strategy for
-/// [`Repository`](crate::repository::Repository). With this strategy, the
-/// repository tracks the stream version when loading an aggregate and verifies
-/// it hasn't changed before appending new events. If the version changed
-/// (another writer appended events), the operation fails with a
-/// [`ConcurrencyConflict`] error.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Optimistic;
-
-/// Sealed trait for concurrency strategy markers.
-///
-/// This trait cannot be implemented outside this crate, ensuring only
-/// [`Unchecked`] and [`Optimistic`] can be used as concurrency strategies.
-pub trait ConcurrencyStrategy: private::Sealed + Default + Send + Sync {}
-
-impl ConcurrencyStrategy for Unchecked {}
-
-impl ConcurrencyStrategy for Optimistic {}
-
-mod private {
-    pub trait Sealed {}
-    impl Sealed for super::Unchecked {}
-    impl Sealed for super::Optimistic {}
-}
-
 /// Error indicating a concurrency conflict during append.
 ///
-/// This error is returned when using [`Optimistic`] concurrency and another
-/// writer has appended events to the stream since we loaded the aggregate.
+/// Returned when another writer has appended events to the stream since the
+/// aggregate was loaded.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error("{}", format_conflict(.expected.as_ref(), .actual.as_ref()))]
 pub struct ConcurrencyConflict<Pos: fmt::Debug> {

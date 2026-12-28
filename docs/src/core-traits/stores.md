@@ -36,10 +36,10 @@ use nonempty::NonEmpty;
 
 let events = NonEmpty::singleton(my_event);
 
-// Unchecked (last-writer-wins)
+// Append without a version check (the repository never does this)
 store.commit_events("account", &account_id, events.clone(), &metadata).await?;
 
-// Optimistic concurrency
+// Append only if the stream is still at the expected version
 store
     .commit_events_optimistic("account", &account_id, Some(expected_version), events, &metadata)
     .await?;

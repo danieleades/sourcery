@@ -61,7 +61,6 @@ use thiserror::Error;
 
 use crate::{
     aggregate::{Aggregate, Handle, HandleCreate},
-    concurrency::ConcurrencyStrategy,
     repository::Repository,
     store::{CommitError, EventStore},
 };
@@ -114,10 +113,9 @@ pub trait StoreAccess {
     fn store(&self) -> &Self::Store;
 }
 
-impl<S, C, M> StoreAccess for Repository<S, C, M>
+impl<S, M> StoreAccess for Repository<S, M>
 where
     S: EventStore,
-    C: ConcurrencyStrategy,
 {
     type Store = S;
 

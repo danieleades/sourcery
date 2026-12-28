@@ -90,7 +90,7 @@ async fn main() -> Result<(), DynError> {
     happy_path(&repo, &reactor, &catalogue).await?;
     out_of_stock(&repo, &reactor, &catalogue).await?;
     payment_failure(&repo, &reactor, &catalogue).await?;
-    unchecked_replenishment(&repo, &catalogue).await?;
+    replenish(&repo, &catalogue).await?;
     demonstrate_event_versioning()?;
 
     print_reports(&repo, &subscription, &catalogue).await?;
@@ -253,22 +253,17 @@ async fn payment_failure(
     Ok(())
 }
 
-/// Replenish stock through an unchecked (last-writer-wins) repository view.
-///
-/// Restocking is naturally idempotent and never conflicts with itself, so it
-/// has no need for version checking. Deriving an `Unchecked` view from the same
-/// store keeps the configured snapshots while skipping the optimistic guard.
-async fn unchecked_replenishment(repo: &AppRepo, catalogue: &Catalogue) -> Result<(), DynError> {
-    println!("\n== replenishment (unchecked) ==");
-    let unchecked = repo.clone().without_concurrency_checking();
-    unchecked
-        .update::<Product, Replenish>(
-            &catalogue.gadget,
-            &Replenish { quantity: 20 },
-            &RequestContext::new("warehouse"),
-        )
-        .await?;
-    println!("[replenish] added 20 gadgets without a version check");
+/// Replenish stock, retrying if another writer touches the product meanwhile.
+async fn replenish(repo: &AppRepo, catalogue: &Catalogue) -> Result<(), DynError> {
+    println!("\n== replenishment ==");
+    repo.update_with_retry::<Product, Replenish>(
+        &catalogue.gadget,
+        &Replenish { quantity: 20 },
+        &RequestContext::new("warehouse"),
+        3,
+    )
+    .await?;
+    println!("[replenish] added 20 gadgets");
     Ok(())
 }
 

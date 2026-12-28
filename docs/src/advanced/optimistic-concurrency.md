@@ -6,38 +6,18 @@ the stream version hasn't changed between loading the aggregate and committing n
 
 ## Default Behaviour
 
-By default, repositories use **optimistic concurrency**—version checking is performed on every write. This is the safe default for production systems.
+Version checking is performed on every write, and cannot be turned off.
 
 ```rust,ignore
 use sourcery::{Repository, store::inmemory};
 
 let store: inmemory::Store<String, ()> = inmemory::Store::new();
-let repo = Repository::new(store); // Optimistic concurrency enabled
+let repo = Repository::new(store);
 ```
-
-The concurrency strategy is encoded in the type system, so you get compile-time guarantees about which error types you need to handle.
-
-## Disabling Concurrency Checking
-
-For single-writer scenarios where concurrency checking is unnecessary, you can opt out:
-
-```rust,ignore
-let mut repo = Repository::new(store)
-    .without_concurrency_checking();
-```
-
-This returns a `Repository<S, Unchecked>` which uses last-writer-wins semantics.
 
 ## Error Types
 
-The two concurrency strategies use different error types:
-
-| Strategy | Error Type | Includes Concurrency Variant? |
-|----------|------------|-------------------------------|
-| `Optimistic` (default) | `CommandError` | Yes |
-| `Unchecked` | `CommandError` | No (Concurrency = `Infallible`) |
-
-When using optimistic concurrency, `update` returns
+`update` returns
 `CommandError::Concurrency(conflict)` if the stream version changed between
 loading and committing:
 
@@ -86,19 +66,11 @@ against the current aggregate state.
 `max_retries` controls how many *retries after the first attempt* are allowed, so the
 operation is attempted up to `max_retries + 1` times total.
 
-## When to Use Optimistic Concurrency
+## Commands That Always Apply
 
-**Use optimistic concurrency when:**
-
-- Multiple writers might modify the same aggregate simultaneously
-- Business rules depend on current state (e.g., balance checks, inventory limits)
-- Data integrity is more important than write throughput
-
-**Consider last-writer-wins when:**
-
-- Aggregates are rarely modified concurrently
-- Events are append-only without state-dependent validation
-- You have a single writer per aggregate (e.g., actor-per-entity pattern)
+Some commands don't depend on current state, such as adding stock. They can still
+conflict with another writer, so use `update_with_retry` for them too, with enough
+retries for the contention you expect.
 
 ## How It Works
 
