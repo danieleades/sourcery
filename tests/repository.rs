@@ -1084,6 +1084,26 @@ async fn update_with_retry_retries_on_concurrency_conflict() {
     );
 }
 
+/// The futures must be `Send`, as for other commands.
+#[tokio::test]
+async fn tracked_commands_can_be_spawned() {
+    let repo = Repository::new(inmemory::Store::<String, ()>::new());
+    let add = AddValue { amount: 1 };
+
+    let tokens = tokio::spawn(async move {
+        let (a, b) = ("a".to_string(), "b".to_string());
+        [
+            repo.create_tracked::<Counter, _>(&a, &add, &()).await,
+            repo.update_tracked::<Counter, _>(&a, &add, &()).await,
+            repo.upsert_tracked::<Counter, _>(&b, &add, &()).await,
+        ]
+    })
+    .await
+    .unwrap();
+
+    assert!(tokens.iter().all(|token| matches!(token, Ok(Some(_)))));
+}
+
 #[tokio::test]
 async fn snapshot_store_failure_does_not_fail_a_committed_command() {
     let repo = Repository::new(inmemory::Store::new())
