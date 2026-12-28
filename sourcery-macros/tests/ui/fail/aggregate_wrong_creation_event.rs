@@ -27,7 +27,6 @@ impl DomainEvent for FundsDeposited {
 #[derive(Aggregate)]
 #[aggregate(
     id = String,
-    error = String,
     events(AccountOpened, FundsDeposited),
     create(AccountOpened)
 )]

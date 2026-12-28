@@ -47,7 +47,7 @@ pub struct RestockItem {
 // =============================================================================
 
 #[derive(Default, Serialize, Deserialize, sourcery::Aggregate)]
-#[aggregate(id = String, error = InventoryError, events(ItemReserved, ItemRestocked), create(ItemRestocked))]
+#[aggregate(id = String, events(ItemReserved, ItemRestocked), create(ItemRestocked))]
 pub struct InventoryItem {
     available: u32,
 }
@@ -79,7 +79,7 @@ impl Apply<ItemRestocked> for InventoryItem {
 }
 
 impl Handle<ReserveItem> for InventoryItem {
-    type HandleError = Self::Error;
+    type Error = InventoryError;
 
     fn handle(&self, cmd: &ReserveItem) -> Result<Vec<Self::Event>, Self::Error> {
         if cmd.quantity > self.available {
@@ -98,7 +98,7 @@ impl Handle<ReserveItem> for InventoryItem {
 }
 
 impl Handle<RestockItem> for InventoryItem {
-    type HandleError = Self::Error;
+    type Error = !;
 
     fn handle(&self, cmd: &RestockItem) -> Result<Vec<Self::Event>, Self::Error> {
         Ok(vec![
@@ -111,9 +111,9 @@ impl Handle<RestockItem> for InventoryItem {
 }
 
 impl HandleCreate<RestockItem> for InventoryItem {
-    type HandleCreateError = Self::Error;
+    type Error = !;
 
-    fn handle_create(cmd: &RestockItem) -> Result<Created<Self>, Self::HandleCreateError> {
+    fn handle_create(cmd: &RestockItem) -> Result<Created<Self>, Self::Error> {
         Ok(Created::new(ItemRestocked {
             quantity: cmd.quantity,
         }))
@@ -140,8 +140,8 @@ async fn part1_basic_usage() -> Result<(OptimisticRepo, String), Box<dyn std::er
 
     // Initialize inventory
     println!("1. Restocking item with 100 units...");
-    repo.create::<InventoryItem>(&item_id, &RestockItem { quantity: 100 }, &())
-        .execute()
+    repo.create::<InventoryItem>(&item_id, &())
+        .execute(&RestockItem { quantity: 100 })
         .await?;
 
     let item: InventoryItem = repo
@@ -152,8 +152,8 @@ async fn part1_basic_usage() -> Result<(OptimisticRepo, String), Box<dyn std::er
 
     // Normal reservation (no conflict)
     println!("2. Reserving 30 units (no concurrent modification)...");
-    repo.update::<InventoryItem>(&item_id, &ReserveItem { quantity: 30 }, &())
-        .execute()
+    repo.update::<InventoryItem>(&item_id, &())
+        .execute(&ReserveItem { quantity: 30 })
         .await?;
 
     let item: InventoryItem = repo
@@ -192,8 +192,8 @@ async fn part2_conflict_detection(
     // state The conflict would only occur if we had pre-loaded state before the
     // concurrent modification
     println!("4. Reserving 10 more units (loads fresh state, so no conflict)...");
-    repo.update::<InventoryItem>(item_id, &ReserveItem { quantity: 10 }, &())
-        .execute()
+    repo.update::<InventoryItem>(item_id, &())
+        .execute(&ReserveItem { quantity: 10 })
         .await?;
 
     let item: InventoryItem = repo.load(item_id).await?.expect("item exists");
@@ -215,8 +215,8 @@ async fn part3_retry_pattern() -> Result<(OptimisticRepo, String), Box<dyn std::
     let item_id = "SKU-002".to_string();
 
     // Initialize
-    repo.create::<InventoryItem>(&item_id, &RestockItem { quantity: 50 }, &())
-        .execute()
+    repo.create::<InventoryItem>(&item_id, &())
+        .execute(&RestockItem { quantity: 50 })
         .await?;
     println!("5. Initialized SKU-002 with 50 units");
 
@@ -229,9 +229,9 @@ async fn part3_retry_pattern() -> Result<(OptimisticRepo, String), Box<dyn std::
     // Ask for conflicts to be retried.
     // This automatically reloads and retries on ConcurrencyConflict errors.
     println!("\n6. Attempting to reserve 10 units with retry_conflicts...");
-    repo.update::<InventoryItem>(&item_id, &ReserveItem { quantity: 10 }, &())
+    repo.update::<InventoryItem>(&item_id, &())
         .retry_conflicts(3)
-        .execute()
+        .execute(&ReserveItem { quantity: 10 })
         .await?;
     println!("   Succeeded");
 
@@ -251,9 +251,12 @@ async fn part4_business_rules(repo: &OptimisticRepo, item_id: &String) {
     println!("PART 4: Business rules with optimistic concurrency\n");
 
     println!("7. Attempting to reserve 40 units (should fail - only 35 available)...");
-    let result = repo.update::<InventoryItem>(item_id, &ReserveItem { quantity: 40 }, &());
+    let result = repo
+        .update::<InventoryItem>(item_id, &())
+        .execute(&ReserveItem { quantity: 40 })
+        .await;
 
-    match result.execute().await {
+    match result {
         Err(CommandError::Aggregate(InventoryError::InsufficientStock {
             requested,
             available,

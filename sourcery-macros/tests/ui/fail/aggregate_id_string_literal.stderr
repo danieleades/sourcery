@@ -1,5 +1,5 @@
 error: Unsupported shape `expected `key = Type``
-  --> tests/ui/fail/aggregate_id_string_literal.rs:23:13
+  --> tests/ui/fail/aggregate_id_string_literal.rs:21:13
    |
-23 | #[aggregate(id = "String", error = AggregateError, events(FundsDeposited))]
+21 | #[aggregate(id = "String", events(FundsDeposited))]
    |             ^^

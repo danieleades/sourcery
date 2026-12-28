@@ -42,19 +42,15 @@ async fn settle(reactor: &reactor::Handle<u64, AppError>, token: Option<Consiste
 }
 
 async fn list_product(repo: &AppRepo, id: ProductId, stock: u32, price: u64) {
-    repo.create::<Product>(
-        &id,
-        &ListProduct {
+    repo.create::<Product>(&id, &RequestContext::new("test"))
+        .execute(&ListProduct {
             sku: format!("SKU-{id}"),
             name: "Item".to_string(),
             initial_stock: stock,
             unit_price_cents: price,
-        },
-        &RequestContext::new("test"),
-    )
-    .execute()
-    .await
-    .expect("product listed");
+        })
+        .await
+        .expect("product listed");
 }
 
 async fn place_order(
@@ -63,18 +59,14 @@ async fn place_order(
     customer: &CustomerId,
     lines: Vec<OrderLine>,
 ) -> Option<ConsistencyToken<u64>> {
-    repo.create::<Order>(
-        &order,
-        &PlaceOrder {
+    repo.create::<Order>(&order, &RequestContext::new("test"))
+        .tracked()
+        .execute(&PlaceOrder {
             customer_id: customer.clone(),
             lines,
-        },
-        &RequestContext::new("test"),
-    )
-    .tracked()
-    .execute()
-    .await
-    .expect("order placed")
+        })
+        .await
+        .expect("order placed")
 }
 
 #[tokio::test]
@@ -112,9 +104,9 @@ async fn happy_path_reserves_authorizes_captures_and_confirms() {
     // Capture the payment; the coordinator confirms and commits the
     // reservation.
     let captured = repo
-        .update::<Payment>(&payment_id, &Capture, &RequestContext::new("gateway"))
+        .update::<Payment>(&payment_id, &RequestContext::new("gateway"))
         .tracked()
-        .execute()
+        .execute(&Capture)
         .await
         .unwrap();
     settle(&reactor, captured).await;

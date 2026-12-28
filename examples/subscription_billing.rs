@@ -63,7 +63,6 @@ pub enum SubscriptionError {
 #[derive(Default, Serialize, Deserialize, Aggregate)]
 #[aggregate(
     id = String,
-    error = SubscriptionError,
     events(SubscriptionStarted, SubscriptionCancelled),
     create(SubscriptionStarted),
     kind = "subscription"
@@ -131,7 +130,7 @@ pub struct CancelSubscription {
 
 // Handle<C> implementations for each command
 impl Handle<StartSubscription> for Subscription {
-    type HandleError = Self::Error;
+    type Error = SubscriptionError;
 
     fn handle(&self, command: &StartSubscription) -> Result<Vec<Self::Event>, Self::Error> {
         if self.status == SubscriptionStatus::Active {
@@ -151,11 +150,9 @@ impl Handle<StartSubscription> for Subscription {
 }
 
 impl HandleCreate<StartSubscription> for Subscription {
-    type HandleCreateError = Self::Error;
+    type Error = !;
 
-    fn handle_create(
-        command: &StartSubscription,
-    ) -> Result<Created<Self>, Self::HandleCreateError> {
+    fn handle_create(command: &StartSubscription) -> Result<Created<Self>, Self::Error> {
         Ok(Created::new(SubscriptionStarted {
             plan_name: command.plan_name.clone(),
             activated_at: command.activated_at.clone(),
@@ -164,7 +161,7 @@ impl HandleCreate<StartSubscription> for Subscription {
 }
 
 impl Handle<CancelSubscription> for Subscription {
-    type HandleError = Self::Error;
+    type Error = SubscriptionError;
 
     fn handle(&self, command: &CancelSubscription) -> Result<Vec<Self::Event>, Self::Error> {
         if self.status != SubscriptionStatus::Active {
@@ -224,7 +221,6 @@ pub enum InvoiceError {
 #[derive(Default, Serialize, Deserialize, Aggregate)]
 #[aggregate(
     id = String,
-    error = InvoiceError,
     events(InvoiceIssued, PaymentRecorded, InvoiceSettled),
     create(InvoiceIssued),
     kind = "invoice"
@@ -303,7 +299,7 @@ pub struct RecordPayment {
 
 // Handle<C> implementations for each command
 impl Handle<IssueInvoice> for Invoice {
-    type HandleError = Self::Error;
+    type Error = InvoiceError;
 
     fn handle(&self, command: &IssueInvoice) -> Result<Vec<Self::Event>, Self::Error> {
         if self.issued {
@@ -324,9 +320,9 @@ impl Handle<IssueInvoice> for Invoice {
 }
 
 impl HandleCreate<IssueInvoice> for Invoice {
-    type HandleCreateError = Self::Error;
+    type Error = InvoiceError;
 
-    fn handle_create(command: &IssueInvoice) -> Result<Created<Self>, Self::HandleCreateError> {
+    fn handle_create(command: &IssueInvoice) -> Result<Created<Self>, Self::Error> {
         if command.amount_cents <= 0 {
             return Err(InvoiceError::AmountNotPositive);
         }
@@ -339,7 +335,7 @@ impl HandleCreate<IssueInvoice> for Invoice {
 }
 
 impl Handle<RecordPayment> for Invoice {
-    type HandleError = Self::Error;
+    type Error = InvoiceError;
 
     fn handle(&self, command: &RecordPayment) -> Result<Vec<Self::Event>, Self::Error> {
         if !self.issued {
@@ -542,17 +538,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let token = repository
         .create::<Subscription>(
             &customer_id,
-            &StartSubscription {
-                plan_name: "Pro Annual".into(),
-                activated_at: "2024-10-01".into(),
-            },
             &EventMetadata {
                 correlation_id: subscription_corr.clone(),
                 user_id: "crm-system".to_owned(),
             },
         )
         .tracked()
-        .execute()
+        .execute(&StartSubscription {
+            plan_name: "Pro Annual".into(),
+            activated_at: "2024-10-01".into(),
+        })
         .await?;
     print_dashboard(&subscription.read_after(token).await?, "  [live]");
 
@@ -564,18 +559,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let token = repository
         .create::<Invoice>(
             &invoice_stream_id,
-            &IssueInvoice {
-                customer_id: customer_id.clone(),
-                amount_cents: 12_000,
-                due_date: "2024-11-01".into(),
-            },
             &EventMetadata {
                 correlation_id: invoice_corr.clone(),
                 user_id: "billing-engine".to_owned(),
             },
         )
         .tracked()
-        .execute()
+        .execute(&IssueInvoice {
+            customer_id: customer_id.clone(),
+            amount_cents: 12_000,
+            due_date: "2024-11-01".into(),
+        })
         .await?;
     print_dashboard(&subscription.read_after(token).await?, "  [live]");
 
@@ -583,16 +577,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let token = repository
         .update::<Invoice>(
             &invoice_stream_id,
-            &RecordPayment {
-                amount_cents: 5_000,
-            },
             &EventMetadata {
                 correlation_id: invoice_corr.clone(),
                 user_id: "payments-service".to_owned(),
             },
         )
         .tracked()
-        .execute()
+        .execute(&RecordPayment {
+            amount_cents: 5_000,
+        })
         .await?;
     print_dashboard(&subscription.read_after(token).await?, "  [live]");
 
@@ -600,16 +593,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let token = repository
         .update::<Invoice>(
             &invoice_stream_id,
-            &RecordPayment {
-                amount_cents: 7_000,
-            },
             &EventMetadata {
                 correlation_id: invoice_corr,
                 user_id: "payments-service".to_owned(),
             },
         )
         .tracked()
-        .execute()
+        .execute(&RecordPayment {
+            amount_cents: 7_000,
+        })
         .await?;
     // The final payment appends `PaymentRecorded` and `InvoiceSettled`, but the
     // caller never has to know that: awaiting the token covers the whole
@@ -633,17 +625,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let token = repository
             .update::<Subscription>(
                 &customer_id,
-                &CancelSubscription {
-                    reason: "customer requested cancellation".into(),
-                    cancelled_at: "2024-12-31".into(),
-                },
                 &EventMetadata {
                     correlation_id: subscription_corr,
                     user_id: "crm-system".to_owned(),
                 },
             )
             .tracked()
-            .execute()
+            .execute(&CancelSubscription {
+                reason: "customer requested cancellation".into(),
+                cancelled_at: "2024-12-31".into(),
+            })
             .await?;
         print_dashboard(&subscription.read_after(token).await?, "  [live]");
     } else {

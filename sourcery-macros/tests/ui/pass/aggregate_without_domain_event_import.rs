@@ -21,7 +21,7 @@ mod account {
     use crate::events::FundsDeposited;
 
     #[derive(Default, Aggregate)]
-    #[aggregate(id = String, error = String, events(FundsDeposited))]
+    #[aggregate(id = String, events(FundsDeposited))]
     pub struct Account;
 
     impl crate::Apply<FundsDeposited> for Account {

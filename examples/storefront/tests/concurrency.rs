@@ -25,19 +25,15 @@ async fn optimistic_conflict_is_detected_then_resolved_by_retry() {
     let key = <ProductId as StorageKey<String>>::to_key(&product);
     let md = RequestContext::new("test");
 
-    repo.create::<Product>(
-        &product,
-        &ListProduct {
+    repo.create::<Product>(&product, &md)
+        .execute(&ListProduct {
             sku: "SKU-1".to_string(),
             name: "Widget".to_string(),
             initial_stock: 10,
             unit_price_cents: 100,
-        },
-        &md,
-    )
-    .execute()
-    .await
-    .unwrap();
+        })
+        .await
+        .unwrap();
 
     // Capture the version a writer would have loaded.
     let stale_version = repo
@@ -83,18 +79,14 @@ async fn optimistic_conflict_is_detected_then_resolved_by_retry() {
     );
 
     // The retry helper reloads fresh state and succeeds.
-    repo.update::<Product>(
-        &product,
-        &Reserve {
+    repo.update::<Product>(&product, &md)
+        .retry_conflicts(3)
+        .execute(&Reserve {
             order_id: order_b,
             quantity: 1,
-        },
-        &md,
-    )
-    .retry_conflicts(3)
-    .execute()
-    .await
-    .unwrap();
+        })
+        .await
+        .unwrap();
 
     let product = repo
         .load::<Product>(&product)

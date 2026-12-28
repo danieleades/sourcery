@@ -55,7 +55,7 @@ pub enum ProductError {
 }
 
 #[derive(Default, Serialize, Deserialize, Aggregate)]
-#[aggregate(id = String, error = ProductError, events(ProductRestocked, InventoryAdjusted), create(ProductRestocked))]
+#[aggregate(id = String, events(ProductRestocked, InventoryAdjusted), create(ProductRestocked))]
 pub struct Product {
     // No SKU field! The ID is external metadata
     quantity: i64,
@@ -101,7 +101,7 @@ impl Apply<InventoryAdjusted> for Product {
 
 // Handle<C> implementations for each command
 impl Handle<Restock> for Product {
-    type HandleError = Self::Error;
+    type Error = ProductError;
 
     fn handle(&self, command: &Restock) -> Result<Vec<Self::Event>, Self::Error> {
         if command.quantity <= 0 {
@@ -118,9 +118,9 @@ impl Handle<Restock> for Product {
 }
 
 impl HandleCreate<Restock> for Product {
-    type HandleCreateError = Self::Error;
+    type Error = ProductError;
 
-    fn handle_create(command: &Restock) -> Result<Created<Self>, Self::HandleCreateError> {
+    fn handle_create(command: &Restock) -> Result<Created<Self>, Self::Error> {
         if command.quantity <= 0 {
             return Err(ProductError::QuantityNotPositive);
         }
@@ -132,7 +132,7 @@ impl HandleCreate<Restock> for Product {
 }
 
 impl Handle<AdjustInventory> for Product {
-    type HandleError = Self::Error;
+    type Error = ProductError;
 
     fn handle(&self, command: &AdjustInventory) -> Result<Vec<Self::Event>, Self::Error> {
         let new_quantity = self.quantity + command.quantity_delta;
@@ -217,7 +217,7 @@ pub enum SaleError {
 }
 
 #[derive(Default, Serialize, Deserialize, Aggregate)]
-#[aggregate(id = String, error = SaleError, events(SaleCompleted, SaleRefunded), create(SaleCompleted))]
+#[aggregate(id = String, events(SaleCompleted, SaleRefunded), create(SaleCompleted))]
 pub struct Sale {
     total_cents: i64,
 }
@@ -256,7 +256,7 @@ impl Apply<SaleRefunded> for Sale {
 }
 
 impl Handle<CompleteSale> for Sale {
-    type HandleError = Self::Error;
+    type Error = SaleError;
 
     fn handle(&self, command: &CompleteSale) -> Result<Vec<Self::Event>, Self::Error> {
         if command.quantity <= 0 {
@@ -273,9 +273,9 @@ impl Handle<CompleteSale> for Sale {
 }
 
 impl HandleCreate<CompleteSale> for Sale {
-    type HandleCreateError = Self::Error;
+    type Error = SaleError;
 
-    fn handle_create(command: &CompleteSale) -> Result<Created<Self>, Self::HandleCreateError> {
+    fn handle_create(command: &CompleteSale) -> Result<Created<Self>, Self::Error> {
         if command.quantity <= 0 {
             return Err(SaleError::QuantityNotPositive);
         }
@@ -287,7 +287,7 @@ impl HandleCreate<CompleteSale> for Sale {
 }
 
 impl Handle<RefundSale> for Sale {
-    type HandleError = Self::Error;
+    type Error = SaleError;
 
     fn handle(&self, command: &RefundSale) -> Result<Vec<Self::Event>, Self::Error> {
         if command.amount_cents <= 0 {
@@ -419,27 +419,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Restock products
     println!("1. Restocking products...");
     repository
-        .create::<Product>(
-            &"WIDGET-001".to_string(),
-            &Restock {
-                quantity: 100,
-                unit_price_cents: 2500,
-            },
-            &(),
-        )
-        .execute()
+        .create::<Product>(&"WIDGET-001".to_string(), &())
+        .execute(&Restock {
+            quantity: 100,
+            unit_price_cents: 2500,
+        })
         .await?;
 
     repository
-        .create::<Product>(
-            &"GADGET-002".to_string(),
-            &Restock {
-                quantity: 50,
-                unit_price_cents: 5000,
-            },
-            &(),
-        )
-        .execute()
+        .create::<Product>(&"GADGET-002".to_string(), &())
+        .execute(&Restock {
+            quantity: 50,
+            unit_price_cents: 5000,
+        })
         .await?;
 
     // Make sales - using type-safe composite SaleId that encodes product
@@ -458,66 +450,46 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Convert to String for storage (via Display impl)
     repository
-        .create::<Sale>(
-            &sale1_id.to_string(),
-            &CompleteSale {
-                quantity: 10,
-                sale_price_cents: 2500,
-            },
-            &(),
-        )
-        .execute()
+        .create::<Sale>(&sale1_id.to_string(), &())
+        .execute(&CompleteSale {
+            quantity: 10,
+            sale_price_cents: 2500,
+        })
         .await?;
 
     repository
-        .create::<Sale>(
-            &sale2_id.to_string(),
-            &CompleteSale {
-                quantity: 5,
-                sale_price_cents: 5000,
-            },
-            &(),
-        )
-        .execute()
+        .create::<Sale>(&sale2_id.to_string(), &())
+        .execute(&CompleteSale {
+            quantity: 5,
+            sale_price_cents: 5000,
+        })
         .await?;
 
     // Adjust inventory
     println!("3. Adjusting inventory for damaged goods...");
     repository
-        .update::<Product>(
-            &"WIDGET-001".to_string(),
-            &AdjustInventory {
-                quantity_delta: -3,
-                reason: "damaged in warehouse".to_string(),
-            },
-            &(),
-        )
-        .execute()
+        .update::<Product>(&"WIDGET-001".to_string(), &())
+        .execute(&AdjustInventory {
+            quantity_delta: -3,
+            reason: "damaged in warehouse".to_string(),
+        })
         .await?;
 
     // Process refund
     println!("4. Processing refund...");
     repository
-        .update::<Sale>(
-            &sale1_id.to_string(),
-            &RefundSale { amount_cents: 5000 },
-            &(),
-        )
-        .execute()
+        .update::<Sale>(&sale1_id.to_string(), &())
+        .execute(&RefundSale { amount_cents: 5000 })
         .await?;
 
     // Additional restocking
     println!("5. Additional restocking...");
     repository
-        .update::<Product>(
-            &"WIDGET-001".to_string(),
-            &Restock {
-                quantity: 25,
-                unit_price_cents: 2500,
-            },
-            &(),
-        )
-        .execute()
+        .update::<Product>(&"WIDGET-001".to_string(), &())
+        .execute(&Restock {
+            quantity: 25,
+            unit_price_cents: 2500,
+        })
         .await?;
 
     // Load global report

@@ -10,7 +10,6 @@ fn test_framework_is_publicly_reexported() {
 
     impl Aggregate for Empty {
         type CreationEvent = ();
-        type Error = String;
         type Event = ();
         type Id = String;
 

@@ -1,13 +1,13 @@
 //! The builder returned by [`Repository`]'s `create`, `update` and `upsert`.
 //!
-//! Set any options, then call [`execute`](Command::execute):
+//! Set any options, then pass the command to [`execute`](Builder::execute):
 //!
 //! ```ignore
 //! let token = repo
-//!     .update::<Account>(&id, &Deposit { amount: 100 }, &metadata)
+//!     .update::<Account>(&id, &metadata)
 //!     .retry_conflicts(3)
 //!     .tracked()
-//!     .execute()
+//!     .execute(&Deposit { amount: 100 })
 //!     .await?;
 //! ```
 
@@ -24,10 +24,8 @@ use crate::{
     subscription::{ConsistencyToken, SubscribableStore},
 };
 
-type CommandResult<T, A, S> = Result<
-    T,
-    CommandError<<A as Aggregate>::Error, <S as EventStore>::Position, <S as EventStore>::Error>,
->;
+type CommandResult<T, E, S> =
+    Result<T, CommandError<E, <S as EventStore>::Position, <S as EventStore>::Error>>;
 
 /// The command must start a new stream.
 pub struct Create;
@@ -52,6 +50,9 @@ impl Retry for Upsert {}
     note = "`create` needs `HandleCreate`, `update` needs `Handle`, and `upsert` needs both"
 )]
 pub trait CommandFor<A: Aggregate, Mode>: Sync {
+    /// The handler's error.
+    type Error;
+
     /// Execute the command once. Returns the commit's checkpoint, or `None` if
     /// the command produced no events.
     #[doc(hidden)]
@@ -60,27 +61,31 @@ pub trait CommandFor<A: Aggregate, Mode>: Sync {
         repository: &Repository<S, M>,
         id: &S::Id,
         metadata: &S::Metadata,
-    ) -> impl Future<Output = CommandResult<Option<S::Checkpoint>, A, S>> + Send
+    ) -> impl Future<Output = CommandResult<Option<S::Checkpoint>, Self::Error, S>> + Send
     where
         S: EventStore,
         S::Metadata: Clone,
         M: AggregateSnapshots<S, A> + Sync;
 }
 
+// If there are two handlers, their errors must be the same type, as either
+// could run.
 macro_rules! command_for {
-    ($mode:ty, $method:ident, $($handler:ident)+, $($event:ident)+, $($creation:ident)*) => {
+    ($mode:ty, $method:ident, $handler:ident $($also:ident)?, $($event:ident)+, $($creation:ident)*) => {
         impl<A, C: Sync> CommandFor<A, $mode> for C
         where
-            A: Aggregate + $($handler<C> +)+ Send,
+            A: Aggregate + $handler<C> $(+ $also<C, Error = <A as $handler<C>>::Error>)? + Send,
             A::CreationEvent: $($creation)*,
             A::Event: $($event +)+ Send + Sync,
         {
+            type Error = <A as $handler<C>>::Error;
+
             async fn execute<S, M>(
                 &self,
                 repository: &Repository<S, M>,
                 id: &S::Id,
                 metadata: &S::Metadata,
-            ) -> CommandResult<Option<S::Checkpoint>, A, S>
+            ) -> CommandResult<Option<S::Checkpoint>, Self::Error, S>
             where
                 S: EventStore,
                 S::Metadata: Clone,
@@ -96,7 +101,7 @@ command_for!(Update, update_committed, Handle, EventKind Serialize ProjectionEve
 command_for!(Upsert, upsert_committed, Handle HandleCreate, EventKind Serialize ProjectionEvent, ProjectionEvent);
 
 /// What executing a command returns: `()`, or a token once
-/// [`tracked`](Command::tracked).
+/// [`tracked`](Builder::tracked).
 #[doc(hidden)]
 pub trait CommandOutput<Checkpoint> {
     fn from_checkpoint(checkpoint: Option<Checkpoint>) -> Self;
@@ -112,36 +117,32 @@ impl<Checkpoint> CommandOutput<Checkpoint> for Option<ConsistencyToken<Checkpoin
     }
 }
 
-/// A command that is ready to [`execute`](Self::execute).
-#[allow(clippy::struct_field_names)]
-#[must_use = "a command does nothing until you call `execute`"]
-pub struct Command<'a, S: EventStore, M, A: Aggregate, C, Mode, Output = ()> {
+/// Options for a command that hasn't been executed yet.
+#[must_use = "nothing happens until you call `execute`"]
+pub struct Builder<'a, S: EventStore, M, A: Aggregate, Mode, Output = ()> {
     repository: &'a Repository<S, M>,
     id: &'a A::Id,
-    command: &'a C,
     metadata: &'a S::Metadata,
     max_retries: usize,
     types: PhantomData<fn(Mode) -> Output>,
 }
 
-impl<'a, S: EventStore, M, A: Aggregate, C, Mode> Command<'a, S, M, A, C, Mode> {
+impl<'a, S: EventStore, M, A: Aggregate, Mode> Builder<'a, S, M, A, Mode> {
     pub(crate) const fn new(
         repository: &'a Repository<S, M>,
         id: &'a A::Id,
-        command: &'a C,
         metadata: &'a S::Metadata,
     ) -> Self {
         Self {
             repository,
             id,
-            command,
             metadata,
             max_retries: 0,
             types: PhantomData,
         }
     }
 
-    /// Return a [`ConsistencyToken`] for this command's events.
+    /// Return a [`ConsistencyToken`] for the command's events.
     ///
     /// Pass it to
     /// [`Subscription::wait_for`](crate::subscription::Subscription::wait_for)
@@ -149,14 +150,13 @@ impl<'a, S: EventStore, M, A: Aggregate, C, Mode> Command<'a, S, M, A, C, Mode> 
     /// the command produced no events.
     pub const fn tracked(
         self,
-    ) -> Command<'a, S, M, A, C, Mode, Option<ConsistencyToken<S::Checkpoint>>>
+    ) -> Builder<'a, S, M, A, Mode, Option<ConsistencyToken<S::Checkpoint>>>
     where
         S: SubscribableStore,
     {
-        Command {
+        Builder {
             repository: self.repository,
             id: self.id,
-            command: self.command,
             metadata: self.metadata,
             max_retries: self.max_retries,
             types: PhantomData,
@@ -164,7 +164,7 @@ impl<'a, S: EventStore, M, A: Aggregate, C, Mode> Command<'a, S, M, A, C, Mode> 
     }
 }
 
-impl<S: EventStore, M, A: Aggregate, C, Mode: Retry, Output> Command<'_, S, M, A, C, Mode, Output> {
+impl<S: EventStore, M, A: Aggregate, Mode: Retry, Output> Builder<'_, S, M, A, Mode, Output> {
     /// If another writer changes the stream first, reload the aggregate and
     /// execute the command again, up to `max_retries` times.
     pub const fn retry_conflicts(mut self, max_retries: usize) -> Self {
@@ -173,14 +173,13 @@ impl<S: EventStore, M, A: Aggregate, C, Mode: Retry, Output> Command<'_, S, M, A
     }
 }
 
-impl<'a, S, M, A, C, Mode, Output> Command<'a, S, M, A, C, Mode, Output>
+impl<S, M, A, Mode, Output> Builder<'_, S, M, A, Mode, Output>
 where
     S: EventStore,
     S::Metadata: Clone,
     M: AggregateSnapshots<S, A> + Sync,
     A: Aggregate,
     A::Id: StorageKey<S::Id>,
-    C: CommandFor<A, Mode>,
     Output: CommandOutput<S::Checkpoint>,
 {
     /// Execute the command.
@@ -189,15 +188,13 @@ where
     ///
     /// Returns [`CommandError`] if the command fails. Nothing has been saved
     /// unless the error is [`CommandError::Store`], when it may have been.
-    #[allow(clippy::type_complexity)]
-    pub fn execute(
+    pub fn execute<C: CommandFor<A, Mode>>(
         self,
-    ) -> impl Future<Output = CommandResult<Output, A, S>> + Send + use<'a, S, M, A, C, Mode, Output>
-    {
+        command: &C,
+    ) -> impl Future<Output = CommandResult<Output, C::Error, S>> + Send {
         let Self {
             repository,
             id,
-            command,
             metadata,
             max_retries,
             ..

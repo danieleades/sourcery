@@ -72,7 +72,6 @@ struct AggregateArgs {
     ident: Ident,
     vis: syn::Visibility,
     id: TypePath,
-    error: TypePath,
     events: PathList,
     #[darling(default)]
     kind: Option<String>,
@@ -153,13 +152,12 @@ where
 ///
 /// **Note:** Commands are handled via individual `Handle<C>` trait
 /// implementations. No command enum is generated - use
-/// `update::<Aggregate, Command>()` directly.
+/// `update::<Aggregate>(&id, &metadata).execute(&command)`.
 ///
 /// # Attributes
 ///
 /// ## Required
 /// - `id = Type` - Aggregate ID type
-/// - `error = Type` - Error type for command handling
 /// - `events(Type1, Type2, ...)` - Event types
 ///
 /// ## Optional
@@ -180,7 +178,6 @@ where
 /// #[derive(Aggregate)]
 /// #[aggregate(
 ///     id = String,
-///     error = String,
 ///     events(FundsDeposited, FundsWithdrawn),
 ///     derives(Debug, PartialEq, Eq)
 /// )]
@@ -283,7 +280,6 @@ fn generate_aggregate_impl(args: AggregateArgs, input: &DeriveInput) -> TokenStr
     let struct_name = &args.ident;
     let struct_vis = &args.vis;
     let id_type = &args.id.0;
-    let error_type = &args.error.0;
     let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
 
     let kind = default_kind(struct_name, args.kind);
@@ -348,7 +344,6 @@ fn generate_aggregate_impl(args: AggregateArgs, input: &DeriveInput) -> TokenStr
         impl #impl_generics ::sourcery::Aggregate for #struct_name #ty_generics #where_clause {
             const KIND: &'static str = #kind;
             type Event = #event_enum_name;
-            type Error = #error_type;
             type Id = #id_type;
 
             type CreationEvent = #creation_enum_name;
@@ -543,7 +538,7 @@ mod tests {
     /// Confirms default kind and event enum names are generated.
     fn generate_aggregate_impl_uses_default_kind_and_event_enum() {
         let input: DeriveInput = parse_quote! {
-            #[aggregate(id = String, error = String, events(FundsDeposited))]
+            #[aggregate(id = String, events(FundsDeposited))]
             pub struct Account {
                 balance: i64,
             }
@@ -563,7 +558,6 @@ mod tests {
         let input: DeriveInput = parse_quote! {
             #[aggregate(
                 id = String,
-                error = String,
                 events(FundsDeposited),
                 kind = "bank-account",
                 event_enum = "BankAccountEvent"
@@ -584,7 +578,7 @@ mod tests {
     /// Ensures empty event lists yield a compile-time error.
     fn generate_aggregate_impl_emits_error_on_empty_events_list() {
         let input: DeriveInput = parse_quote! {
-            #[aggregate(id = String, error = String, events())]
+            #[aggregate(id = String, events())]
             pub struct Account;
         };
 

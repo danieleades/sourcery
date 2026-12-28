@@ -41,13 +41,10 @@ let metadata = EventMetadata {
     timestamp: Utc::now(),
 };
 
-repository.update::<Account>(
-    &account_id,
-    &Deposit { amount: 100 },
-    &metadata,
-)
-.execute()
-.await?;
+repository
+    .update::<Account>(&account_id, &metadata)
+    .execute(&Deposit { amount: 100 })
+    .await?;
 ```
 
 Use `create` when creating a new stream for the first time. Use
@@ -111,8 +108,8 @@ If you don't need metadata, use `()`:
 let store: inmemory::Store<String, ()> = inmemory::Store::new();
 
 repository
-    .create::<Account>(&id, &OpenAccount { initial_balance: 0 }, &())
-    .execute()
+    .create::<Account>(&id, &())
+    .execute(&OpenAccount { initial_balance: 0 })
     .await?;
 ```
 

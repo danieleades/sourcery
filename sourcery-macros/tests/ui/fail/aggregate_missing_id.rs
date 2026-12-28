@@ -17,10 +17,8 @@ impl FundsDeposited {
     pub const KIND: &'static str = "funds-deposited";
 }
 
-pub struct AggregateError;
-
 #[derive(Aggregate)]
-#[aggregate(error = AggregateError, events(FundsDeposited))]
+#[aggregate(events(FundsDeposited))]
 pub struct Account {}
 
 impl Apply<FundsDeposited> for Account {

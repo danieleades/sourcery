@@ -30,18 +30,6 @@ pub trait Aggregate {
     /// Generated automatically by `#[derive(Aggregate)]` as `{Struct}Event`.
     type Event;
 
-    /// The top-level error type returned by command handlers.
-    ///
-    /// Individual [`Handle<C>`] and [`HandleCreate<C>`] implementations may
-    /// define narrower `HandleError` / `HandleCreateError` types that convert
-    /// into this via `Into`. Use [`Infallible`](std::convert::Infallible) if no
-    /// command can be rejected.
-    ///
-    /// This can be any type, but
-    /// [`CommandError`](crate::repository::CommandError) only implements
-    /// [`std::error::Error`] if this does.
-    type Error;
-
     /// The aggregate instance identifier type.
     ///
     /// Must match the `EventStore::Id` type used in the same repository.
@@ -136,11 +124,11 @@ pub trait Apply<E> {
 ///
 /// ```ignore
 /// impl Handle<DepositFunds> for Account {
-///     type HandleError = Self::Error;
+///     type Error = AmountNotPositive;
 ///
-///     fn handle(&self, command: &DepositFunds) -> Result<Vec<Self::Event>, Self::HandleError> {
+///     fn handle(&self, command: &DepositFunds) -> Result<Vec<Self::Event>, Self::Error> {
 ///         if command.amount <= 0 {
-///             return Err(AccountError::AmountNotPositive);
+///             return Err(AmountNotPositive);
 ///         }
 ///         Ok(vec![FundsDeposited { amount: command.amount }.into()])
 ///     }
@@ -148,20 +136,25 @@ pub trait Apply<E> {
 /// ```
 // ANCHOR: handle_trait
 pub trait Handle<C>: Aggregate {
-    /// Narrower error type for this specific command.
+    /// Why this command can be rejected.
     ///
-    /// Must convert into [`Aggregate::Error`] via `Into`, which the repository
-    /// performs automatically when surfacing errors. For simple cases, use
-    /// `type HandleError = Self::Error` directly.
-    type HandleError: Into<<Self as Aggregate>::Error>;
+    /// Callers get exactly this type, in
+    /// [`CommandError::Aggregate`](crate::repository::CommandError::Aggregate).
+    /// Use `!` if the command is never rejected, or
+    /// [`Infallible`](std::convert::Infallible) before Rust 1.100.
+    ///
+    /// This can be any type, but
+    /// [`CommandError`](crate::repository::CommandError) only implements
+    /// [`std::error::Error`] if this does.
+    type Error;
 
     /// Handle a command and produce events.
     ///
     /// # Errors
     ///
-    /// Returns [`Self::HandleError`](Self::HandleError) if the command is
+    /// Returns [`Self::Error`](Self::Error) if the command is
     /// invalid for the current aggregate state.
-    fn handle(&self, command: &C) -> Result<Vec<Self::Event>, Self::HandleError>;
+    fn handle(&self, command: &C) -> Result<Vec<Self::Event>, Self::Error>;
 }
 // ANCHOR_END: handle_trait
 
@@ -208,21 +201,21 @@ impl<A: Aggregate, E: Into<A::Event>> Extend<E> for Created<A> {
 ///
 /// `HandleCreate<C>` is used when the aggregate stream does not yet exist.
 /// It allows create commands to have their own validation logic and error
-/// type, which is converted into the aggregate's top-level error type.
+/// type.
 // ANCHOR: handle_create_trait
 pub trait HandleCreate<C>: Aggregate + Sized {
-    /// Narrower error type for this specific creation command.
+    /// Why this command can be rejected, as in [`Handle::Error`].
     ///
-    /// Must convert into [`Aggregate::Error`] via `Into`. For simple cases,
-    /// use `type HandleCreateError = Self::Error` directly.
-    type HandleCreateError: Into<<Self as Aggregate>::Error>;
+    /// To use a command with [`upsert`](crate::repository::Repository::upsert), this must
+    /// be the same type as its [`Handle::Error`].
+    type Error;
 
     /// Handle a creation command and produce events.
     ///
     /// # Errors
     ///
-    /// Returns [`Self::HandleCreateError`](Self::HandleCreateError) if the
+    /// Returns [`Self::Error`](Self::Error) if the
     /// command is invalid for a missing aggregate.
-    fn handle_create(command: &C) -> Result<Created<Self>, Self::HandleCreateError>;
+    fn handle_create(command: &C) -> Result<Created<Self>, Self::Error>;
 }
 // ANCHOR_END: handle_create_trait

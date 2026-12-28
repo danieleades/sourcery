@@ -23,7 +23,7 @@ impl DomainEvent for OrderPlaced {
 }
 
 #[derive(Default, Aggregate)]
-#[aggregate(id = String, error = String, events(Deposited))]
+#[aggregate(id = String, events(Deposited))]
 pub struct Account;
 
 impl Apply<Deposited> for Account {

@@ -32,10 +32,8 @@ mod bar {
     }
 }
 
-pub struct AggregateError;
-
 #[derive(Default, Aggregate)]
-#[aggregate(id = String, error = AggregateError, events(foo::Event, bar::Event), create(foo::Event))]
+#[aggregate(id = String, events(foo::Event, bar::Event), create(foo::Event))]
 pub struct Account;
 
 impl Apply<foo::Event> for Account {

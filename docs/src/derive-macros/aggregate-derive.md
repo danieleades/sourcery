@@ -8,7 +8,7 @@
 use sourcery::Aggregate;
 
 #[derive(Debug, Default, Aggregate)]
-#[aggregate(id = String, error = AccountError, events(FundsDeposited, FundsWithdrawn))]
+#[aggregate(id = String, events(FundsDeposited, FundsWithdrawn))]
 pub struct Account {
     balance: i64,
 }
@@ -25,7 +25,6 @@ Then add:
 | Attribute | Required | Description |
 |-----------|----------|-------------|
 | `id = Type` | Yes | Aggregate identifier type |
-| `error = Type` | Yes | Why commands are rejected. `CommandError` implements `std::error::Error` only if this does. Use `Infallible` if they never are |
 | `events(E1, E2, ...)` | Yes | Every event type its streams can contain, including [ones no longer produced](../advanced/event-versioning.md#removing-an-event) |
 | `kind = "name"` | No | Aggregate type identifier (default: kebab-case struct name) |
 | `create(E1, E2, ...)` | No | Events that may start a stream, handled by `Create<E>`. Generates `{Name}CreationEvent` (default: any event, using `Default` plus `Apply`) |
@@ -41,7 +40,6 @@ Then add:
 #[aggregate(
     kind = "bank-account",
     id = String,
-    error = AccountError,
     events(FundsDeposited)
 )]
 pub struct Account { /* ... */ }
@@ -54,7 +52,6 @@ pub struct Account { /* ... */ }
 #[aggregate(
     event_enum = "BankEvent",
     id = String,
-    error = AccountError,
     events(FundsDeposited)
 )]
 pub struct Account { /* ... */ }
@@ -66,7 +63,6 @@ pub struct Account { /* ... */ }
 #[derive(Aggregate)]
 #[aggregate(
     id = String,
-    error = AccountError,
     events(FundsDeposited),
     derives(Debug, PartialEq)
 )]
@@ -79,7 +75,7 @@ Given:
 
 ```rust,ignore
 #[derive(Aggregate)]
-#[aggregate(id = String, error = AccountError, events(FundsDeposited, FundsWithdrawn))]
+#[aggregate(id = String, events(FundsDeposited, FundsWithdrawn))]
 pub struct Account { balance: i64 }
 ```
 
@@ -118,7 +114,6 @@ impl From<FundsDeposited> for AccountEvent {
 impl Aggregate for Account {
     const KIND: &'static str = "account";
     type Event = AccountEvent;
-    type Error = AccountError;
     type Id = String;
 
     fn apply(&mut self, event: &Self::Event) {

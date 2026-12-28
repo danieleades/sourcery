@@ -34,7 +34,6 @@ impl DomainEvent for ItemAdded {
 #[derive(Default, Clone, Serialize, Deserialize, Aggregate)]
 #[aggregate(
     id = String,
-    error = String,
     events(ItemAdded),
     create(ItemAdded),
     derives(Debug, PartialEq, Eq)
@@ -60,7 +59,7 @@ struct AddItem {
 }
 
 impl Handle<AddItem> for Inventory {
-    type HandleError = Self::Error;
+    type Error = String;
 
     fn handle(&self, command: &AddItem) -> Result<Vec<Self::Event>, Self::Error> {
         Ok(vec![
@@ -73,9 +72,9 @@ impl Handle<AddItem> for Inventory {
 }
 
 impl HandleCreate<AddItem> for Inventory {
-    type HandleCreateError = Self::Error;
+    type Error = String;
 
-    fn handle_create(command: &AddItem) -> Result<Created<Self>, Self::HandleCreateError> {
+    fn handle_create(command: &AddItem) -> Result<Created<Self>, Self::Error> {
         Ok(Created::new(ItemAdded {
             name: command.name.clone(),
         }))
@@ -86,7 +85,7 @@ impl HandleCreate<AddItem> for Inventory {
 struct AddNothing;
 
 impl Handle<AddNothing> for Inventory {
-    type HandleError = Self::Error;
+    type Error = String;
 
     fn handle(&self, _command: &AddNothing) -> Result<Vec<Self::Event>, Self::Error> {
         Ok(Vec::new())
@@ -123,11 +122,11 @@ async fn add_item(repo: &Repository<inmemory::Store<String, ()>>, id: &str, name
     };
     let id = id.to_string();
 
-    match repo.create::<Inventory>(&id, &command, &()).execute().await {
+    match repo.create::<Inventory>(&id, &()).execute(&command).await {
         Ok(()) => {}
         Err(CommandError::Lifecycle(_)) => {
-            repo.update::<Inventory>(&id, &command, &())
-                .execute()
+            repo.update::<Inventory>(&id, &())
+                .execute(&command)
                 .await
                 .unwrap();
         }
@@ -282,7 +281,6 @@ impl DomainEvent for NoteRecorded {
 #[derive(Default, Clone, Serialize, Deserialize, Aggregate)]
 #[aggregate(
     id = String,
-    error = String,
     events(NoteRecorded),
     create(NoteRecorded),
     derives(Debug, PartialEq, Eq)
@@ -309,9 +307,9 @@ struct RecordNote {
 }
 
 impl HandleCreate<RecordNote> for Notebook {
-    type HandleCreateError = Self::Error;
+    type Error = String;
 
-    fn handle_create(command: &RecordNote) -> Result<Created<Self>, Self::HandleCreateError> {
+    fn handle_create(command: &RecordNote) -> Result<Created<Self>, Self::Error> {
         Ok(Created::new(NoteRecorded {
             text: command.text.clone(),
         }))
@@ -323,8 +321,8 @@ async fn record_note(repo: &Repository<inmemory::Store<String, ()>>, id: &str, t
     let command = RecordNote {
         text: text.to_string(),
     };
-    repo.create::<Notebook>(&id, &command, &())
-        .execute()
+    repo.create::<Notebook>(&id, &())
+        .execute(&command)
         .await
         .expect("record note");
 }
@@ -439,15 +437,11 @@ async fn tracked_write_returns_resolvable_token() {
     let subscription = repo.subscribe::<ItemCount>(()).start().await.unwrap();
 
     let token = repo
-        .create::<Inventory>(
-            &"inv1".to_string(),
-            &AddItem {
-                name: "apple".to_string(),
-            },
-            &(),
-        )
+        .create::<Inventory>(&"inv1".to_string(), &())
         .tracked()
-        .execute()
+        .execute(&AddItem {
+            name: "apple".to_string(),
+        })
         .await
         .expect("tracked create")
         .expect("token for committed write");
@@ -482,15 +476,11 @@ async fn read_after_reflects_write_without_draining_stream() {
 
     for name in ["apple", "banana", "cherry"] {
         let token = repo
-            .upsert::<Inventory>(
-                &"inv1".to_string(),
-                &AddItem {
-                    name: name.to_string(),
-                },
-                &(),
-            )
+            .upsert::<Inventory>(&"inv1".to_string(), &())
             .tracked()
-            .execute()
+            .execute(&AddItem {
+                name: name.to_string(),
+            })
             .await
             .expect("tracked upsert")
             .expect("token");
@@ -523,9 +513,9 @@ async fn tracked_write_without_events_returns_none() {
 
     // `AddNothing` handles to an empty event vec on the existing stream.
     let token = repo
-        .update::<Inventory>(&"inv1".to_string(), &AddNothing, &())
+        .update::<Inventory>(&"inv1".to_string(), &())
         .tracked()
-        .execute()
+        .execute(&AddNothing)
         .await
         .expect("tracked update");
 

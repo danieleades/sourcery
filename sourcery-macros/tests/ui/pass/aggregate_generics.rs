@@ -19,10 +19,8 @@ impl DomainEvent for FundsDeposited {
     const KIND: &'static str = "funds-deposited";
 }
 
-pub struct AggregateError;
-
 #[derive(Aggregate)]
-#[aggregate(id = String, error = AggregateError, events(FundsDeposited), create(FundsDeposited))]
+#[aggregate(id = String, events(FundsDeposited), create(FundsDeposited))]
 pub struct Account<'a, T> {
     marker: std::marker::PhantomData<&'a T>,
 }
