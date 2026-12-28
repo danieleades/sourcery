@@ -32,7 +32,7 @@ A subscription:
 
 1. **Catch-up phase** — Replays all historical events matching the projection's filters
 2. **Live phase** — Transitions to processing events as they are committed
-3. **Publish updates** — Republishes the projection after each event to `current()` and any live `updates()` stream
+3. **Publish updates** — Makes the new state available to `current()` and any `updates()` stream
 
 ```d2
 shape: sequence_diagram
@@ -53,7 +53,7 @@ Sub -> App: "updates() stream -> projection" {style.stroke-dash: 3}
 
 ## Consuming Updates
 
-`updates()` returns the current projection state together with a stream of every state that follows, captured atomically so no update is lost or duplicated across the boundary. Events applied before the call (including the whole catch-up phase) are folded into the returned snapshot; the stream carries only what comes after. Use it when you want to *react* to every update (push to WebSocket clients, invalidate caches, etc.):
+`updates()` returns the current state together with a stream that yields the latest state whenever it changes. Events applied before the call, including the whole catch-up phase, are already in the returned state. Use it to keep something in step with the read model, such as a dashboard or a cache:
 
 ```rust,ignore
 let (initial, mut updates) = subscription.updates();
@@ -63,7 +63,9 @@ while let Some(projection) = updates.next().await {
 }
 ```
 
-If you only need the *latest* state — the common case for guard reads and read-your-writes — call `current()` instead. It returns the live projection without subscribing to the stream, so a subscription used purely this way never queues updates. It composes with `wait_for` (see [Read-Your-Writes](#read-your-writes-consistency)):
+The stream yields states, not events. If several events arrive before the consumer polls again, it sees only the newest state, so a slow consumer never delays the subscription. To act on every event, use a reactor instead. The stream ends when the subscription stops or fails.
+
+For a one-off read, such as a guard check, call `current()` instead. It composes with `wait_for` (see [Read-Your-Writes](#read-your-writes-consistency)):
 
 ```rust,ignore
 let dashboard = subscription.current();
@@ -164,28 +166,6 @@ Both built-in stores implement the trait:
 - The in-memory store uses `tokio::sync::broadcast`, with the global position as its checkpoint.
 - The PostgreSQL store uses `LISTEN/NOTIFY` for low-latency wake-ups plus a polling fallback, and a transaction-id high-water-mark for its checkpoint, so events are never skipped when positions become visible out of order under concurrent commits.
 
-## Shared State Pattern
-
-A common pattern is to share projection state between the subscription and the command side via `Arc<Mutex<_>>`:
-
-```rust,ignore
-let live_state = Arc::new(Mutex::new(Dashboard::default()));
-let state_for_consumer = live_state.clone();
-
-let subscription = repository
-    .subscribe::<Dashboard>(())
-    .start()
-    .await?;
-
-let (_, mut updates) = subscription.updates();
-while let Some(projection) = updates.next().await {
-    *state_for_consumer.lock().unwrap() = projection;
-}
-
-// Read the live projection from another task — no event replay needed
-let current = live_state.lock().unwrap().clone();
-```
-
 ## When to Use Subscriptions
 
 | Use Case | Approach |
@@ -193,7 +173,7 @@ let current = live_state.lock().unwrap().clone();
 | One-off query | `load_projection` |
 | Real-time dashboard | `subscribe` |
 | Pre-computed read model | `subscribe` with snapshots |
-| Guard condition from live state | `subscribe` + `Arc<Mutex<_>>` |
+| Guard condition from live state | `subscribe` + `current()` |
 | Read-your-writes on a live read model | `subscribe` + `update_tracked` / `read_after` |
 | Batch reporting | `load_projection` |
 
