@@ -10,6 +10,9 @@ categories.workspace = true
 keywords.workspace = true
 readme.workspace = true
 
+[package.metadata.docs.rs]
+all-features = true
+
 [lints]
 workspace = true
 

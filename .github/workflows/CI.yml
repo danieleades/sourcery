@@ -7,7 +7,6 @@ name: Continuous integration
 
 permissions:
   contents: read
-  id-token: write
 
 env:
   # renovate: datasource=rust-version depName=rust-nightly
@@ -31,6 +30,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ matrix.rust }}
+      - uses: Swatinem/rust-cache@v2
       - name: Run tests
         # Exclude sourcery-postgres integration tests (require Docker)
         run: cargo test --workspace --exclude sourcery-postgres --all-features -- ${{ matrix.skip_tests }}
@@ -40,6 +40,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
       - name: Run PostgreSQL integration tests
         run: cargo test -p sourcery-postgres --all-features
 
@@ -61,6 +62,7 @@ jobs:
         with:
           toolchain: ${{ env.NIGHTLY_VERSION }}
           components: clippy
+      - uses: Swatinem/rust-cache@v2
       - uses: actions-rs-plus/clippy-check@v2.8.0
         with:
           args: --all --all-features --all-targets
@@ -70,24 +72,29 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: taiki-e/install-action@cargo-hack
-      - run: cargo hack --no-dev-deps --rust-version check
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo hack check --workspace --all-features --no-dev-deps --rust-version
 
   docs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - run: cargo doc --no-deps
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.NIGHTLY_VERSION }}
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo doc --workspace --all-features --no-deps
+        env:
+          # Build as docs.rs does, so feature badges are checked too.
+          RUSTDOCFLAGS: -D warnings --cfg docsrs
 
   mdbook-test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: peaceiris/actions-mdbook@v2
+      - uses: taiki-e/install-action@v2
         with:
-          mdbook-version: latest
-      - name: Install mdbook-d2
-        run: cargo install mdbook-d2
+          tool: mdbook,mdbook-d2
       - run: mdbook test docs
 
   cargo-deny:
@@ -98,6 +105,10 @@ jobs:
 
   coverage:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Authenticates the Codecov upload.
+      id-token: write
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@master
@@ -105,6 +116,7 @@ jobs:
           toolchain: ${{ env.NIGHTLY_VERSION }}
           components: llvm-tools-preview
       - uses: taiki-e/install-action@cargo-llvm-cov
+      - uses: Swatinem/rust-cache@v2
       - run: cargo llvm-cov --all-features --doctests --workspace --lcov --output-path lcov.info -- --skip ui
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v7
