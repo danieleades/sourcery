@@ -38,7 +38,7 @@ use sourcery_core::{
         OfferSnapshotError, Snapshot, SnapshotOffer, SnapshotStore, inmemory::SnapshotPolicy,
     },
     store::{EventFilter, StoredEvent},
-    subscription::{Checkpointed, Delivery, SubscribableStore},
+    subscription::{Checkpointed, CheckpointedEvents, Delivery, SubscribableStore},
 };
 use sqlx::{PgPool, Postgres, QueryBuilder, Row};
 
@@ -72,6 +72,14 @@ pub struct Watermark {
     pub position: i64,
 }
 
+impl Watermark {
+    /// Sorts before every event.
+    const START: Self = Self {
+        xid: 0,
+        position: 0,
+    };
+}
+
 /// Append the filter match clause: an `OR` of per-filter predicates, wrapped in
 /// parentheses. An empty filter set matches nothing (`false`).
 fn push_filter_predicate<'a, Id: Display>(
@@ -93,6 +101,9 @@ fn push_filter_predicate<'a, Id: Display>(
         }
         if let Some(id) = &filter.aggregate_id {
             qb.push(" AND aggregate_id = ").push_bind(id.to_string());
+        }
+        if let Some(after) = filter.after_position {
+            qb.push(" AND position > ").push_bind(after);
         }
         qb.push(")");
     }
@@ -217,10 +228,7 @@ where
         let pool = self.pool.clone();
         let wakeups = Arc::clone(&self.wakeups);
         let filters = filters.to_vec();
-        let mut cursor = from.unwrap_or(Watermark {
-            xid: 0,
-            position: 0,
-        });
+        let mut cursor = from.unwrap_or(Watermark::START);
 
         Box::pin(async_stream::stream! {
             let mut wakeups = wakeups.subscribe();
@@ -286,6 +294,43 @@ where
                 }
             }
         })
+    }
+
+    async fn load_checkpointed(
+        &self,
+        filters: &[EventFilter<Self::Id, Self::Position>],
+        from: Option<&Self::Checkpoint>,
+    ) -> Result<CheckpointedEvents<Self>, Self::Error> {
+        let from = from.copied().unwrap_or(Watermark::START);
+        // `settled` is evaluated against the same snapshot that decides which
+        // rows are visible, so the boundary and the rows cannot disagree.
+        let mut qb = QueryBuilder::<Postgres>::new(
+            "SELECT aggregate_kind, aggregate_id, event_kind, position, xid, data, metadata, xid \
+             < pg_snapshot_xmin(pg_current_snapshot())::text::bigint AS settled FROM es_events \
+             WHERE (xid, position) > (",
+        );
+        qb.push_bind(from.xid)
+            .push(", ")
+            .push_bind(from.position)
+            .push(") AND ");
+        push_filter_predicate(&mut qb, filters);
+        qb.push(" ORDER BY xid, position");
+
+        let rows = qb.build().fetch_all(&self.pool).await?;
+        // Rows are ordered by `xid`, so the settled ones form a prefix.
+        let settled = rows.partition_point(|row| row.get("settled"));
+        let events = rows
+            .iter()
+            .map(|row| {
+                let (xid, event) = row_to_event::<Id, M>(row)?;
+                let checkpoint = Watermark {
+                    xid,
+                    position: event.position,
+                };
+                Ok(Checkpointed { checkpoint, event })
+            })
+            .collect::<Result<_, Error>>()?;
+        Ok(CheckpointedEvents { events, settled })
     }
 
     async fn current_checkpoint(

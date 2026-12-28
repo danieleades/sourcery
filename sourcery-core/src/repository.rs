@@ -46,8 +46,10 @@ use crate::{
     projection::{EventHandler, Projection, ProjectionError, Routes},
     reactor::{Reactor, ReactorBuilder},
     snapshot::{OfferSnapshotError, Snapshot, SnapshotOffer, SnapshotStore},
-    store::{EventFilter, EventStore, GloballyOrderedStore, OptimisticCommitError, StoredEvents},
-    subscription::{ConsistencyToken, SubscribableStore, SubscriptionBuilder},
+    store::{EventFilter, EventStore, OptimisticCommitError, StoredEvent, StoredEvents},
+    subscription::{
+        Checkpointed, CheckpointedEvents, ConsistencyToken, SubscribableStore, SubscriptionBuilder,
+    },
 };
 
 /// Internal alias for aggregate load/replay failures.
@@ -229,28 +231,24 @@ where
 }
 
 /// Replay projection events using the projection's registered handlers.
-fn replay_projection_events<P, S>(
+fn replay_projection_events<'a, P, S>(
     projection: &mut P,
-    events: &StoredEvents<S::Id, S::Position, S::Data, S::Metadata>,
+    events: impl IntoIterator<Item = &'a StoredEvent<S::Id, S::Position, S::Data, S::Metadata>>,
     routes: &Routes<S, EventHandler<P, S>>,
     store: &S,
-) -> Result<Option<S::Position>, ProjectionError<S::Error>>
+) -> Result<(), ProjectionError<S::Error>>
 where
-    S: EventStore,
-    S::Position: Clone,
+    S: EventStore + 'a,
     P: Projection<Id = S::Id, Metadata = S::Metadata>,
 {
-    let mut last_position = None;
-
     for stored in events {
         for handler in routes.handlers_for(stored) {
             (handler)(projection, stored, store)
                 .map_err(|error| ProjectionError::EventDecode(error.into_decode_error()))?;
         }
-        last_position = Some(stored.position());
     }
 
-    Ok(last_position)
+    Ok(())
 }
 
 /// Snapshot-enabled repository mode wrapper.
@@ -1021,13 +1019,19 @@ where
 
 impl<S, M> Repository<S, M>
 where
-    S: EventStore + GloballyOrderedStore,
-    S::Position: Ord,
+    S: SubscribableStore,
 {
     /// Load a projection with snapshot support.
     ///
-    /// Loads the most recent snapshot (if available), replays events from that
-    /// position, and offers a new snapshot after loading.
+    /// Loads the most recent snapshot (if available), replays the events after
+    /// it, and offers a new snapshot.
+    ///
+    /// The returned projection reflects every committed event. The snapshot
+    /// covers only [settled](CheckpointedEvents::settled) events, so an event
+    /// from a transaction still in flight is picked up by a later load rather
+    /// than skipped. Snapshots are therefore keyed by
+    /// [`Checkpoint`](SubscribableStore::Checkpoint), not by position, and
+    /// events are applied in checkpoint order, as in a subscription.
     ///
     /// The projection snapshot store is supplied explicitly and is independent
     /// of any aggregate snapshot store configured via
@@ -1057,43 +1061,43 @@ where
     where
         P: Projection<Id = S::Id, Metadata = S::Metadata> + Serialize + DeserializeOwned + Sync,
         P::InstanceId: Send + Sync,
-        PS: SnapshotStore<P::InstanceId, Position = S::Position> + Sync,
+        PS: SnapshotStore<P::InstanceId, Position = S::Checkpoint> + Sync,
         M: Sync,
     {
         tracing::debug!("loading projection with snapshot");
 
-        let (mut projection, snapshot_position) =
+        let (mut projection, checkpoint) =
             crate::subscription::load_snapshot::<P, PS>(snapshots, instance_id).await;
 
         let routes = P::filters::<S>(instance_id).routes;
-        let mut event_filters = routes.event_filters();
-        for filter in &mut event_filters {
-            filter.after_position.clone_from(&snapshot_position);
-        }
+        let event_filters = routes.event_filters();
 
-        let events = self
+        let CheckpointedEvents { events, settled } = self
             .store
-            .load_events(&event_filters)
+            .load_checkpointed(&event_filters, checkpoint.as_ref())
             .await
             .map_err(ProjectionError::Store)?;
+        let (settled, unsettled) = events.split_at(settled);
 
-        let event_count = events.len();
-        let last_position =
-            replay_projection_events(&mut projection, &events, &routes, &self.store)?;
+        let replay = |projection: &mut P, events: &[Checkpointed<S>]| {
+            let events = events.iter().map(|delivery| &delivery.event);
+            replay_projection_events(projection, events, &routes, &self.store)
+        };
 
-        if event_count > 0
-            && let Some(position) = last_position
-        {
+        replay(&mut projection, settled)?;
+        if let Some(last) = settled.last() {
             crate::subscription::offer_projection_snapshot::<P, PS>(
                 snapshots,
                 instance_id,
-                event_count as u64,
-                &position,
+                settled.len() as u64,
+                &last.checkpoint,
                 &projection,
             )
             .await;
         }
+        replay(&mut projection, unsettled)?;
 
+        let event_count = events.len();
         tracing::info!(events_applied = event_count, "projection loaded");
         Ok(projection)
     }

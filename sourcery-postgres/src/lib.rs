@@ -21,8 +21,8 @@ use sourcery_core::{
     concurrency::ConcurrencyConflict,
     event::DomainEvent,
     store::{
-        CommitError, Committed, EventFilter, EventStore, GloballyOrderedStore, LoadEventsResult,
-        OptimisticCommitError, StoredEvent,
+        CommitError, Committed, EventFilter, EventStore, LoadEventsResult, OptimisticCommitError,
+        StoredEvent,
     },
 };
 use sqlx::{PgPool, Postgres, QueryBuilder, Row};
@@ -503,14 +503,6 @@ where
         let rows = qb.build().fetch_all(&self.pool).await?;
         rows.iter().map(row_to_stored_event::<Id, M>).collect()
     }
-}
-
-impl<Id, M> GloballyOrderedStore for Store<Id, M>
-where
-    Id: Clone + PartialEq + Send + Sync + 'static + Display + FromStr,
-    <Id as FromStr>::Err: std::error::Error + Send + Sync + 'static,
-    M: Serialize + DeserializeOwned + Clone + Send + Sync + 'static,
-{
 }
 
 #[cfg(test)]

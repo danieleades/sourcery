@@ -22,8 +22,8 @@ pub use sourcery_core::{
     repository::{Repository, SnapshotRepository},
     subscription,
     subscription::{
-        AwaitError, Checkpointed, ConsistencyToken, Delivery, RunnerError, SubscribableStore,
-        Subscription, SubscriptionBuilder, SubscriptionHandle,
+        AwaitError, Checkpointed, CheckpointedEvents, ConsistencyToken, Delivery, RunnerError,
+        SubscribableStore, Subscription, SubscriptionBuilder, SubscriptionHandle,
     },
 };
 // Re-export proc macro derives so consumers only depend on `sourcery`.
@@ -36,9 +36,7 @@ pub mod store {
     // Most users should interact with the Repository API instead.
     #[doc(hidden)]
     pub use sourcery_core::store::{CommitError, Committed, OptimisticCommitError};
-    pub use sourcery_core::store::{
-        EventFilter, EventStore, GloballyOrderedStore, NonEmpty, StoredEvent,
-    };
+    pub use sourcery_core::store::{EventFilter, EventStore, NonEmpty, StoredEvent};
 
     #[cfg(feature = "postgres")]
     #[cfg_attr(docsrs, doc(cfg(feature = "postgres")))]

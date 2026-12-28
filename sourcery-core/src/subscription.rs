@@ -67,6 +67,17 @@ pub struct Checkpointed<S: SubscribableStore + ?Sized> {
     >,
 }
 
+/// Matching events loaded by [`SubscribableStore::load_checkpointed`].
+pub struct CheckpointedEvents<S: SubscribableStore + ?Sized> {
+    /// Committed matching events, in checkpoint order.
+    pub events: Vec<Checkpointed<S>>,
+    /// How many leading `events` are settled: no matching event can later
+    /// appear at or before their checkpoints, so it is safe to resume after
+    /// them. Later events are committed, but a concurrent writer may still
+    /// commit an event that sorts before them.
+    pub settled: usize,
+}
+
 /// An item yielded by [`SubscribableStore::subscribe`]: either a matching event
 /// or a global progress frontier.
 ///
@@ -212,6 +223,21 @@ pub trait SubscribableStore: EventStore {
         filters: &[EventFilter<Self::Id, Self::Position>],
         from: Option<Self::Checkpoint>,
     ) -> Pin<Box<impl Stream<Item = Result<Delivery<Self>, Self::Error>> + Send + '_>>;
+
+    /// Load every committed event matching `filters` strictly after `from`.
+    ///
+    /// Unlike [`subscribe`](Self::subscribe), this includes events that are not
+    /// yet settled, so the result reflects all prior writes. Persist a resume
+    /// cursor only from the [`settled`](CheckpointedEvents::settled) prefix.
+    ///
+    /// # Errors
+    ///
+    /// Returns a store-specific error when loading fails.
+    fn load_checkpointed(
+        &self,
+        filters: &[EventFilter<Self::Id, Self::Position>],
+        from: Option<&Self::Checkpoint>,
+    ) -> impl Future<Output = Result<CheckpointedEvents<Self>, Self::Error>> + Send;
 
     /// The largest checkpoint currently reachable by catch-up for `filters`.
     ///
