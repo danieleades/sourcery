@@ -32,8 +32,6 @@
 //! See the [quickstart example](https://github.com/danieleades/sourcery/blob/main/examples/quickstart.rs)
 //! for a complete working example.
 
-use std::convert::Infallible;
-
 use nonempty::NonEmpty;
 use serde::{Serialize, de::DeserializeOwned};
 use thiserror::Error;
@@ -45,7 +43,7 @@ use crate::{
     key::StorageKey,
     projection::{EventHandler, Projection, ProjectionError, Routes},
     reactor::{Reactor, ReactorBuilder},
-    snapshot::{OfferSnapshotError, Snapshot, SnapshotOffer, SnapshotStore},
+    snapshot::{NoSnapshots, Snapshot, SnapshotPolicy, SnapshotStore},
     store::{EventFilter, EventStore, OptimisticCommitError, StoredEvent, StoredEvents},
     subscription::{
         Checkpointed, CheckpointedEvents, ConsistencyToken, SubscribableStore, SubscriptionBuilder,
@@ -92,41 +90,29 @@ where
     Store(#[source] StoreError),
 }
 
+/// Whether a repository snapshots aggregates: [`NoSnapshots`] or [`Snapshots`].
+///
+/// This is a separate trait from [`SnapshotStore`] so that aggregates need
+/// serde support only when snapshots are enabled.
 #[doc(hidden)]
-pub trait SnapshotPolicy<S: EventStore, A: Aggregate>: private::Sealed {
-    /// Precomputed snapshot payload representation.
-    type Prepared;
+pub trait AggregateSnapshots<S: EventStore, A: Aggregate>: private::Sealed {
+    /// Whether to save, given the number of events since the last snapshot.
+    fn should_snapshot(&self, events_since: u64) -> bool;
 
-    /// Load the snapshot baseline for an aggregate, if available.
-    fn load_base(
-        &self,
-        kind: &str,
-        id: &S::Id,
-    ) -> impl std::future::Future<Output = Option<(A, S::Position)>> + Send;
+    /// Load the latest snapshot. Failures are logged; the caller replays the
+    /// full stream instead.
+    fn load(&self, id: &S::Id) -> impl Future<Output = Option<Snapshot<S::Position, A>>> + Send;
 
-    /// Prepare snapshot state after appending events to an existing aggregate.
-    fn prepare_snapshot_from_existing(
-        &self,
-        aggregate: A,
-        events: &NonEmpty<A::Event>,
-    ) -> Self::Prepared;
-
-    /// Prepare snapshot state when creating a new aggregate stream.
-    fn prepare_snapshot_from_new(&self, events: &NonEmpty<A::Event>) -> Self::Prepared;
-
-    /// Offer a prepared snapshot payload to the underlying snapshot store.
+    /// Save a snapshot.
     ///
     /// Infallible by design: the events are already committed, so reporting a
     /// failure would invite the caller to retry a command that succeeded.
     /// Failures are logged; the next load replays more events.
-    fn offer_snapshot(
+    fn save(
         &self,
-        kind: &str,
         id: &S::Id,
-        events_since_snapshot: u64,
-        new_position: &S::Position,
-        prepared: Self::Prepared,
-    ) -> impl std::future::Future<Output = ()> + Send;
+        snapshot: Snapshot<S::Position, A>,
+    ) -> impl Future<Output = ()> + Send;
 }
 
 /// Internal aggregate load result enriched with version/snapshot counters.
@@ -262,52 +248,45 @@ where
 ///
 /// ```ignore
 /// let repo = Repository::new(store)
-///     .with_snapshots(snapshot_store);
+///     .with_snapshots(snapshot_store, SnapshotPolicy::Every(100));
 /// ```
 #[derive(Clone)]
-pub struct Snapshots<SS>(
-    /// The underlying snapshot store implementation.
-    ///
-    /// This field is public for trait implementation purposes only.
-    /// Do not access it directly.
-    #[doc(hidden)]
-    pub SS,
-);
+pub struct Snapshots<SS> {
+    pub(crate) store: SS,
+    pub(crate) policy: SnapshotPolicy,
+}
 
-impl<Id, SS> SnapshotStore<Id> for Snapshots<SS>
-where
-    Id: Send + Sync + 'static,
-    SS: SnapshotStore<Id>,
-{
-    type Error = SS::Error;
-    type Position = SS::Position;
+impl<Pos> Snapshots<NoSnapshots<Pos>> {
+    /// Neither load nor save anything.
+    pub(crate) const fn disabled() -> Self {
+        Self::new(NoSnapshots::new(), SnapshotPolicy::Never)
+    }
+}
 
-    async fn load<T>(
-        &self,
-        kind: &str,
-        id: &Id,
-    ) -> Result<Option<Snapshot<Self::Position, T>>, Self::Error>
-    where
-        T: DeserializeOwned,
-    {
-        self.0.load(kind, id).await
+impl<SS> Snapshots<SS> {
+    pub(crate) const fn new(store: SS, policy: SnapshotPolicy) -> Self {
+        Self { store, policy }
     }
 
-    async fn offer_snapshot<CE, T, Create>(
+    /// Save a snapshot if the policy says it is due, resetting `events_since`
+    /// once it is saved.
+    pub(crate) async fn save_if_due<Id, T>(
         &self,
         kind: &str,
         id: &Id,
-        events_since_last_snapshot: u64,
-        create_snapshot: Create,
-    ) -> Result<SnapshotOffer, OfferSnapshotError<Self::Error, CE>>
+        events_since: &mut u64,
+        snapshot: Snapshot<SS::Position, T>,
+    ) -> Result<(), SS::Error>
     where
-        CE: std::error::Error + Send + Sync + 'static,
-        T: Serialize,
-        Create: FnOnce() -> Result<Snapshot<Self::Position, T>, CE> + Send,
+        Id: Sync,
+        T: Serialize + Send,
+        SS: SnapshotStore<Id>,
     {
-        self.0
-            .offer_snapshot(kind, id, events_since_last_snapshot, create_snapshot)
-            .await
+        if self.policy.is_due(*events_since) {
+            self.store.save(kind, id, snapshot).await?;
+            *events_since = 0;
+        }
+        Ok(())
     }
 }
 
@@ -315,110 +294,55 @@ mod private {
     /// Sealed marker used to constrain type-state policies.
     pub trait Sealed {}
 
-    impl<Pos> Sealed for crate::snapshot::NoSnapshots<Pos> {}
+    impl<Pos> Sealed for super::NoSnapshots<Pos> {}
     impl<SS> Sealed for super::Snapshots<SS> {}
 }
 
-impl<S, A> SnapshotPolicy<S, A> for crate::snapshot::NoSnapshots<S::Position>
+impl<S, A> AggregateSnapshots<S, A> for NoSnapshots<S::Position>
 where
     S: EventStore,
-    A: Aggregate,
+    A: Aggregate + Send,
 {
-    type Prepared = ();
-
-    #[allow(
-        clippy::unused_async_trait_impl,
-        reason = "async keeps this no-op implementation equivalent to the trait future contract; \
-                  revisit after https://github.com/rust-lang/rust/issues/109417"
-    )]
-    async fn load_base(&self, _kind: &str, _id: &S::Id) -> Option<(A, S::Position)> {
-        None
+    fn should_snapshot(&self, _events_since: u64) -> bool {
+        false
     }
 
-    fn prepare_snapshot_from_existing(
-        &self,
-        _aggregate: A,
-        _events: &NonEmpty<A::Event>,
-    ) -> Self::Prepared {
+    fn load(&self, _id: &S::Id) -> impl Future<Output = Option<Snapshot<S::Position, A>>> + Send {
+        std::future::ready(None)
     }
 
-    fn prepare_snapshot_from_new(&self, _events: &NonEmpty<A::Event>) -> Self::Prepared {}
-
-    #[allow(
-        clippy::unused_async_trait_impl,
-        reason = "async keeps this no-op implementation equivalent to the trait future contract; \
-                  revisit after https://github.com/rust-lang/rust/issues/109417"
-    )]
-    async fn offer_snapshot(
+    fn save(
         &self,
-        _kind: &str,
         _id: &S::Id,
-        _events_since_snapshot: u64,
-        _new_position: &S::Position,
-        _prepared: Self::Prepared,
-    ) {
+        _snapshot: Snapshot<S::Position, A>,
+    ) -> impl Future<Output = ()> + Send {
+        std::future::ready(())
     }
 }
 
-impl<S, A, SS> SnapshotPolicy<S, A> for Snapshots<SS>
+impl<S, A, SS> AggregateSnapshots<S, A> for Snapshots<SS>
 where
     S: EventStore,
     A: Aggregate + Serialize + DeserializeOwned + Send,
     SS: SnapshotStore<S::Id, Position = S::Position>,
 {
-    type Prepared = A;
+    fn should_snapshot(&self, events_since: u64) -> bool {
+        self.policy.is_due(events_since)
+    }
 
-    async fn load_base(&self, kind: &str, id: &S::Id) -> Option<(A, S::Position)> {
-        self.0
-            .load::<A>(kind, id)
+    async fn load(&self, id: &S::Id) -> Option<Snapshot<S::Position, A>> {
+        self.store
+            .load(A::KIND, id)
             .await
-            .inspect_err(|e| {
-                tracing::error!(
-                    error = %e,
-                    "failed to load snapshot, falling back to full replay"
-                );
+            .inspect_err(|error| {
+                tracing::error!(%error, "failed to load snapshot, falling back to full replay");
             })
             .ok()
             .flatten()
-            .map(|snapshot| (snapshot.data, snapshot.position))
     }
 
-    fn prepare_snapshot_from_existing(
-        &self,
-        mut aggregate: A,
-        events: &NonEmpty<A::Event>,
-    ) -> Self::Prepared {
-        for event in events {
-            aggregate.apply(event);
-        }
-        aggregate
-    }
-
-    fn prepare_snapshot_from_new(&self, events: &NonEmpty<A::Event>) -> Self::Prepared {
-        create_from_new_events::<A>(events)
-    }
-
-    async fn offer_snapshot(
-        &self,
-        kind: &str,
-        id: &S::Id,
-        events_since_snapshot: u64,
-        new_position: &S::Position,
-        prepared: Self::Prepared,
-    ) {
-        let offer_result = self.0.offer_snapshot(
-            kind,
-            id,
-            events_since_snapshot,
-            move || -> Result<Snapshot<S::Position, A>, Infallible> {
-                Ok(Snapshot {
-                    position: new_position.clone(),
-                    data: prepared,
-                })
-            },
-        );
-
-        if let Err(error) = offer_result.await {
+    async fn save(&self, id: &S::Id, snapshot: Snapshot<S::Position, A>) {
+        if let Err(error) = self.store.save(A::KIND, id, snapshot).await {
             tracing::warn!(%error, "failed to store aggregate snapshot");
         }
     }
@@ -429,7 +353,7 @@ where
 ///
 /// ```ignore
 /// let repo: SnapshotRepository<_, _> = Repository::new(store)
-///     .with_snapshots(snapshot::inmemory::Store::every(100));
+///     .with_snapshots(snapshot::inmemory::Store::new(), SnapshotPolicy::Every(100));
 /// ```
 pub type SnapshotRepository<S, SS> = Repository<S, Snapshots<SS>>;
 
@@ -460,7 +384,7 @@ pub type SnapshotRepository<S, SS> = Repository<S, Snapshots<SS>>;
 /// let report = repo.load_projection::<InventoryReport>(&()).await?;
 ///
 /// // Enable snapshots for faster loading
-/// let repo_with_snaps = repo.with_snapshots(snapshot_store);
+/// let repo_with_snaps = repo.with_snapshots(snapshot_store, SnapshotPolicy::Every(100));
 /// ```
 ///
 /// # Concurrency
@@ -478,7 +402,7 @@ pub type SnapshotRepository<S, SS> = Repository<S, Snapshots<SS>>;
 /// - [`upsert()`](Self::upsert) - Create-or-update command execution
 /// - [`load()`](Self::load) - Aggregate loading
 /// - [`load_projection()`](Self::load_projection) - Projection loading
-pub struct Repository<S, M = crate::snapshot::NoSnapshots<<S as EventStore>::Position>>
+pub struct Repository<S, M = NoSnapshots<<S as EventStore>::Position>>
 where
     S: EventStore,
 {
@@ -495,7 +419,7 @@ where
     pub const fn new(store: S) -> Self {
         Self {
             store,
-            snapshots: crate::snapshot::NoSnapshots::new(),
+            snapshots: NoSnapshots::new(),
         }
     }
 }
@@ -526,15 +450,19 @@ where
         &self.store
     }
 
-    /// Enable snapshot support for this repository.
+    /// Enable aggregate snapshots, saved to `store` when `policy` says so.
     #[must_use]
-    pub fn with_snapshots<SS>(self, snapshots: SS) -> Repository<S, Snapshots<SS>>
+    pub fn with_snapshots<SS>(
+        self,
+        store: SS,
+        policy: SnapshotPolicy,
+    ) -> Repository<S, Snapshots<SS>>
     where
         SS: SnapshotStore<S::Id, Position = S::Position>,
     {
         Repository {
             store: self.store,
-            snapshots: Snapshots(snapshots),
+            snapshots: Snapshots::new(store, policy),
         }
     }
 
@@ -601,7 +529,7 @@ where
         A: Aggregate + Send,
         A::Id: StorageKey<S::Id> + Sync,
         A::Event: ProjectionEvent,
-        M: SnapshotPolicy<S, A> + Sync,
+        M: AggregateSnapshots<S, A> + Sync,
     {
         let key = id.to_key();
         Ok(self.load_aggregate::<A>(&key).await?.map(|la| la.aggregate))
@@ -616,14 +544,14 @@ where
     where
         A: Aggregate + Send,
         A::Event: ProjectionEvent,
-        M: SnapshotPolicy<S, A> + Sync,
+        M: AggregateSnapshots<S, A> + Sync,
     {
-        let snapshot = self.snapshots.load_base(A::KIND, id).await;
+        let snapshot = self.snapshots.load(id).await;
 
         let filters = aggregate_event_filters::<S, A::Event>(
             A::KIND,
             id,
-            snapshot.as_ref().map(|(_, pos)| pos),
+            snapshot.as_ref().map(|snapshot| &snapshot.position),
         );
 
         let events = self
@@ -632,11 +560,15 @@ where
             .await
             .map_err(ProjectionError::Store)?;
 
-        if let Some((mut agg, snap_pos)) = snapshot {
+        if let Some(Snapshot {
+            data: mut agg,
+            position,
+        }) = snapshot
+        {
             // Resume from snapshot; apply subsequent events.
             let last_event_pos = apply_stored_events::<A, S>(&mut agg, &self.store, &events)
                 .map_err(ProjectionError::EventDecode)?;
-            let version = last_event_pos.or(Some(snap_pos));
+            let version = last_event_pos.or(Some(position));
             return Ok(Some(LoadedAggregate {
                 aggregate: agg,
                 version,
@@ -657,31 +589,61 @@ where
         }
     }
 
-    /// Commit events to the store and, on success, offer a snapshot.
+    /// Commit the events produced by a command and, if one is due, save a
+    /// snapshot.
     ///
-    /// `expected_version` is `None` for new streams and `Some(v)` for existing
-    /// ones. `prepared_snapshot` is computed before this call so that snapshot
-    /// serialisation does not happen inside the store's critical section.
-    async fn persist_events<A>(
+    /// `loaded` is the aggregate that handled the command, or `None` for a new
+    /// stream.
+    async fn commit<A>(
         &self,
         id: &S::Id,
-        expected_version: Option<S::Position>,
-        events_since_snapshot: u64,
+        loaded: Option<LoadedAggregate<A, S::Position>>,
         events: NonEmpty<A::Event>,
-        prepared_snapshot: M::Prepared,
         metadata: &S::Metadata,
     ) -> Result<S::Position, CommandError<A::Error, S::Position, S::Error>>
     where
-        A: Aggregate,
+        A: Aggregate + Send,
         A::Event: EventKind + Serialize + Send + Sync,
         S::Metadata: Clone,
-        M: SnapshotPolicy<S, A> + Sync,
+        M: AggregateSnapshots<S, A> + Sync,
     {
-        let new_position = self
+        let is_new = loaded.is_none();
+        let (aggregate, version, events_since_snapshot) = match loaded {
+            Some(loaded) => (
+                Some(loaded.aggregate),
+                loaded.version,
+                loaded.events_since_snapshot,
+            ),
+            None => (None, None, 0),
+        };
+
+        // Built before the commit, which consumes the events, and only if it
+        // will be saved.
+        let snapshot = self
+            .snapshots
+            .should_snapshot(events_since_snapshot + events.len() as u64)
+            .then(|| {
+                aggregate.map_or_else(
+                    || create_from_new_events::<A>(&events),
+                    |mut aggregate| {
+                        for event in &events {
+                            aggregate.apply(event);
+                        }
+                        aggregate
+                    },
+                )
+            });
+
+        let position = self
             .store
-            .commit_events_optimistic::<A::Event>(A::KIND, id, expected_version, events, metadata)
+            .commit_events_optimistic::<A::Event>(A::KIND, id, version, events, metadata)
             .await
             .map_err(|error| match error {
+                // The commit expected a new stream, so a conflict means it
+                // exists.
+                OptimisticCommitError::Conflict(_) if is_new => {
+                    CommandError::Lifecycle(LifecycleError::AggregateAlreadyExists)
+                }
                 OptimisticCommitError::Conflict(conflict) => CommandError::Concurrency(conflict),
                 OptimisticCommitError::Store(err)
                 | OptimisticCommitError::Serialization { source: err, .. } => {
@@ -690,89 +652,12 @@ where
             })?
             .last_position;
 
-        self.snapshots
-            .offer_snapshot(
-                A::KIND,
-                id,
-                events_since_snapshot,
-                &new_position,
-                prepared_snapshot,
-            )
-            .await;
+        if let Some(data) = snapshot {
+            let position = position.clone();
+            self.snapshots.save(id, Snapshot { position, data }).await;
+        }
 
-        Ok(new_position)
-    }
-
-    /// Persist new events produced from a creation command.
-    ///
-    /// This is the shared tail of [`create`](Self::create) and the creation
-    /// branch of [`upsert`](Self::upsert).
-    async fn finalize_create<A>(
-        &self,
-        id: &S::Id,
-        events: NonEmpty<A::Event>,
-        metadata: &S::Metadata,
-    ) -> Result<S::Position, CommandError<A::Error, S::Position, S::Error>>
-    where
-        A: Aggregate,
-        A::Event: EventKind + Serialize + Send + Sync,
-        S::Metadata: Clone,
-        M: SnapshotPolicy<S, A> + Sync,
-    {
-        let total_events_since_snapshot = events.len() as u64;
-        let prepared = self.snapshots.prepare_snapshot_from_new(&events);
-
-        self.persist_events::<A>(
-            id,
-            None,
-            total_events_since_snapshot,
-            events,
-            prepared,
-            metadata,
-        )
-        .await
-        .map_err(|error| match error {
-            // The commit expected a new stream, so a conflict means it exists.
-            CommandError::Concurrency(_) => {
-                CommandError::Lifecycle(LifecycleError::AggregateAlreadyExists)
-            }
-            error => error,
-        })
-    }
-
-    /// Persist events produced by handling a command against an existing
-    /// aggregate.
-    ///
-    /// This is the shared tail of [`update`](Self::update) and the update
-    /// branch of [`upsert`](Self::upsert).
-    async fn finalize_update<A>(
-        &self,
-        id: &S::Id,
-        aggregate: A,
-        version: Option<S::Position>,
-        events_since_snapshot: u64,
-        events: NonEmpty<A::Event>,
-        metadata: &S::Metadata,
-    ) -> Result<S::Position, CommandError<A::Error, S::Position, S::Error>>
-    where
-        A: Aggregate,
-        A::Event: EventKind + Serialize + Send + Sync,
-        S::Metadata: Clone,
-        M: SnapshotPolicy<S, A> + Sync,
-    {
-        let total_events_since_snapshot = events_since_snapshot + events.len() as u64;
-        let prepared = self
-            .snapshots
-            .prepare_snapshot_from_existing(aggregate, &events);
-        self.persist_events::<A>(
-            id,
-            version,
-            total_events_since_snapshot,
-            events,
-            prepared,
-            metadata,
-        )
-        .await
+        Ok(position)
     }
 
     /// Execute a creation command, initialising a new aggregate stream.
@@ -793,13 +678,12 @@ where
         metadata: &'a S::Metadata,
     ) -> impl Future<Output = Result<(), CommandError<A::Error, S::Position, S::Error>>> + Send + 'a
     where
-        A: Aggregate + HandleCreate<Cmd> + 'a,
+        A: Aggregate + HandleCreate<Cmd> + Send + 'a,
         A::Id: StorageKey<S::Id> + Sync,
         A::Event: EventKind + Serialize + Send + Sync,
         Cmd: Sync,
         S::Metadata: Clone,
-        M: SnapshotPolicy<S, A> + Sync,
-        M::Prepared: Send,
+        M: AggregateSnapshots<S, A> + Sync,
     {
         async move {
             let key = id.to_key();
@@ -819,12 +703,11 @@ where
         metadata: &S::Metadata,
     ) -> Result<Option<S::Position>, CommandError<A::Error, S::Position, S::Error>>
     where
-        A: Aggregate + HandleCreate<Cmd>,
+        A: Aggregate + HandleCreate<Cmd> + Send,
         A::Event: EventKind + Serialize + Send + Sync,
         Cmd: Sync,
         S::Metadata: Clone,
-        M: SnapshotPolicy<S, A> + Sync,
-        M::Prepared: Send,
+        M: AggregateSnapshots<S, A> + Sync,
     {
         let new_events = <A as HandleCreate<Cmd>>::handle_create(command)
             .map_err(|error| CommandError::Aggregate(error.into()))?;
@@ -833,11 +716,9 @@ where
             return Ok(None);
         };
 
-        // No preflight existence check: `finalize_create` commits as a new
+        // No preflight existence check: `commit` commits as a new
         // stream and reports `AggregateAlreadyExists` atomically on conflict.
-        self.finalize_create::<A>(id, events, metadata)
-            .await
-            .map(Some)
+        self.commit::<A>(id, None, events, metadata).await.map(Some)
     }
 
     /// Execute a command against an existing aggregate stream.
@@ -862,8 +743,7 @@ where
         A::Event: ProjectionEvent + EventKind + Serialize + Send + Sync,
         Cmd: Sync,
         S::Metadata: Clone,
-        M: SnapshotPolicy<S, A> + Sync,
-        M::Prepared: Send,
+        M: AggregateSnapshots<S, A> + Sync,
     {
         async move {
             let key = id.to_key();
@@ -887,36 +767,24 @@ where
         A::Event: ProjectionEvent + EventKind + Serialize + Send + Sync,
         Cmd: Sync,
         S::Metadata: Clone,
-        M: SnapshotPolicy<S, A> + Sync,
-        M::Prepared: Send,
+        M: AggregateSnapshots<S, A> + Sync,
     {
-        let LoadedAggregate {
-            aggregate,
-            version,
-            events_since_snapshot,
-        } = self
+        let loaded = self
             .load_aggregate::<A>(id)
             .await
             .map_err(CommandError::Projection)?
             .ok_or(CommandError::Lifecycle(LifecycleError::AggregateNotFound))?;
 
-        let new_events = Handle::<Cmd>::handle(&aggregate, command)
+        let new_events = Handle::<Cmd>::handle(&loaded.aggregate, command)
             .map_err(|error| CommandError::Aggregate(error.into()))?;
 
         let Some(events) = NonEmpty::from_vec(new_events) else {
             return Ok(None);
         };
 
-        self.finalize_update::<A>(
-            id,
-            aggregate,
-            version,
-            events_since_snapshot,
-            events,
-            metadata,
-        )
-        .await
-        .map(Some)
+        self.commit::<A>(id, Some(loaded), events, metadata)
+            .await
+            .map(Some)
     }
 
     /// Execute a command that may create or update an aggregate stream.
@@ -946,8 +814,7 @@ where
         A::Event: ProjectionEvent + EventKind + Serialize + Send + Sync,
         Cmd: Sync,
         S::Metadata: Clone,
-        M: SnapshotPolicy<S, A> + Sync,
-        M::Prepared: Send,
+        M: AggregateSnapshots<S, A> + Sync,
     {
         async move {
             let key = id.to_key();
@@ -971,37 +838,24 @@ where
         A::Event: ProjectionEvent + EventKind + Serialize + Send + Sync,
         Cmd: Sync,
         S::Metadata: Clone,
-        M: SnapshotPolicy<S, A> + Sync,
-        M::Prepared: Send,
+        M: AggregateSnapshots<S, A> + Sync,
     {
         let loaded = self
             .load_aggregate::<A>(id)
             .await
             .map_err(CommandError::Projection)?;
 
-        if let Some(LoadedAggregate {
-            aggregate,
-            version,
-            events_since_snapshot,
-        }) = loaded
-        {
-            let new_events = Handle::<Cmd>::handle(&aggregate, command)
+        if let Some(loaded) = loaded {
+            let new_events = Handle::<Cmd>::handle(&loaded.aggregate, command)
                 .map_err(|error| CommandError::Aggregate(error.into()))?;
 
             let Some(events) = NonEmpty::from_vec(new_events) else {
                 return Ok(None);
             };
 
-            self.finalize_update::<A>(
-                id,
-                aggregate,
-                version,
-                events_since_snapshot,
-                events,
-                metadata,
-            )
-            .await
-            .map(Some)
+            self.commit::<A>(id, Some(loaded), events, metadata)
+                .await
+                .map(Some)
         } else {
             let new_events = <A as HandleCreate<Cmd>>::handle_create(command)
                 .map_err(|error| CommandError::Aggregate(error.into()))?;
@@ -1010,9 +864,7 @@ where
                 return Ok(None);
             };
 
-            self.finalize_create::<A>(id, events, metadata)
-                .await
-                .map(Some)
+            self.commit::<A>(id, None, events, metadata).await.map(Some)
         }
     }
 }
@@ -1024,7 +876,7 @@ where
     /// Load a projection with snapshot support.
     ///
     /// Loads the most recent snapshot (if available), replays the events after
-    /// it, and offers a new snapshot.
+    /// it, and saves a new snapshot if `policy` says so.
     ///
     /// The returned projection reflects every committed event. The snapshot
     /// covers only [settled](CheckpointedEvents::settled) events, so an event
@@ -1036,7 +888,7 @@ where
     /// The projection snapshot store is supplied explicitly and is independent
     /// of any aggregate snapshot store configured via
     /// [`with_snapshots`](Self::with_snapshots) — mirroring
-    /// [`subscribe_with_snapshots`](Self::subscribe_with_snapshots), which also
+    /// [`SubscriptionBuilder::with_snapshots`], which also
     /// takes its store as an argument. Because projection snapshots are keyed
     /// by `P::InstanceId` (which differs per projection), passing the store
     /// per call is what lets one repository snapshot several projections of
@@ -1057,6 +909,7 @@ where
         &self,
         instance_id: &P::InstanceId,
         snapshots: &PS,
+        policy: SnapshotPolicy,
     ) -> Result<P, ProjectionError<S::Error>>
     where
         P: Projection<Id = S::Id, Metadata = S::Metadata> + Serialize + DeserializeOwned + Sync,
@@ -1085,15 +938,16 @@ where
         };
 
         replay(&mut projection, settled)?;
-        if let Some(last) = settled.last() {
-            crate::subscription::offer_projection_snapshot::<P, PS>(
-                snapshots,
-                instance_id,
-                settled.len() as u64,
-                &last.checkpoint,
-                &projection,
-            )
-            .await;
+        if let Some(last) = settled.last()
+            && policy.is_due(settled.len() as u64)
+        {
+            let snapshot = Snapshot {
+                position: last.checkpoint.clone(),
+                data: &projection,
+            };
+            if let Err(error) = snapshots.save(P::KIND, instance_id, snapshot).await {
+                tracing::warn!(%error, "failed to store projection snapshot");
+            }
         }
         replay(&mut projection, unsettled)?;
 
@@ -1111,7 +965,7 @@ where
     /// Access the configured snapshot store.
     #[must_use]
     pub const fn snapshot_store(&self) -> &SS {
-        &self.snapshots.0
+        &self.snapshots.store
     }
 }
 
@@ -1125,10 +979,10 @@ where
     /// updates. The subscription replays historical events first (catch-up
     /// phase), then processes live events as they are committed.
     ///
-    /// Subscription snapshots are disabled. Use [`subscribe_with_snapshots()`]
+    /// Subscription snapshots are disabled. Use [`with_snapshots()`]
     /// to provide a snapshot store for the subscription.
     ///
-    /// [`subscribe_with_snapshots()`]: Self::subscribe_with_snapshots
+    /// [`with_snapshots()`]: SubscriptionBuilder::with_snapshots
     ///
     /// # Example
     ///
@@ -1151,7 +1005,7 @@ where
     pub fn subscribe<P>(
         &self,
         instance_id: P::InstanceId,
-    ) -> SubscriptionBuilder<S, P, crate::snapshot::NoSnapshots<S::Checkpoint>>
+    ) -> SubscriptionBuilder<S, P, NoSnapshots<S::Checkpoint>>
     where
         S: SubscribableStore + Clone + 'static,
         P: Projection<Id = S::Id, Metadata = S::Metadata>
@@ -1163,54 +1017,19 @@ where
         P::InstanceId: Clone + Send + Sync + 'static,
         P::Metadata: Send,
     {
-        SubscriptionBuilder::new(
-            self.store.clone(),
-            crate::snapshot::NoSnapshots::new(),
-            instance_id,
-        )
-    }
-
-    /// Start a continuous subscription with an explicit snapshot store.
-    ///
-    /// The snapshot store is keyed by `P::InstanceId` and tracks the
-    /// subscription's checkpoint for faster restart.
-    pub fn subscribe_with_snapshots<P, SS>(
-        &self,
-        instance_id: P::InstanceId,
-        snapshots: SS,
-    ) -> SubscriptionBuilder<S, P, SS>
-    where
-        S: SubscribableStore + Clone + 'static,
-        P: Projection<Id = S::Id, Metadata = S::Metadata>
-            + Serialize
-            + DeserializeOwned
-            + Send
-            + Sync
-            + 'static,
-        P::InstanceId: Clone + Send + Sync + 'static,
-        P::Metadata: Send,
-        SS: SnapshotStore<P::InstanceId, Position = S::Checkpoint> + Send + Sync + 'static,
-    {
-        SubscriptionBuilder::new(self.store.clone(), snapshots, instance_id)
+        SubscriptionBuilder::new(self.store.clone(), Snapshots::disabled(), instance_id)
     }
 
     /// Start a write-side reactor over a checkpointed event stream.
     ///
     /// Checkpoint persistence is disabled by default. Call
     /// [`ReactorBuilder::with_checkpoints`] to resume after restart.
-    pub fn react<R>(
-        &self,
-        reactor: R,
-    ) -> ReactorBuilder<S, R, crate::snapshot::NoSnapshots<S::Checkpoint>>
+    pub fn react<R>(&self, reactor: R) -> ReactorBuilder<S, R, NoSnapshots<S::Checkpoint>>
     where
         S: SubscribableStore + Clone + 'static,
         R: Reactor<Id = S::Id, Metadata = S::Metadata>,
     {
-        ReactorBuilder::new(
-            self.store.clone(),
-            reactor,
-            crate::snapshot::NoSnapshots::new(),
-        )
+        ReactorBuilder::new(self.store.clone(), reactor, Snapshots::disabled())
     }
 
     /// Execute a command against an existing aggregate stream and return an
@@ -1252,8 +1071,7 @@ where
         A::Event: ProjectionEvent + EventKind + Serialize + Send + Sync,
         Cmd: Sync,
         S::Metadata: Clone,
-        M: SnapshotPolicy<S, A> + Sync,
-        M::Prepared: Send,
+        M: AggregateSnapshots<S, A> + Sync,
     {
         let key = id.to_key();
         let position = self
@@ -1290,8 +1108,7 @@ where
         A::Event: ProjectionEvent + EventKind + Serialize + Send + Sync,
         Cmd: Sync,
         S::Metadata: Clone,
-        M: SnapshotPolicy<S, A> + Sync,
-        M::Prepared: Send,
+        M: AggregateSnapshots<S, A> + Sync,
     {
         let key = id.to_key();
         let position = self
@@ -1323,13 +1140,12 @@ where
     >
     where
         S: SubscribableStore,
-        A: Aggregate + HandleCreate<Cmd>,
+        A: Aggregate + HandleCreate<Cmd> + Send,
         A::Id: StorageKey<S::Id> + Sync,
         A::Event: EventKind + Serialize + Send + Sync,
         Cmd: Sync,
         S::Metadata: Clone,
-        M: SnapshotPolicy<S, A> + Sync,
-        M::Prepared: Send,
+        M: AggregateSnapshots<S, A> + Sync,
     {
         let key = id.to_key();
         let position = self
@@ -1443,8 +1259,7 @@ where
         A::Event: ProjectionEvent + EventKind + serde::Serialize + Send + Sync,
         Cmd: Sync,
         S::Metadata: Clone,
-        M: SnapshotPolicy<S, A> + Sync,
-        M::Prepared: Send,
+        M: AggregateSnapshots<S, A> + Sync,
     {
         async move {
             let key = id.to_key();

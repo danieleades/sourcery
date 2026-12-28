@@ -7,73 +7,7 @@ use std::{
 
 use serde::{Serialize, de::DeserializeOwned};
 
-use super::{OfferSnapshotError, Snapshot, SnapshotOffer, SnapshotStore};
-
-/// Snapshot store policy for when to accept snapshot offers.
-///
-/// This policy is used by snapshot store implementations to determine when to
-/// persist snapshots:
-///
-/// - [`SnapshotPolicy::Always`]: Snapshot after every command (high storage
-///   cost, minimal replay)
-/// - [`SnapshotPolicy::EveryNEvents`]: Snapshot every N events (balanced
-///   approach)
-/// - [`SnapshotPolicy::Never`]: Don't persist snapshots (load-only mode)
-///
-/// # Guidelines
-///
-/// Choose based on your aggregate's characteristics:
-///
-/// ## Use `Always` when:
-/// - Event replay is expensive (complex business logic per event)
-/// - Aggregates accumulate many events (hundreds or thousands)
-/// - Storage cost is less important than read performance
-///
-/// ## Use `EveryNEvents(n)` when:
-/// - Balancing storage cost vs. replay cost
-/// - Aggregates have moderate event counts
-/// - Start with n=50-100 and tune based on profiling
-///
-/// ## Use `Never` when:
-/// - Running a read replica that consumes snapshots created elsewhere
-/// - Aggregates are short-lived (few events per instance)
-/// - Managing snapshots through an external process
-/// - Testing without snapshot overhead
-///
-/// # Example
-///
-/// ```ignore
-/// use sourcery::snapshot::inmemory::SnapshotPolicy;
-///
-/// // Use in custom snapshot store implementations
-/// impl MySnapshotStore {
-///     pub fn new(policy: SnapshotPolicy) -> Self {
-///         Self { policy }
-///     }
-/// }
-/// ```
-#[derive(Clone, Debug)]
-pub enum SnapshotPolicy {
-    /// Create a snapshot after every command.
-    Always,
-    /// Create a snapshot every N events.
-    EveryNEvents(u64),
-    /// Never create snapshots (load-only mode).
-    Never,
-}
-
-impl SnapshotPolicy {
-    /// Check if a snapshot should be created based on events since last
-    /// snapshot.
-    #[must_use]
-    pub const fn should_snapshot(&self, events_since: u64) -> bool {
-        match self {
-            Self::Always => true,
-            Self::EveryNEvents(threshold) => events_since >= *threshold,
-            Self::Never => false,
-        }
-    }
-}
+use super::{Snapshot, SnapshotStore};
 
 /// Error type for in-memory snapshot store.
 #[derive(Debug, thiserror::Error)]
@@ -101,7 +35,7 @@ type SnapshotMap<Pos> = HashMap<SnapshotKey, Snapshot<Pos, serde_json::Value>>;
 /// Thread-safe shared handle to the snapshot map.
 type SharedSnapshots<Pos> = Arc<RwLock<SnapshotMap<Pos>>>;
 
-/// In-memory snapshot store with configurable policy.
+/// In-memory snapshot store.
 ///
 /// This is a reference implementation suitable for testing and development.
 /// Production systems should implement [`SnapshotStore`] with durable storage.
@@ -124,60 +58,29 @@ type SharedSnapshots<Pos> = Arc<RwLock<SnapshotMap<Pos>>>;
 /// # Example
 ///
 /// ```ignore
-/// use sourcery::{Repository, store::inmemory, snapshot::inmemory};
+/// use sourcery::{Repository, snapshot::{self, SnapshotPolicy}, store};
 ///
 /// let repo = Repository::new(store::inmemory::Store::new())
-///     .with_snapshots(snapshot::inmemory::Store::every(100));
+///     .with_snapshots(snapshot::inmemory::Store::new(), SnapshotPolicy::Every(100));
 /// ```
 #[derive(Clone, Debug)]
 pub struct Store<Pos> {
     snapshots: SharedSnapshots<Pos>,
-    policy: SnapshotPolicy,
 }
 
 impl<Pos> Store<Pos> {
-    /// Create a snapshot store that saves after every command.
-    ///
-    /// Best for aggregates with expensive replay or many events.
-    /// See the policy guidelines above for choosing an appropriate cadence.
+    /// Create an empty snapshot store.
     #[must_use]
-    pub fn always() -> Self {
+    pub fn new() -> Self {
         Self {
-            snapshots: Arc::new(RwLock::new(HashMap::new())),
-            policy: SnapshotPolicy::Always,
-        }
-    }
-
-    /// Create a snapshot store that saves every N events.
-    ///
-    /// Recommended for most use cases. Start with `n = 50-100` and tune
-    /// based on your aggregate's replay cost.
-    /// See the policy guidelines above for choosing a policy.
-    #[must_use]
-    pub fn every(n: u64) -> Self {
-        Self {
-            snapshots: Arc::new(RwLock::new(HashMap::new())),
-            policy: SnapshotPolicy::EveryNEvents(n),
-        }
-    }
-
-    /// Create a snapshot store that never saves (load-only).
-    ///
-    /// Use for read replicas, short-lived aggregates, or when managing
-    /// snapshots externally. See the policy guidelines above for when this
-    /// fits.
-    #[must_use]
-    pub fn never() -> Self {
-        Self {
-            snapshots: Arc::new(RwLock::new(HashMap::new())),
-            policy: SnapshotPolicy::Never,
+            snapshots: Arc::default(),
         }
     }
 }
 
 impl<Pos> Default for Store<Pos> {
     fn default() -> Self {
-        Self::always()
+        Self::new()
     }
 }
 
@@ -213,55 +116,33 @@ where
         Ok(snapshot)
     }
 
-    #[tracing::instrument(skip(self, id, create_snapshot))]
-    async fn offer_snapshot<CE, T, Create>(
+    #[tracing::instrument(skip(self, id, snapshot))]
+    async fn save<T>(
         &self,
         kind: &str,
         id: &Id,
-        events_since_last_snapshot: u64,
-        create_snapshot: Create,
-    ) -> Result<SnapshotOffer, OfferSnapshotError<Self::Error, CE>>
+        snapshot: Snapshot<Pos, T>,
+    ) -> Result<(), Self::Error>
     where
-        CE: std::error::Error + Send + Sync + 'static,
-        T: Serialize,
-        Create: FnOnce() -> Result<Snapshot<Pos, T>, CE>,
+        T: Serialize + Send,
     {
-        if !self.policy.should_snapshot(events_since_last_snapshot) {
-            return Ok(SnapshotOffer::Declined);
-        }
-
-        let snapshot = match create_snapshot() {
-            Ok(snapshot) => snapshot,
-            Err(e) => return Err(OfferSnapshotError::Create(e)),
-        };
-        let data = serde_json::to_value(&snapshot.data)
-            .map_err(|e| OfferSnapshotError::Snapshot(Error::serialization(e)))?;
-        let key = SnapshotKey::new(kind, id).map_err(OfferSnapshotError::Snapshot)?;
-        let stored = Snapshot {
+        let key = SnapshotKey::new(kind, id)?;
+        let new = Snapshot {
             position: snapshot.position,
-            data,
+            data: serde_json::to_value(&snapshot.data).map_err(Error::serialization)?,
         };
 
-        let offer = {
-            let mut snapshots = self
-                .snapshots
-                .write()
-                .expect("snapshot store lock poisoned");
-            match snapshots.get(&key) {
-                Some(existing) if existing.position >= stored.position => SnapshotOffer::Declined,
-                _ => {
-                    snapshots.insert(key, stored);
-                    SnapshotOffer::Stored
+        self.snapshots
+            .write()
+            .expect("snapshot store lock poisoned")
+            .entry(key)
+            .and_modify(|stored| {
+                if stored.position < new.position {
+                    stored.clone_from(&new);
                 }
-            }
-        };
-
-        tracing::debug!(
-            events_since_last_snapshot,
-            ?offer,
-            "snapshot offer evaluated"
-        );
-        Ok(offer)
+            })
+            .or_insert(new);
+        Ok(())
     }
 }
 
@@ -290,156 +171,57 @@ impl SnapshotKey {
 
 #[cfg(test)]
 mod tests {
-    use std::convert::Infallible;
-
     use super::*;
 
-    #[test]
-    fn always_should_snapshot() {
-        let policy = SnapshotPolicy::Always;
-        assert!(policy.should_snapshot(0));
-        assert!(policy.should_snapshot(1));
-        assert!(policy.should_snapshot(100));
-    }
-
-    #[test]
-    fn every_n_at_threshold() {
-        let policy = SnapshotPolicy::EveryNEvents(3);
-        assert!(policy.should_snapshot(3));
-        assert!(policy.should_snapshot(4));
-        assert!(policy.should_snapshot(100));
-    }
-
-    #[test]
-    fn every_n_below_threshold() {
-        let policy = SnapshotPolicy::EveryNEvents(3);
-        assert!(!policy.should_snapshot(0));
-        assert!(!policy.should_snapshot(1));
-        assert!(!policy.should_snapshot(2));
-    }
-
-    #[test]
-    fn never_should_snapshot() {
-        let policy = SnapshotPolicy::Never;
-        assert!(!policy.should_snapshot(0));
-        assert!(!policy.should_snapshot(1));
-        assert!(!policy.should_snapshot(100));
+    const fn snapshot(position: u64, data: &str) -> Snapshot<u64, &str> {
+        Snapshot { position, data }
     }
 
     #[tokio::test]
     async fn load_returns_none_for_missing() {
-        let store = Store::<u64>::always();
+        let store = Store::<u64>::new();
         let result: Option<Snapshot<u64, String>> =
             store.load("test", &"id".to_string()).await.unwrap();
         assert!(result.is_none());
     }
 
     #[tokio::test]
-    async fn load_returns_stored_snapshot() {
-        let store = Store::<u64>::always();
+    async fn save_keeps_the_latest_position() {
+        let store = Store::<u64>::new();
         let id = "test-id".to_string();
 
-        store
-            .offer_snapshot::<Infallible, _, _>("test", &id, 1, || {
-                Ok(Snapshot {
-                    position: 5,
-                    data: "snapshot-data".to_string(),
-                })
-            })
-            .await
-            .unwrap();
-
-        let loaded: Snapshot<u64, String> = store.load("test", &id).await.unwrap().unwrap();
-        assert_eq!(loaded.position, 5);
-        assert_eq!(loaded.data, "snapshot-data");
-    }
-
-    #[tokio::test]
-    async fn offer_declines_older_position() {
-        let store = Store::<u64>::always();
-        let id = "test-id".to_string();
-
-        // Store initial snapshot at position 10
-        store
-            .offer_snapshot::<Infallible, _, _>("test", &id, 1, || {
-                Ok(Snapshot {
-                    position: 10,
-                    data: "first",
-                })
-            })
-            .await
-            .unwrap();
-
-        // Try to store older snapshot at position 5 - should be declined
-        let result = store
-            .offer_snapshot::<Infallible, _, _>("test", &id, 1, || {
-                Ok(Snapshot {
-                    position: 5,
-                    data: "older",
-                })
-            })
-            .await
-            .unwrap();
-
-        assert_eq!(result, SnapshotOffer::Declined);
-
-        // Verify original snapshot is still there
-        let loaded: Snapshot<u64, String> = store.load("test", &id).await.unwrap().unwrap();
-        assert_eq!(loaded.position, 10);
-        assert_eq!(loaded.data, "first");
-    }
-
-    #[test]
-    fn default_is_always() {
-        let store = Store::<u64>::default();
-        assert!(matches!(store.policy, SnapshotPolicy::Always));
+        for (position, data, expected) in [
+            (10, "first", (10, "first")),
+            (5, "older", (10, "first")),
+            (10, "same", (10, "first")),
+            (11, "newer", (11, "newer")),
+        ] {
+            store
+                .save("test", &id, snapshot(position, data))
+                .await
+                .unwrap();
+            let loaded: Snapshot<u64, String> = store.load("test", &id).await.unwrap().unwrap();
+            assert_eq!((loaded.position, loaded.data.as_str()), expected);
+        }
     }
 
     #[tokio::test]
     async fn one_store_serves_multiple_key_types() {
         // A single key-generic store holds snapshots keyed by `String`, `()`,
-        // and an integer at once, without collision — the capability that the
-        // old monomorphic `Store<Id, Pos>` could not provide.
-        let store = Store::<u64>::always();
+        // and an integer at once, without collision.
+        let store = Store::<u64>::new();
+        let s1 = "s1".to_string();
 
-        store
-            .offer_snapshot::<Infallible, _, _>("agg", &"s1".to_string(), 1, || {
-                Ok(Snapshot {
-                    position: 1,
-                    data: "by-string",
-                })
-            })
-            .await
-            .unwrap();
-        store
-            .offer_snapshot::<Infallible, _, _>("singleton", &(), 1, || {
-                Ok(Snapshot {
-                    position: 2,
-                    data: "by-unit",
-                })
-            })
-            .await
-            .unwrap();
-        store
-            .offer_snapshot::<Infallible, _, _>("agg", &7u32, 1, || {
-                Ok(Snapshot {
-                    position: 3,
-                    data: "by-int",
-                })
-            })
-            .await
-            .unwrap();
+        store.save("agg", &s1, snapshot(1, "string")).await.unwrap();
+        store.save("one", &(), snapshot(2, "unit")).await.unwrap();
+        store.save("agg", &7u32, snapshot(3, "int")).await.unwrap();
 
-        let by_string: Snapshot<u64, String> =
-            store.load("agg", &"s1".to_string()).await.unwrap().unwrap();
-        let by_unit: Snapshot<u64, String> = store.load("singleton", &()).await.unwrap().unwrap();
+        let by_string: Snapshot<u64, String> = store.load("agg", &s1).await.unwrap().unwrap();
+        let by_unit: Snapshot<u64, String> = store.load("one", &()).await.unwrap().unwrap();
         let by_int: Snapshot<u64, String> = store.load("agg", &7u32).await.unwrap().unwrap();
 
-        assert_eq!(by_string.data, "by-string");
-        assert_eq!(by_unit.data, "by-unit");
-        assert_eq!(by_int.data, "by-int");
-        // The string id "s1" and the integer id 7 share the "agg" kind but do
-        // not collide.
-        assert_ne!(by_string.position, by_int.position);
+        assert_eq!(by_string.data, "string");
+        assert_eq!(by_unit.data, "unit");
+        assert_eq!(by_int.data, "int");
     }
 }

@@ -41,7 +41,7 @@ fn get_bench_db() -> &'static BenchDb {
             let pool = PgPool::connect(&connection_string).await.unwrap();
 
             // Run migrations once
-            let store = Store::always(pool.clone());
+            let store = Store::new(pool.clone());
             store.migrate().await.unwrap();
 
             BenchDb {
@@ -55,22 +55,19 @@ fn get_bench_db() -> &'static BenchDb {
 fn bench_snapshot_load(c: &mut Criterion) {
     let db = get_bench_db();
     let rt = get_runtime();
-    let store = Store::always(db.pool.clone());
+    let store = Store::new(db.pool.clone());
 
     // Pre-populate some snapshots
     let ids: Vec<Uuid> = (0..100).map(|_| Uuid::new_v4()).collect();
     rt.block_on(async {
         for id in &ids {
             store
-                .offer_snapshot::<std::convert::Infallible, _, _>(
+                .save(
                     "bench.aggregate",
                     id,
-                    100,
-                    || {
-                        Ok(Snapshot {
-                            position: 1000,
-                            data: vec![0u8; 1024], // 1KB snapshot
-                        })
+                    Snapshot {
+                        position: 1000,
+                        data: vec![0u8; 1024], // 1KB snapshot
                     },
                 )
                 .await
@@ -100,59 +97,53 @@ fn bench_snapshot_load(c: &mut Criterion) {
     group.finish();
 }
 
-fn bench_snapshot_offer(c: &mut Criterion) {
+fn bench_snapshot_save(c: &mut Criterion) {
     let db = get_bench_db();
     let rt = get_runtime();
 
-    let mut group = c.benchmark_group("snapshot_offer");
+    let mut group = c.benchmark_group("snapshot_save");
     group.throughput(Throughput::Elements(1));
 
     // Benchmark insert (new snapshot)
     group.bench_function("insert_1kb", |b| {
-        let store = Store::always(db.pool.clone());
+        let store = Store::new(db.pool.clone());
         b.iter(|| {
             let id = Uuid::new_v4();
             rt.block_on(async {
                 store
-                    .offer_snapshot::<std::convert::Infallible, _, _>(
+                    .save(
                         "bench.aggregate",
                         &id,
-                        100,
-                        || {
-                            Ok(Snapshot {
-                                position: 1000,
-                                data: vec![0u8; 1024],
-                            })
+                        Snapshot {
+                            position: 1000,
+                            data: vec![0u8; 1024],
                         },
                     )
                     .await
-                    .unwrap()
-            })
+                    .unwrap();
+            });
         });
     });
 
     // Benchmark upsert (updating existing snapshot)
     group.bench_function("upsert_1kb", |b| {
-        let store = Store::always(db.pool.clone());
+        let store = Store::new(db.pool.clone());
         let id = Uuid::new_v4();
         let mut position = 0i64;
 
         // Create initial snapshot
         rt.block_on(async {
             store
-                .offer_snapshot::<std::convert::Infallible, _, _>(
+                .save(
                     "bench.aggregate",
                     &id,
-                    100,
-                    || {
-                        Ok(Snapshot {
-                            position: 0,
-                            data: vec![0u8; 1024],
-                        })
+                    Snapshot {
+                        position: 0,
+                        data: vec![0u8; 1024],
                     },
                 )
                 .await
-                .unwrap()
+                .unwrap();
         });
 
         b.iter(|| {
@@ -160,45 +151,17 @@ fn bench_snapshot_offer(c: &mut Criterion) {
             let pos = position;
             rt.block_on(async {
                 store
-                    .offer_snapshot::<std::convert::Infallible, _, _>(
+                    .save(
                         "bench.aggregate",
                         &id,
-                        100,
-                        || {
-                            Ok(Snapshot {
-                                position: pos,
-                                data: vec![0u8; 1024],
-                            })
+                        Snapshot {
+                            position: pos,
+                            data: vec![0u8; 1024],
                         },
                     )
                     .await
-                    .unwrap()
-            })
-        });
-    });
-
-    // Benchmark policy decline (no DB write)
-    group.bench_function("policy_decline", |b| {
-        let store = Store::never(db.pool.clone());
-        let id = Uuid::new_v4();
-
-        b.iter(|| {
-            rt.block_on(async {
-                store
-                    .offer_snapshot::<std::convert::Infallible, _, _>(
-                        "bench.aggregate",
-                        &id,
-                        100,
-                        || {
-                            Ok(Snapshot {
-                                position: 1000,
-                                data: vec![0u8; 1024],
-                            })
-                        },
-                    )
-                    .await
-                    .unwrap()
-            })
+                    .unwrap();
+            });
         });
     });
 
@@ -208,7 +171,7 @@ fn bench_snapshot_offer(c: &mut Criterion) {
 fn bench_snapshot_sizes(c: &mut Criterion) {
     let db = get_bench_db();
     let rt = get_runtime();
-    let store = Store::always(db.pool.clone());
+    let store = Store::new(db.pool.clone());
 
     let mut group = c.benchmark_group("snapshot_sizes");
 
@@ -220,20 +183,17 @@ fn bench_snapshot_sizes(c: &mut Criterion) {
                 let id = Uuid::new_v4();
                 rt.block_on(async {
                     store
-                        .offer_snapshot::<std::convert::Infallible, _, _>(
+                        .save(
                             "bench.aggregate",
                             &id,
-                            100,
-                            || {
-                                Ok(Snapshot {
-                                    position: 1000,
-                                    data: vec![0u8; size],
-                                })
+                            Snapshot {
+                                position: 1000,
+                                data: vec![0u8; size],
                             },
                         )
                         .await
-                        .unwrap()
-                })
+                        .unwrap();
+                });
             });
         });
 
@@ -241,19 +201,16 @@ fn bench_snapshot_sizes(c: &mut Criterion) {
         let id = Uuid::new_v4();
         rt.block_on(async {
             store
-                .offer_snapshot::<std::convert::Infallible, _, _>(
+                .save(
                     "bench.aggregate",
                     &id,
-                    100,
-                    || {
-                        Ok(Snapshot {
-                            position: 1000,
-                            data: vec![0u8; size],
-                        })
+                    Snapshot {
+                        position: 1000,
+                        data: vec![0u8; size],
                     },
                 )
                 .await
-                .unwrap()
+                .unwrap();
         });
 
         group.bench_function(format!("load_{size}b"), |b| {
@@ -269,7 +226,7 @@ fn bench_snapshot_sizes(c: &mut Criterion) {
 criterion_group!(
     benches,
     bench_snapshot_load,
-    bench_snapshot_offer,
+    bench_snapshot_save,
     bench_snapshot_sizes
 );
 criterion_main!(benches);

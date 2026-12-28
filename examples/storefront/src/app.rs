@@ -30,5 +30,8 @@ pub type AppRepo = SnapshotRepository<AppStore, AppSnapshots>;
 /// Build a fresh repository over an empty store.
 #[must_use]
 pub fn build_repo() -> AppRepo {
-    Repository::new(AppStore::new()).with_snapshots(AppSnapshots::every(50))
+    Repository::new(AppStore::new()).with_snapshots(
+        AppSnapshots::new(),
+        sourcery::snapshot::SnapshotPolicy::Every(50),
+    )
 }

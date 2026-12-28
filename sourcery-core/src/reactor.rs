@@ -14,7 +14,8 @@ use crate::{
     event::{DomainEvent, EventDecodeError, ProjectionEvent},
     key::StorageKey,
     projection::{EventContext, Routes},
-    snapshot::{Snapshot, SnapshotOffer, SnapshotStore},
+    repository::Snapshots,
+    snapshot::{Snapshot, SnapshotPolicy, SnapshotStore},
     store::{EventFilter, EventStore, StoredEvent},
     subscription::{
         AwaitError, ConsistencyToken, EventRunner, RunEventOutcome, RunStrategy, RunnerError,
@@ -328,7 +329,7 @@ where
 {
     pub(crate) store: S,
     pub(crate) reactor: R,
-    pub(crate) checkpoints: CS,
+    pub(crate) checkpoints: Snapshots<CS>,
     pub(crate) retry_policy: RetryPolicy,
 }
 
@@ -339,7 +340,7 @@ where
 {
     /// Create a builder. Called internally by
     /// [`Repository::react`](crate::repository::Repository::react).
-    pub(crate) fn new(store: S, reactor: R, checkpoints: CS) -> Self {
+    pub(crate) fn new(store: S, reactor: R, checkpoints: Snapshots<CS>) -> Self {
         Self {
             store,
             reactor,
@@ -348,15 +349,22 @@ where
         }
     }
 
-    /// Persist reactor progress with an explicit checkpoint store.
-    pub fn with_checkpoints<CS2>(self, store: CS2) -> ReactorBuilder<S, R, CS2>
+    /// Persist reactor progress to `store` when `policy` says so.
+    ///
+    /// After a restart, events since the last saved checkpoint are delivered
+    /// again.
+    pub fn with_checkpoints<CS2>(
+        self,
+        store: CS2,
+        policy: SnapshotPolicy,
+    ) -> ReactorBuilder<S, R, CS2>
     where
         CS2: SnapshotStore<String>,
     {
         ReactorBuilder {
             store: self.store,
             reactor: self.reactor,
-            checkpoints: store,
+            checkpoints: Snapshots::new(store, policy),
             retry_policy: self.retry_policy,
         }
     }
@@ -396,9 +404,12 @@ where
         } = self;
 
         let checkpoint_id = reactor.checkpoint_id().into_owned();
-        let from_checkpoint =
-            load_checkpoint::<CS, S::Checkpoint, S::Error>(&checkpoints, R::KIND, &checkpoint_id)
-                .await?;
+        let from_checkpoint = load_checkpoint::<CS, S::Checkpoint, S::Error>(
+            &checkpoints.store,
+            R::KIND,
+            &checkpoint_id,
+        )
+        .await?;
         let (progress_tx, progress_rx) = tokio::sync::watch::channel(from_checkpoint.clone());
 
         let routes = reactor.filters::<S>().routes;
@@ -515,7 +526,7 @@ where
 {
     reactor: R,
     checkpoint_id: String,
-    checkpoints: CS,
+    checkpoints: Snapshots<CS>,
     routes: Routes<S, ReactHandler<R, S>>,
     retry_policy: RetryPolicy,
     events_since_checkpoint: u64,
@@ -574,6 +585,7 @@ where
                     }
                 }
             }
+            self.events_since_checkpoint += 1;
             Ok(RunEventOutcome::Processed)
         }
     }
@@ -583,42 +595,19 @@ where
         checkpoint: &'a S::Checkpoint,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send + 'a {
         async move {
-            // The runner calls `persist` exactly once per processed event, so
-            // this is where the pending-event count is tracked.
-            self.events_since_checkpoint += 1;
-            let stored = offer_checkpoint(
-                &self.checkpoints,
-                R::KIND,
-                &self.checkpoint_id,
-                self.events_since_checkpoint,
-                checkpoint,
-            )
-            .await?;
-            // Reset only when the store durably persisted, so a batching policy
-            // (e.g. `every(n)`) accumulates the count across declined offers.
-            if stored {
-                self.events_since_checkpoint = 0;
-            }
-            Ok(())
-        }
-    }
-
-    fn on_shutdown(
-        self,
-        last_checkpoint: Option<S::Checkpoint>,
-    ) -> impl Future<Output = Result<(), Self::Error>> + Send {
-        async move {
-            if let Some(checkpoint) = last_checkpoint.as_ref() {
-                offer_checkpoint(
-                    &self.checkpoints,
+            let snapshot = Snapshot {
+                position: checkpoint.clone(),
+                data: (),
+            };
+            self.checkpoints
+                .save_if_due(
                     R::KIND,
                     &self.checkpoint_id,
-                    self.events_since_checkpoint,
-                    checkpoint,
+                    &mut self.events_since_checkpoint,
+                    snapshot,
                 )
-                .await?;
-            }
-            Ok(())
+                .await
+                .map_err(|error| ReactorError::Checkpoint(Box::new(error)))
         }
     }
 }
@@ -637,45 +626,6 @@ where
         .await
         .map_err(|error| ReactorError::Checkpoint(Box::new(error)))
         .map(|snapshot| snapshot.map(|snapshot| snapshot.position))
-}
-
-/// Offer the latest checkpoint to the store, returning whether it was durably
-/// stored. The caller resets its pending-event counter only on a `true`, so the
-/// store's batching policy (e.g. `every(n)`) sees an accumulating count rather
-/// than a perpetual `1` — mirroring projection snapshot maintenance.
-async fn offer_checkpoint<CS, SE>(
-    store: &CS,
-    kind: &str,
-    id: &String,
-    events_since_checkpoint: u64,
-    position: &CS::Position,
-) -> Result<bool, ReactorError<SE>>
-where
-    CS: SnapshotStore<String>,
-    CS::Position: Clone,
-    SE: Error + 'static,
-{
-    if events_since_checkpoint == 0 {
-        return Ok(false);
-    }
-
-    let position = position.clone();
-    let result = store
-        .offer_snapshot(
-            kind,
-            id,
-            events_since_checkpoint,
-            move || -> Result<Snapshot<CS::Position, ()>, std::convert::Infallible> {
-                Ok(Snapshot { position, data: () })
-            },
-        )
-        .await;
-
-    match result {
-        Ok(SnapshotOffer::Stored) => Ok(true),
-        Ok(SnapshotOffer::Declined) => Ok(false),
-        Err(error) => Err(ReactorError::Checkpoint(Box::new(error))),
-    }
 }
 
 #[cfg(test)]
@@ -771,18 +721,6 @@ mod tests {
         assert!(err.to_string().contains("panicked"));
     }
 
-    // --- offer_checkpoint ---
-
-    #[tokio::test]
-    async fn offer_checkpoint_skips_store_when_no_events_processed() {
-        // A reactor that has not yet processed any events should never write a
-        // checkpoint — the position has not advanced.
-        let store: NoSnapshots<i64> = NoSnapshots::new();
-        let id = "reactor-instance".to_string();
-        let result = offer_checkpoint::<_, io::Error>(&store, "MyReactor", &id, 0, &42_i64).await;
-        assert!(!result.unwrap());
-    }
-
     // --- load_checkpoint ---
 
     #[tokio::test]
@@ -793,43 +731,5 @@ mod tests {
         let id = "reactor-instance".to_string();
         let result = load_checkpoint::<_, i64, io::Error>(&store, "MyReactor", &id).await;
         assert_eq!(result.unwrap(), None);
-    }
-
-    #[tokio::test]
-    async fn offer_checkpoint_stores_position_when_accepted() {
-        // When the store accepts the offer, offer_checkpoint returns true so
-        // the caller resets its pending-event counter — the mechanism that
-        // prevents unbounded accumulation between checkpoints.
-        let store = crate::snapshot::inmemory::Store::<i64>::always();
-        let id = "r1".to_string();
-        let result = offer_checkpoint::<_, io::Error>(&store, "MyReactor", &id, 1, &42_i64).await;
-        assert!(result.unwrap());
-    }
-
-    #[tokio::test]
-    async fn offer_checkpoint_returns_false_when_store_declines() {
-        // A batching store declines an offer below its threshold (`every(2)`
-        // with one pending event). `offer_checkpoint` reports `false` so the
-        // caller keeps accumulating the pending-event count toward the next
-        // threshold rather than resetting it.
-        let store = crate::snapshot::inmemory::Store::<i64>::every(2);
-        let id = "r1".to_string();
-        let result = offer_checkpoint::<_, io::Error>(&store, "MyReactor", &id, 1, &42_i64).await;
-        assert!(!result.unwrap());
-    }
-
-    #[tokio::test]
-    async fn load_checkpoint_returns_stored_position() {
-        // After a checkpoint is durably written, resuming a reactor must load
-        // that exact position rather than replaying from the beginning.
-        let store = crate::snapshot::inmemory::Store::<i64>::always();
-        let id = "r1".to_string();
-        offer_checkpoint::<_, io::Error>(&store, "MyReactor", &id, 1, &99_i64)
-            .await
-            .unwrap();
-        let loaded = load_checkpoint::<_, i64, io::Error>(&store, "MyReactor", &id)
-            .await
-            .unwrap();
-        assert_eq!(loaded, Some(99_i64));
     }
 }

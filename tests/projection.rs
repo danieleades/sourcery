@@ -517,7 +517,7 @@ impl ApplyProjection<ValueAdded> for GlobalTotal {
 
 #[tokio::test]
 async fn one_repo_snapshots_projections_of_different_instance_id_types() {
-    use sourcery::snapshot::inmemory::Store as SnapshotStore;
+    use sourcery::snapshot::{SnapshotPolicy, inmemory::Store as SnapshotStore};
 
     let store = inmemory::Store::new();
     let repo = Repository::new(store);
@@ -534,14 +534,14 @@ async fn one_repo_snapshots_projections_of_different_instance_id_types() {
     // same event store. Before E3 this was impossible: the single ambient
     // `Snapshots<SS>` could key only one `InstanceId` type, and the in-memory
     // store was monomorphic in its key.
-    let snaps = SnapshotStore::<u64>::always();
+    let snaps = SnapshotStore::<u64>::new();
 
     let by_string: SnapshotProjection = repo
-        .load_projection_with_snapshot(&"label".to_string(), &snaps)
+        .load_projection_with_snapshot(&"label".to_string(), &snaps, SnapshotPolicy::Always)
         .await
         .unwrap();
     let by_unit: GlobalTotal = repo
-        .load_projection_with_snapshot(&(), &snaps)
+        .load_projection_with_snapshot(&(), &snaps, SnapshotPolicy::Always)
         .await
         .unwrap();
 
@@ -554,7 +554,7 @@ async fn one_repo_snapshots_projections_of_different_instance_id_types() {
         .await
         .unwrap();
     let resumed: SnapshotProjection = repo
-        .load_projection_with_snapshot(&"label".to_string(), &snaps)
+        .load_projection_with_snapshot(&"label".to_string(), &snaps, SnapshotPolicy::Always)
         .await
         .unwrap();
     assert_eq!(resumed.total, 22);
@@ -562,12 +562,12 @@ async fn one_repo_snapshots_projections_of_different_instance_id_types() {
 
 #[tokio::test]
 async fn projection_with_snapshot_exercises_snapshots_wrapper_load() {
-    use sourcery::snapshot::inmemory::Store as SnapshotStore;
+    use sourcery::snapshot::{SnapshotPolicy, inmemory::Store as SnapshotStore};
 
     let store = inmemory::Store::new();
     // The projection snapshot store is passed explicitly and is independent of
     // any aggregate snapshot store.
-    let snapshots = SnapshotStore::<u64>::always();
+    let snapshots = SnapshotStore::<u64>::new();
     let repo = Repository::new(store);
 
     // Add some events
@@ -580,7 +580,11 @@ async fn projection_with_snapshot_exercises_snapshots_wrapper_load() {
 
     // Build projection with snapshot support
     let projection: SnapshotProjection = repo
-        .load_projection_with_snapshot(&"proj-instance".to_string(), &snapshots)
+        .load_projection_with_snapshot(
+            &"proj-instance".to_string(),
+            &snapshots,
+            SnapshotPolicy::Always,
+        )
         .await
         .unwrap();
 
@@ -589,11 +593,11 @@ async fn projection_with_snapshot_exercises_snapshots_wrapper_load() {
 }
 
 #[tokio::test]
-async fn projection_with_snapshot_offers_snapshot_after_load() {
-    use sourcery::snapshot::inmemory::Store as SnapshotStore;
+async fn projection_with_snapshot_saves_snapshot_after_load() {
+    use sourcery::snapshot::{SnapshotPolicy, inmemory::Store as SnapshotStore};
 
     let store = inmemory::Store::new();
-    let snapshots = SnapshotStore::<u64>::always();
+    let snapshots = SnapshotStore::<u64>::new();
     let repo = Repository::new(store);
 
     // Add events
@@ -601,10 +605,10 @@ async fn projection_with_snapshot_offers_snapshot_after_load() {
         .await
         .unwrap();
 
-    // Load projection with snapshot - this should offer a snapshot after load
+    // Load projection with snapshot - this should save a snapshot after load
     let instance_id = "proj-instance".to_string();
     let projection: SnapshotProjection = repo
-        .load_projection_with_snapshot(&instance_id, &snapshots)
+        .load_projection_with_snapshot(&instance_id, &snapshots, SnapshotPolicy::Always)
         .await
         .unwrap();
 
@@ -617,7 +621,7 @@ async fn projection_with_snapshot_offers_snapshot_after_load() {
 
     // Load again - should now use the snapshot from before
     let projection: SnapshotProjection = repo
-        .load_projection_with_snapshot(&instance_id, &snapshots)
+        .load_projection_with_snapshot(&instance_id, &snapshots, SnapshotPolicy::Always)
         .await
         .unwrap();
 

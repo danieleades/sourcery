@@ -27,48 +27,27 @@ Instead of replaying all 1050 events, load the snapshot and replay only the 50 n
 Use `with_snapshots()` when creating the repository:
 
 ```rust,ignore
-use sourcery::{Repository, snapshot::inmemory, store::inmemory as event_store};
+use sourcery::{
+    Repository,
+    snapshot::{SnapshotPolicy, inmemory},
+    store::inmemory as event_store,
+};
 
-let event_store = event_store::Store::new();
-let snapshot_store = inmemory::Store::every(100);
-
-let repository = Repository::new(event_store)
-    .with_snapshots(snapshot_store);
+let repository = Repository::new(event_store::Store::new())
+    .with_snapshots(inmemory::Store::new(), SnapshotPolicy::Every(100));
 ```
+
+The store decides *how* snapshots are saved, and the policy decides *when*.
 
 ## Snapshot Policies
 
-`snapshot::inmemory::Store` provides three policies:
+| Policy | Saves | Use for |
+|--------|-------|---------|
+| `Always` | After every command | Expensive replay, testing |
+| `Every(n)` | Once `n` events have accumulated since the last snapshot | Most production workloads |
+| `Never` | Never; existing snapshots are still loaded | Read-only replicas, debugging |
 
-### Always
-
-Save a snapshot after every command:
-
-```rust,ignore
-let snapshots = inmemory::Store::always();
-```
-
-Use for: Aggregates with expensive replay, testing.
-
-### Every N Events
-
-Save after accumulating N events since the last snapshot:
-
-```rust,ignore
-let snapshots = inmemory::Store::every(100);
-```
-
-Use for: Production workloads balancing storage vs. replay cost.
-
-### Never
-
-Never save (load-only mode):
-
-```rust,ignore
-let snapshots = inmemory::Store::never();
-```
-
-Use for: Read-only replicas, debugging.
+Policies work the same way for subscriptions, reactor checkpoints and projection snapshots. Each takes its own policy, so they can share one store and still save at different rates.
 
 ## The `SnapshotStore` Trait
 
@@ -76,7 +55,7 @@ Use for: Read-only replicas, debugging.
 {{#include ../../../sourcery-core/src/snapshot.rs:snapshot_store_trait}}
 ```
 
-The repository calls `offer_snapshot` after successfully appending new events. Implementations may decline without invoking `create_snapshot`, avoiding unnecessary snapshot serialisation.
+Stores only load and save; the repository applies the policy. Writers can finish out of order, so `save` must never replace a snapshot with one from the same or an earlier position.
 
 ## The `Snapshot` Type
 
@@ -103,10 +82,10 @@ struct LoyaltySummary {
 
 // (Projection impl defines filters and associated types)
 
-let snapshots = inmemory::Store::every(100);
+let snapshots = inmemory::Store::new();
 
 let summary: LoyaltySummary = repo
-    .load_projection_with_snapshot::<LoyaltySummary, _>(&instance_id, &snapshots)
+    .load_projection_with_snapshot::<LoyaltySummary, _>(&instance_id, &snapshots, SnapshotPolicy::Every(100))
     .await?;
 ```
 

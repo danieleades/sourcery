@@ -216,7 +216,7 @@ async fn subscription_start_returns_when_no_events() {
 
 #[tokio::test]
 async fn subscription_with_snapshot_resumes() {
-    use sourcery::snapshot::inmemory::Store as SnapshotStore;
+    use sourcery::snapshot::{SnapshotPolicy, inmemory::Store as SnapshotStore};
 
     let store = inmemory::Store::new();
     let repo = Repository::new(store);
@@ -225,11 +225,12 @@ async fn subscription_with_snapshot_resumes() {
     add_item(&repo, "inv1", "b").await;
 
     // SnapshotStore keyed by () (InstanceId of ItemCount)
-    let snapshots = SnapshotStore::<u64>::always();
+    let snapshots = SnapshotStore::<u64>::new();
 
     // First subscription: catches up and creates a snapshot on stop
     let sub1 = repo
-        .subscribe_with_snapshots::<ItemCount, _>((), snapshots.clone())
+        .subscribe::<ItemCount>(())
+        .with_snapshots(snapshots.clone(), SnapshotPolicy::Always)
         .start()
         .await
         .unwrap();
@@ -242,7 +243,8 @@ async fn subscription_with_snapshot_resumes() {
 
     // Second subscription: should resume from snapshot
     let sub2 = repo
-        .subscribe_with_snapshots::<ItemCount, _>((), snapshots)
+        .subscribe::<ItemCount>(())
+        .with_snapshots(snapshots, SnapshotPolicy::Always)
         .start()
         .await
         .unwrap();

@@ -61,7 +61,7 @@ Repo -> Agg: "replay events (apply)"
 Repo -> Agg: "handle(command)"
 Agg -> Repo: "Vec<Event>" {style.stroke-dash: 3}
 Repo -> Store: "commit_events()"
-Repo -> Snap: "offer_snapshot()?"
+Repo -> Snap: "save(), if the policy says so"
 Repo -> App: "Ok(())" {style.stroke-dash: 3}
 ```
 

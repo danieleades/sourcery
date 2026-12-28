@@ -11,7 +11,7 @@ use sourcery_core::{
     event::DomainEvent,
     projection::{ApplyProjection, EventContext, Filters, Projection},
     repository::Repository,
-    snapshot::{Snapshot, SnapshotOffer, SnapshotStore},
+    snapshot::{Snapshot, SnapshotPolicy, SnapshotStore},
     store::{EventFilter, EventStore},
     subscription::{Checkpointed, Delivery, SubscribableStore},
 };
@@ -334,25 +334,26 @@ async fn checkpoint_for_position_resolves_exact_watermark() {
 #[tokio::test]
 async fn checkpoint_store_round_trip_and_staleness() {
     let db = TestDb::new().await;
-    let store = CheckpointStore::always(db.pool.clone());
+    let store = CheckpointStore::new(db.pool.clone());
     store.migrate().await.unwrap();
 
     let instance = "dashboard".to_string();
 
     // Store a checkpoint at (xid 5, position 10) with projection state 42.
-    let stored = store
-        .offer_snapshot::<std::io::Error, i32, _>("report", &instance, 1, || {
-            Ok(Snapshot {
+    store
+        .save(
+            "report",
+            &instance,
+            Snapshot {
                 position: Watermark {
                     xid: 5,
                     position: 10,
                 },
                 data: 42,
-            })
-        })
+            },
+        )
         .await
         .unwrap();
-    assert_eq!(stored, SnapshotOffer::Stored);
 
     let loaded: Option<Snapshot<Watermark, i32>> = store.load("report", &instance).await.unwrap();
     let loaded = loaded.unwrap();
@@ -365,24 +366,25 @@ async fn checkpoint_store_round_trip_and_staleness() {
     );
     assert_eq!(loaded.data, 42);
 
-    // A stale (lower) checkpoint must be declined, leaving the stored one
+    // A stale (lower) checkpoint must be ignored, leaving the stored one
     // intact.
-    let stale = store
-        .offer_snapshot::<std::io::Error, i32, _>("report", &instance, 1, || {
-            Ok(Snapshot {
+    store
+        .save(
+            "report",
+            &instance,
+            Snapshot {
                 position: Watermark {
                     xid: 5,
                     position: 9,
                 },
                 data: 7,
-            })
-        })
+            },
+        )
         .await
         .unwrap();
-    assert_eq!(stale, SnapshotOffer::Declined);
 
     let after: Option<Snapshot<Watermark, i32>> = store.load("report", &instance).await.unwrap();
-    assert_eq!(after.unwrap().data, 42, "stale offer must not overwrite");
+    assert_eq!(after.unwrap().data, 42, "stale save must not overwrite");
 }
 
 /// Writers racing to create a stream must not draw a transaction id before they
@@ -521,7 +523,7 @@ async fn projection_snapshot_does_not_skip_in_flight_event() {
     let db = TestDb::new().await;
     let store: Store<Uuid, TestMetadata> = Store::new(db.pool.clone());
     store.migrate().await.unwrap();
-    let snapshots = CheckpointStore::always(db.pool.clone());
+    let snapshots = CheckpointStore::new(db.pool.clone());
     snapshots.migrate().await.unwrap();
     let repo = Repository::new(store);
 
@@ -532,7 +534,7 @@ async fn projection_snapshot_does_not_skip_in_flight_event() {
 
     // The committed write is visible even though it is not settled yet...
     let seen: Seen = repo
-        .load_projection_with_snapshot(&(), &snapshots)
+        .load_projection_with_snapshot(&(), &snapshots, SnapshotPolicy::Always)
         .await
         .unwrap();
     assert_eq!(seen.0, ["settled", "fast"]);
@@ -544,7 +546,7 @@ async fn projection_snapshot_does_not_skip_in_flight_event() {
 
     slow.commit().await.unwrap();
     let seen: Seen = repo
-        .load_projection_with_snapshot(&(), &snapshots)
+        .load_projection_with_snapshot(&(), &snapshots, SnapshotPolicy::Always)
         .await
         .unwrap();
     assert_eq!(seen.0, ["settled", "slow", "fast"]);

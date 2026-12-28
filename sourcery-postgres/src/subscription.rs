@@ -34,9 +34,7 @@ use std::{fmt::Display, pin::Pin, str::FromStr, sync::Arc, time::Duration};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sourcery_core::{
-    snapshot::{
-        OfferSnapshotError, Snapshot, SnapshotOffer, SnapshotStore, inmemory::SnapshotPolicy,
-    },
+    snapshot::{Snapshot, SnapshotStore},
     store::{EventFilter, StoredEvent},
     subscription::{Checkpointed, CheckpointedEvents, Delivery, SubscribableStore},
 };
@@ -391,49 +389,24 @@ where
 /// including `()` for singletons.
 ///
 /// Pass it to
-/// [`Repository::subscribe_with_snapshots`](sourcery_core::repository::Repository::subscribe_with_snapshots)
+/// [`SubscriptionBuilder::with_snapshots`](sourcery_core::subscription::SubscriptionBuilder::with_snapshots)
 /// to make a subscription resumable across restarts.
 #[derive(Clone)]
 pub struct CheckpointStore {
     pool: PgPool,
-    policy: SnapshotPolicy,
 }
 
 impl std::fmt::Debug for CheckpointStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("CheckpointStore")
-            .field("policy", &self.policy)
-            .finish_non_exhaustive()
+        f.debug_struct("CheckpointStore").finish_non_exhaustive()
     }
 }
 
 impl CheckpointStore {
-    /// Persist the checkpoint after every processed event.
+    /// Create a store using this connection pool.
     #[must_use]
-    pub const fn always(pool: PgPool) -> Self {
-        Self {
-            pool,
-            policy: SnapshotPolicy::Always,
-        }
-    }
-
-    /// Persist the checkpoint every `n` events.
-    #[must_use]
-    pub const fn every(pool: PgPool, n: u64) -> Self {
-        Self {
-            pool,
-            policy: SnapshotPolicy::EveryNEvents(n),
-        }
-    }
-
-    /// Never persist (load-only); the subscription replays from scratch on
-    /// restart.
-    #[must_use]
-    pub const fn never(pool: PgPool) -> Self {
-        Self {
-            pool,
-            policy: SnapshotPolicy::Never,
-        }
+    pub const fn new(pool: PgPool) -> Self {
+        Self { pool }
     }
 
     /// Apply the subscription-checkpoint schema (idempotent).
@@ -507,39 +480,23 @@ where
         .transpose()
     }
 
-    #[tracing::instrument(skip(self, id, create_snapshot))]
-    async fn offer_snapshot<CE, T, Create>(
+    #[tracing::instrument(skip(self, id, snapshot))]
+    async fn save<T>(
         &self,
         kind: &str,
         id: &K,
-        events_since_last_snapshot: u64,
-        create_snapshot: Create,
-    ) -> Result<SnapshotOffer, OfferSnapshotError<Self::Error, CE>>
+        snapshot: Snapshot<Watermark, T>,
+    ) -> Result<(), Error>
     where
-        CE: std::error::Error + Send + Sync + 'static,
-        T: Serialize,
-        Create: FnOnce() -> Result<Snapshot<Self::Position, T>, CE> + Send,
+        T: Serialize + Send,
     {
-        let instance = instance_key(id).map_err(OfferSnapshotError::Snapshot)?;
+        let key = instance_key(id)?;
+        let data =
+            serde_json::to_value(&snapshot.data).map_err(|e| Error::Serialization(Box::new(e)))?;
 
-        let prepared = if self.policy.should_snapshot(events_since_last_snapshot) {
-            match create_snapshot() {
-                Ok(snapshot) => serde_json::to_value(&snapshot.data)
-                    .map(|data| Some((snapshot.position, data)))
-                    .map_err(|e| OfferSnapshotError::Snapshot(Error::Serialization(Box::new(e)))),
-                Err(e) => Err(OfferSnapshotError::Create(e)),
-            }
-        } else {
-            Ok(None)
-        }?;
-
-        let Some((watermark, data)) = prepared else {
-            return Ok(SnapshotOffer::Declined);
-        };
-
-        // Upsert, but only advance when the new checkpoint is strictly ahead,
-        // so a slower concurrent writer can never roll the cursor backwards.
-        let result = sqlx::query(
+        // The `WHERE` clause keeps a slower concurrent writer from replacing a
+        // later snapshot with an earlier one.
+        sqlx::query(
             r"
             INSERT INTO es_subscriptions (projection_kind, instance_id, xid, position, data)
             VALUES ($1, $2, $3, $4, $5)
@@ -550,18 +507,12 @@ where
             ",
         )
         .bind(kind)
-        .bind(&instance)
-        .bind(watermark.xid)
-        .bind(watermark.position)
+        .bind(&key)
+        .bind(snapshot.position.xid)
+        .bind(snapshot.position.position)
         .bind(sqlx::types::Json(data))
         .execute(&self.pool)
-        .await
-        .map_err(|e| OfferSnapshotError::Snapshot(Error::Database(e)))?;
-
-        Ok(if result.rows_affected() > 0 {
-            SnapshotOffer::Stored
-        } else {
-            SnapshotOffer::Declined
-        })
+        .await?;
+        Ok(())
     }
 }
