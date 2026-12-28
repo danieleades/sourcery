@@ -16,9 +16,7 @@ pub struct Deposit {
 }
 
 impl Handle<Deposit> for Account {
-    type HandleError = Self::Error;
-
-    fn handle(&self, cmd: &Deposit) -> Result<Vec<Self::Event>, Self::HandleError> {
+    fn handle(&self, cmd: &Deposit) -> Result<Vec<Self::Event>, Self::Error> {
         if cmd.amount <= 0 {
             return Err(AccountError::InvalidAmount);
         }
@@ -64,9 +62,8 @@ if cmd.amount == 0 {
 Key points:
 
 - Takes `&self` (validate against current state)
-- Uses `HandleError` for command-specific errors, converted into `Aggregate::Error`
 - Returns `Vec<Event>` (0..n events)
-- Returns `Result` (commands can fail)
+- Returns `Aggregate::Error` if the command is rejected
 
 ### The `HandleCreate<C>` Trait
 

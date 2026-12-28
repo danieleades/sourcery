@@ -254,9 +254,7 @@ pub struct CommitReservation {
 }
 
 impl HandleCreate<ListProduct> for Product {
-    type HandleCreateError = ProductError;
-
-    fn handle_create(command: &ListProduct) -> Result<Vec<Self::Event>, Self::HandleCreateError> {
+    fn handle_create(command: &ListProduct) -> Result<Vec<Self::Event>, Self::Error> {
         Ok(vec![
             ProductListed {
                 sku: command.sku.clone(),
@@ -270,9 +268,7 @@ impl HandleCreate<ListProduct> for Product {
 }
 
 impl Handle<Replenish> for Product {
-    type HandleError = ProductError;
-
-    fn handle(&self, command: &Replenish) -> Result<Vec<Self::Event>, Self::HandleError> {
+    fn handle(&self, command: &Replenish) -> Result<Vec<Self::Event>, Self::Error> {
         if command.quantity == 0 {
             return Err(ProductError::NonPositiveQuantity);
         }
@@ -286,9 +282,7 @@ impl Handle<Replenish> for Product {
 }
 
 impl Handle<Reserve> for Product {
-    type HandleError = ProductError;
-
-    fn handle(&self, command: &Reserve) -> Result<Vec<Self::Event>, Self::HandleError> {
+    fn handle(&self, command: &Reserve) -> Result<Vec<Self::Event>, Self::Error> {
         if command.quantity == 0 {
             return Err(ProductError::NonPositiveQuantity);
         }
@@ -314,9 +308,7 @@ impl Handle<Reserve> for Product {
 }
 
 impl Handle<ReleaseReservation> for Product {
-    type HandleError = ProductError;
-
-    fn handle(&self, command: &ReleaseReservation) -> Result<Vec<Self::Event>, Self::HandleError> {
+    fn handle(&self, command: &ReleaseReservation) -> Result<Vec<Self::Event>, Self::Error> {
         // No reservation to release → no-op (idempotent compensation).
         if !self.has_reservation_for(command.order_id) {
             return Ok(vec![]);
@@ -332,9 +324,7 @@ impl Handle<ReleaseReservation> for Product {
 }
 
 impl Handle<CommitReservation> for Product {
-    type HandleError = ProductError;
-
-    fn handle(&self, command: &CommitReservation) -> Result<Vec<Self::Event>, Self::HandleError> {
+    fn handle(&self, command: &CommitReservation) -> Result<Vec<Self::Event>, Self::Error> {
         // Nothing reserved for this order → no-op (idempotent commit).
         if !self.has_reservation_for(command.order_id) {
             return Ok(vec![]);

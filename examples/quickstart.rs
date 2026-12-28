@@ -77,8 +77,6 @@ impl Apply<FundsDeposited> for Account {
 }
 
 impl Handle<OpenAccount> for Account {
-    type HandleError = Self::Error;
-
     fn handle(&self, cmd: &OpenAccount) -> Result<Vec<Self::Event>, Self::Error> {
         Ok(vec![
             AccountOpened {
@@ -90,9 +88,7 @@ impl Handle<OpenAccount> for Account {
 }
 
 impl HandleCreate<OpenAccount> for Account {
-    type HandleCreateError = Self::Error;
-
-    fn handle_create(cmd: &OpenAccount) -> Result<Vec<Self::Event>, Self::HandleCreateError> {
+    fn handle_create(cmd: &OpenAccount) -> Result<Vec<Self::Event>, Self::Error> {
         Ok(vec![
             AccountOpened {
                 initial_balance: cmd.initial_balance,
@@ -128,11 +124,9 @@ impl From<NonPositiveDeposit> for String {
 }
 
 impl Handle<Deposit> for Account {
-    type HandleError = NonPositiveDeposit;
-
-    fn handle(&self, cmd: &Deposit) -> Result<Vec<Self::Event>, NonPositiveDeposit> {
+    fn handle(&self, cmd: &Deposit) -> Result<Vec<Self::Event>, Self::Error> {
         if cmd.amount <= 0 {
-            return Err(NonPositiveDeposit { amount: cmd.amount });
+            return Err(NonPositiveDeposit { amount: cmd.amount }.into());
         }
         Ok(vec![FundsDeposited { amount: cmd.amount }.into()])
     }

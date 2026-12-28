@@ -706,8 +706,8 @@ where
         S::Metadata: Clone,
         M: AggregateSnapshots<S, A> + Sync,
     {
-        let new_events = <A as HandleCreate<Cmd>>::handle_create(command)
-            .map_err(|error| CommandError::Aggregate(error.into()))?;
+        let new_events =
+            <A as HandleCreate<Cmd>>::handle_create(command).map_err(CommandError::Aggregate)?;
 
         let Some(events) = NonEmpty::from_vec(new_events) else {
             return Ok(None);
@@ -772,8 +772,8 @@ where
             .map_err(CommandError::Projection)?
             .ok_or(CommandError::Lifecycle(LifecycleError::AggregateNotFound))?;
 
-        let new_events = Handle::<Cmd>::handle(&loaded.aggregate, command)
-            .map_err(|error| CommandError::Aggregate(error.into()))?;
+        let new_events =
+            Handle::<Cmd>::handle(&loaded.aggregate, command).map_err(CommandError::Aggregate)?;
 
         let Some(events) = NonEmpty::from_vec(new_events) else {
             return Ok(None);
@@ -844,7 +844,7 @@ where
 
         if let Some(loaded) = loaded {
             let new_events = Handle::<Cmd>::handle(&loaded.aggregate, command)
-                .map_err(|error| CommandError::Aggregate(error.into()))?;
+                .map_err(CommandError::Aggregate)?;
 
             let Some(events) = NonEmpty::from_vec(new_events) else {
                 return Ok(None);
@@ -855,7 +855,7 @@ where
                 .map(Some)
         } else {
             let new_events = <A as HandleCreate<Cmd>>::handle_create(command)
-                .map_err(|error| CommandError::Aggregate(error.into()))?;
+                .map_err(CommandError::Aggregate)?;
 
             let Some(events) = NonEmpty::from_vec(new_events) else {
                 return Ok(None);

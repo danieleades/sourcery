@@ -314,7 +314,7 @@ impl<A: Aggregate> TestFramework<A> {
             "cannot execute creation command: aggregate state already exists"
         );
 
-        let result = <A as HandleCreate<C>>::handle_create(command).map_err(Into::into);
+        let result = <A as HandleCreate<C>>::handle_create(command);
         TestResult { result }
     }
 
@@ -336,7 +336,7 @@ impl<A: Aggregate> TestFramework<A> {
              creation commands or seed with given()",
         );
 
-        let result = aggregate.handle(command).map_err(Into::into);
+        let result = aggregate.handle(command);
         TestResult { result }
     }
 
@@ -550,8 +550,6 @@ mod tests {
     }
 
     impl Handle<AddValue> for Counter {
-        type HandleError = Self::Error;
-
         fn handle(&self, command: &AddValue) -> Result<Vec<Self::Event>, Self::Error> {
             if command.amount <= 0 {
                 return Err("amount must be positive".to_string());
@@ -563,9 +561,7 @@ mod tests {
     }
 
     impl HandleCreate<AddValue> for Counter {
-        type HandleCreateError = Self::Error;
-
-        fn handle_create(command: &AddValue) -> Result<Vec<Self::Event>, Self::HandleCreateError> {
+        fn handle_create(command: &AddValue) -> Result<Vec<Self::Event>, Self::Error> {
             if command.amount <= 0 {
                 return Err("amount must be positive".to_string());
             }
@@ -576,8 +572,6 @@ mod tests {
     }
 
     impl Handle<SubtractValue> for Counter {
-        type HandleError = Self::Error;
-
         fn handle(&self, command: &SubtractValue) -> Result<Vec<Self::Event>, Self::Error> {
             if command.amount <= 0 {
                 return Err("amount must be positive".to_string());
@@ -649,8 +643,6 @@ mod tests {
     struct NoOp;
 
     impl Handle<NoOp> for Counter {
-        type HandleError = Self::Error;
-
         fn handle(&self, _: &NoOp) -> Result<Vec<Self::Event>, Self::Error> {
             Ok(vec![])
         }

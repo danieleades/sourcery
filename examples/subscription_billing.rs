@@ -127,8 +127,6 @@ pub struct CancelSubscription {
 
 // Handle<C> implementations for each command
 impl Handle<StartSubscription> for Subscription {
-    type HandleError = Self::Error;
-
     fn handle(&self, command: &StartSubscription) -> Result<Vec<Self::Event>, Self::Error> {
         if self.status == SubscriptionStatus::Active {
             return Err("subscription already active".into());
@@ -147,11 +145,7 @@ impl Handle<StartSubscription> for Subscription {
 }
 
 impl HandleCreate<StartSubscription> for Subscription {
-    type HandleCreateError = Self::Error;
-
-    fn handle_create(
-        command: &StartSubscription,
-    ) -> Result<Vec<Self::Event>, Self::HandleCreateError> {
+    fn handle_create(command: &StartSubscription) -> Result<Vec<Self::Event>, Self::Error> {
         Ok(vec![
             SubscriptionStarted {
                 plan_name: command.plan_name.clone(),
@@ -163,8 +157,6 @@ impl HandleCreate<StartSubscription> for Subscription {
 }
 
 impl Handle<CancelSubscription> for Subscription {
-    type HandleError = Self::Error;
-
     fn handle(&self, command: &CancelSubscription) -> Result<Vec<Self::Event>, Self::Error> {
         if self.status != SubscriptionStatus::Active {
             return Err("only active subscriptions can be cancelled".into());
@@ -295,8 +287,6 @@ pub struct RecordPayment {
 
 // Handle<C> implementations for each command
 impl Handle<IssueInvoice> for Invoice {
-    type HandleError = Self::Error;
-
     fn handle(&self, command: &IssueInvoice) -> Result<Vec<Self::Event>, Self::Error> {
         if self.issued {
             return Err("invoice already issued".into());
@@ -316,9 +306,7 @@ impl Handle<IssueInvoice> for Invoice {
 }
 
 impl HandleCreate<IssueInvoice> for Invoice {
-    type HandleCreateError = Self::Error;
-
-    fn handle_create(command: &IssueInvoice) -> Result<Vec<Self::Event>, Self::HandleCreateError> {
+    fn handle_create(command: &IssueInvoice) -> Result<Vec<Self::Event>, Self::Error> {
         if command.amount_cents <= 0 {
             return Err("invoice amount must be positive".to_string());
         }
@@ -334,8 +322,6 @@ impl HandleCreate<IssueInvoice> for Invoice {
 }
 
 impl Handle<RecordPayment> for Invoice {
-    type HandleError = Self::Error;
-
     fn handle(&self, command: &RecordPayment) -> Result<Vec<Self::Event>, Self::Error> {
         if !self.issued {
             return Err("invoice not issued yet".into());

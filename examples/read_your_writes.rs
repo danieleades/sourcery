@@ -68,9 +68,7 @@ pub struct OpenAccount {
 }
 
 impl HandleCreate<OpenAccount> for Account {
-    type HandleCreateError = Self::Error;
-
-    fn handle_create(command: &OpenAccount) -> Result<Vec<Self::Event>, Self::HandleCreateError> {
+    fn handle_create(command: &OpenAccount) -> Result<Vec<Self::Event>, Self::Error> {
         Ok(vec![
             AccountOpened {
                 owner: command.owner.clone(),
@@ -86,9 +84,7 @@ pub struct Deposit {
 }
 
 impl Handle<Deposit> for Account {
-    type HandleError = Self::Error;
-
-    fn handle(&self, command: &Deposit) -> Result<Vec<Self::Event>, Self::HandleError> {
+    fn handle(&self, command: &Deposit) -> Result<Vec<Self::Event>, Self::Error> {
         if command.amount <= 0 {
             return Err("deposit amount must be positive".to_string());
         }

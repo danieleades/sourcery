@@ -59,8 +59,6 @@ struct AddItem {
 }
 
 impl Handle<AddItem> for Inventory {
-    type HandleError = Self::Error;
-
     fn handle(&self, command: &AddItem) -> Result<Vec<Self::Event>, Self::Error> {
         Ok(vec![
             ItemAdded {
@@ -72,9 +70,7 @@ impl Handle<AddItem> for Inventory {
 }
 
 impl HandleCreate<AddItem> for Inventory {
-    type HandleCreateError = Self::Error;
-
-    fn handle_create(command: &AddItem) -> Result<Vec<Self::Event>, Self::HandleCreateError> {
+    fn handle_create(command: &AddItem) -> Result<Vec<Self::Event>, Self::Error> {
         Ok(vec![
             ItemAdded {
                 name: command.name.clone(),

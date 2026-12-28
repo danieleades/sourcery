@@ -78,8 +78,6 @@ struct AddValue {
 }
 
 impl Handle<AddValue> for Counter {
-    type HandleError = Self::Error;
-
     fn handle(&self, command: &AddValue) -> Result<Vec<Self::Event>, Self::Error> {
         if command.amount <= 0 {
             return Err("amount must be positive".to_string());
@@ -94,9 +92,7 @@ impl Handle<AddValue> for Counter {
 }
 
 impl HandleCreate<AddValue> for Counter {
-    type HandleCreateError = Self::Error;
-
-    fn handle_create(command: &AddValue) -> Result<Vec<Self::Event>, Self::HandleCreateError> {
+    fn handle_create(command: &AddValue) -> Result<Vec<Self::Event>, Self::Error> {
         if command.amount <= 0 {
             return Err("amount must be positive".to_string());
         }
@@ -284,8 +280,6 @@ struct ResetValue {
 }
 
 impl Handle<AddValue> for MultiEventCounter {
-    type HandleError = Self::Error;
-
     fn handle(&self, command: &AddValue) -> Result<Vec<Self::Event>, Self::Error> {
         Ok(vec![
             ValueAdded {
@@ -297,9 +291,7 @@ impl Handle<AddValue> for MultiEventCounter {
 }
 
 impl HandleCreate<AddValue> for MultiEventCounter {
-    type HandleCreateError = Self::Error;
-
-    fn handle_create(command: &AddValue) -> Result<Vec<Self::Event>, Self::HandleCreateError> {
+    fn handle_create(command: &AddValue) -> Result<Vec<Self::Event>, Self::Error> {
         Ok(vec![
             ValueAdded {
                 amount: command.amount,
@@ -310,8 +302,6 @@ impl HandleCreate<AddValue> for MultiEventCounter {
 }
 
 impl Handle<ResetValue> for MultiEventCounter {
-    type HandleError = Self::Error;
-
     fn handle(&self, command: &ResetValue) -> Result<Vec<Self::Event>, Self::Error> {
         Ok(vec![
             ValueReset {

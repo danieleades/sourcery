@@ -99,8 +99,6 @@ impl Apply<InventoryAdjusted> for Product {
 
 // Handle<C> implementations for each command
 impl Handle<Restock> for Product {
-    type HandleError = Self::Error;
-
     fn handle(&self, command: &Restock) -> Result<Vec<Self::Event>, Self::Error> {
         if command.quantity <= 0 {
             return Err("quantity must be positive".to_string());
@@ -116,9 +114,7 @@ impl Handle<Restock> for Product {
 }
 
 impl HandleCreate<Restock> for Product {
-    type HandleCreateError = Self::Error;
-
-    fn handle_create(command: &Restock) -> Result<Vec<Self::Event>, Self::HandleCreateError> {
+    fn handle_create(command: &Restock) -> Result<Vec<Self::Event>, Self::Error> {
         if command.quantity <= 0 {
             return Err("quantity must be positive".to_string());
         }
@@ -133,8 +129,6 @@ impl HandleCreate<Restock> for Product {
 }
 
 impl Handle<AdjustInventory> for Product {
-    type HandleError = Self::Error;
-
     fn handle(&self, command: &AdjustInventory) -> Result<Vec<Self::Event>, Self::Error> {
         let new_quantity = self.quantity + command.quantity_delta;
         if new_quantity < 0 {
@@ -257,8 +251,6 @@ impl Apply<SaleRefunded> for Sale {
 }
 
 impl Handle<CompleteSale> for Sale {
-    type HandleError = Self::Error;
-
     fn handle(&self, command: &CompleteSale) -> Result<Vec<Self::Event>, Self::Error> {
         if command.quantity <= 0 {
             return Err("sale quantity must be positive".to_string());
@@ -274,9 +266,7 @@ impl Handle<CompleteSale> for Sale {
 }
 
 impl HandleCreate<CompleteSale> for Sale {
-    type HandleCreateError = Self::Error;
-
-    fn handle_create(command: &CompleteSale) -> Result<Vec<Self::Event>, Self::HandleCreateError> {
+    fn handle_create(command: &CompleteSale) -> Result<Vec<Self::Event>, Self::Error> {
         if command.quantity <= 0 {
             return Err("sale quantity must be positive".to_string());
         }
@@ -291,8 +281,6 @@ impl HandleCreate<CompleteSale> for Sale {
 }
 
 impl Handle<RefundSale> for Sale {
-    type HandleError = Self::Error;
-
     fn handle(&self, command: &RefundSale) -> Result<Vec<Self::Event>, Self::Error> {
         if command.amount_cents <= 0 {
             return Err("refund amount must be positive".to_string());

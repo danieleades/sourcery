@@ -221,9 +221,7 @@ pub struct FailPayment {
 }
 
 impl HandleCreate<Authorize> for Payment {
-    type HandleCreateError = PaymentError;
-
-    fn handle_create(command: &Authorize) -> Result<Vec<Self::Event>, Self::HandleCreateError> {
+    fn handle_create(command: &Authorize) -> Result<Vec<Self::Event>, Self::Error> {
         if command.amount_cents == 0 {
             return Err(PaymentError::NonPositiveAmount);
         }
@@ -240,9 +238,7 @@ impl HandleCreate<Authorize> for Payment {
 }
 
 impl Handle<Capture> for Payment {
-    type HandleError = PaymentError;
-
-    fn handle(&self, _command: &Capture) -> Result<Vec<Self::Event>, Self::HandleError> {
+    fn handle(&self, _command: &Capture) -> Result<Vec<Self::Event>, Self::Error> {
         match self.status {
             PaymentStatus::Authorized => Ok(vec![
                 PaymentCaptured {
@@ -264,9 +260,7 @@ impl Handle<Capture> for Payment {
 }
 
 impl Handle<Refund> for Payment {
-    type HandleError = PaymentError;
-
-    fn handle(&self, command: &Refund) -> Result<Vec<Self::Event>, Self::HandleError> {
+    fn handle(&self, command: &Refund) -> Result<Vec<Self::Event>, Self::Error> {
         match self.status {
             PaymentStatus::Captured => Ok(vec![
                 PaymentRefunded {
@@ -289,9 +283,7 @@ impl Handle<Refund> for Payment {
 }
 
 impl Handle<FailPayment> for Payment {
-    type HandleError = PaymentError;
-
-    fn handle(&self, command: &FailPayment) -> Result<Vec<Self::Event>, Self::HandleError> {
+    fn handle(&self, command: &FailPayment) -> Result<Vec<Self::Event>, Self::Error> {
         match self.status {
             PaymentStatus::Authorized => Ok(vec![
                 PaymentFailed {

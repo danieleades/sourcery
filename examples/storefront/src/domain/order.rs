@@ -205,9 +205,7 @@ pub struct ShipOrder {
 }
 
 impl HandleCreate<PlaceOrder> for Order {
-    type HandleCreateError = OrderError;
-
-    fn handle_create(command: &PlaceOrder) -> Result<Vec<Self::Event>, Self::HandleCreateError> {
+    fn handle_create(command: &PlaceOrder) -> Result<Vec<Self::Event>, Self::Error> {
         if command.lines.is_empty() {
             return Err(OrderError::EmptyCart);
         }
@@ -222,9 +220,7 @@ impl HandleCreate<PlaceOrder> for Order {
 }
 
 impl Handle<ConfirmOrder> for Order {
-    type HandleError = OrderError;
-
-    fn handle(&self, _command: &ConfirmOrder) -> Result<Vec<Self::Event>, Self::HandleError> {
+    fn handle(&self, _command: &ConfirmOrder) -> Result<Vec<Self::Event>, Self::Error> {
         match self.status {
             OrderStatus::Placed => Ok(vec![OrderConfirmed {}.into()]),
             other => Err(OrderError::InvalidTransition {
@@ -236,9 +232,7 @@ impl Handle<ConfirmOrder> for Order {
 }
 
 impl Handle<CancelOrder> for Order {
-    type HandleError = OrderError;
-
-    fn handle(&self, command: &CancelOrder) -> Result<Vec<Self::Event>, Self::HandleError> {
+    fn handle(&self, command: &CancelOrder) -> Result<Vec<Self::Event>, Self::Error> {
         match self.status {
             OrderStatus::Placed | OrderStatus::Confirmed => Ok(vec![
                 OrderCancelled {
@@ -255,9 +249,7 @@ impl Handle<CancelOrder> for Order {
 }
 
 impl Handle<ShipOrder> for Order {
-    type HandleError = OrderError;
-
-    fn handle(&self, command: &ShipOrder) -> Result<Vec<Self::Event>, Self::HandleError> {
+    fn handle(&self, command: &ShipOrder) -> Result<Vec<Self::Event>, Self::Error> {
         match self.status {
             OrderStatus::Confirmed => Ok(vec![
                 OrderShipped {

@@ -312,8 +312,6 @@ pub struct CancelOrder {
 
 // Handle<C> implementations for each command
 impl Handle<PlaceOrder> for Order {
-    type HandleError = Self::Error;
-
     fn handle(&self, command: &PlaceOrder) -> Result<Vec<Self::Event>, Self::Error> {
         if !self.items.is_empty() {
             return Err("Order already exists".to_string());
@@ -331,9 +329,7 @@ impl Handle<PlaceOrder> for Order {
 }
 
 impl HandleCreate<PlaceOrder> for Order {
-    type HandleCreateError = Self::Error;
-
-    fn handle_create(command: &PlaceOrder) -> Result<Vec<Self::Event>, Self::HandleCreateError> {
+    fn handle_create(command: &PlaceOrder) -> Result<Vec<Self::Event>, Self::Error> {
         Ok(vec![
             OrderPlaced {
                 product_sku: command.product_sku.clone(),
@@ -347,8 +343,6 @@ impl HandleCreate<PlaceOrder> for Order {
 }
 
 impl Handle<ShipOrder> for Order {
-    type HandleError = Self::Error;
-
     fn handle(&self, command: &ShipOrder) -> Result<Vec<Self::Event>, Self::Error> {
         if self.status != OrderStatus::Pending {
             return Err("Order cannot be shipped".to_string());
@@ -363,8 +357,6 @@ impl Handle<ShipOrder> for Order {
 }
 
 impl Handle<CancelOrder> for Order {
-    type HandleError = Self::Error;
-
     fn handle(&self, command: &CancelOrder) -> Result<Vec<Self::Event>, Self::Error> {
         if self.status != OrderStatus::Pending {
             return Err("Order cannot be cancelled".to_string());

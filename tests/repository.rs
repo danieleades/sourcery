@@ -67,8 +67,6 @@ struct AddValue {
 }
 
 impl Handle<AddValue> for Counter {
-    type HandleError = Self::Error;
-
     fn handle(&self, command: &AddValue) -> Result<Vec<Self::Event>, Self::Error> {
         if command.amount <= 0 {
             return Err("amount must be positive".to_string());
@@ -83,9 +81,7 @@ impl Handle<AddValue> for Counter {
 }
 
 impl HandleCreate<AddValue> for Counter {
-    type HandleCreateError = Self::Error;
-
-    fn handle_create(command: &AddValue) -> Result<Vec<Self::Event>, Self::HandleCreateError> {
+    fn handle_create(command: &AddValue) -> Result<Vec<Self::Event>, Self::Error> {
         if command.amount <= 0 {
             return Err("amount must be positive".to_string());
         }
@@ -101,17 +97,13 @@ impl HandleCreate<AddValue> for Counter {
 struct NoOp;
 
 impl Handle<NoOp> for Counter {
-    type HandleError = Self::Error;
-
     fn handle(&self, _: &NoOp) -> Result<Vec<Self::Event>, Self::Error> {
         Ok(vec![])
     }
 }
 
 impl HandleCreate<NoOp> for Counter {
-    type HandleCreateError = Self::Error;
-
-    fn handle_create(_: &NoOp) -> Result<Vec<Self::Event>, Self::HandleCreateError> {
+    fn handle_create(_: &NoOp) -> Result<Vec<Self::Event>, Self::Error> {
         Ok(vec![])
     }
 }
@@ -121,8 +113,6 @@ struct RequireAtLeast {
 }
 
 impl Handle<RequireAtLeast> for Counter {
-    type HandleError = Self::Error;
-
     fn handle(&self, command: &RequireAtLeast) -> Result<Vec<Self::Event>, Self::Error> {
         if self.value < command.min {
             return Err("insufficient value".to_string());
@@ -214,9 +204,7 @@ struct CreateProduct {
 }
 
 impl HandleCreate<CreateProduct> for Product {
-    type HandleCreateError = Self::Error;
-
-    fn handle_create(command: &CreateProduct) -> Result<Vec<Self::Event>, Self::HandleCreateError> {
+    fn handle_create(command: &CreateProduct) -> Result<Vec<Self::Event>, Self::Error> {
         Ok(vec![
             ProductCreated {
                 product_id: command.id.0.clone(),
@@ -232,8 +220,6 @@ struct RenameProduct {
 }
 
 impl Handle<RenameProduct> for Product {
-    type HandleError = Self::Error;
-
     fn handle(&self, command: &RenameProduct) -> Result<Vec<Self::Event>, Self::Error> {
         Ok(vec![
             ProductRenamed {
@@ -303,9 +289,7 @@ struct PlaceOrder {
 }
 
 impl HandleCreate<PlaceOrder> for Order {
-    type HandleCreateError = Self::Error;
-
-    fn handle_create(command: &PlaceOrder) -> Result<Vec<Self::Event>, Self::HandleCreateError> {
+    fn handle_create(command: &PlaceOrder) -> Result<Vec<Self::Event>, Self::Error> {
         Ok(vec![
             OrderPlaced {
                 order_id: command.id.0,
@@ -321,8 +305,6 @@ struct AddOrderLine {
 }
 
 impl Handle<AddOrderLine> for Order {
-    type HandleError = Self::Error;
-
     fn handle(&self, command: &AddOrderLine) -> Result<Vec<Self::Event>, Self::Error> {
         Ok(vec![
             OrderLineAdded {

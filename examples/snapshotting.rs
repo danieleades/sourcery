@@ -156,11 +156,9 @@ pub struct RedeemPoints {
 }
 
 impl Handle<EarnPoints> for LoyaltyAccount {
-    type HandleError = ZeroPoints;
-
-    fn handle(&self, command: &EarnPoints) -> Result<Vec<Self::Event>, ZeroPoints> {
+    fn handle(&self, command: &EarnPoints) -> Result<Vec<Self::Event>, Self::Error> {
         if command.amount == 0 {
-            return Err(ZeroPoints);
+            return Err(ZeroPoints.into());
         }
         Ok(vec![
             PointsEarned {
@@ -173,11 +171,9 @@ impl Handle<EarnPoints> for LoyaltyAccount {
 }
 
 impl HandleCreate<EarnPoints> for LoyaltyAccount {
-    type HandleCreateError = ZeroPoints;
-
-    fn handle_create(command: &EarnPoints) -> Result<Vec<Self::Event>, ZeroPoints> {
+    fn handle_create(command: &EarnPoints) -> Result<Vec<Self::Event>, Self::Error> {
         if command.amount == 0 {
-            return Err(ZeroPoints);
+            return Err(ZeroPoints.into());
         }
         Ok(vec![
             PointsEarned {
@@ -190,14 +186,13 @@ impl HandleCreate<EarnPoints> for LoyaltyAccount {
 }
 
 impl Handle<RedeemPoints> for LoyaltyAccount {
-    type HandleError = InsufficientPoints;
-
-    fn handle(&self, command: &RedeemPoints) -> Result<Vec<Self::Event>, InsufficientPoints> {
+    fn handle(&self, command: &RedeemPoints) -> Result<Vec<Self::Event>, Self::Error> {
         if command.amount > self.points {
             return Err(InsufficientPoints {
                 available: self.points,
                 requested: command.amount,
-            });
+            }
+            .into());
         }
         Ok(vec![
             PointsRedeemed {

@@ -46,9 +46,7 @@ impl Apply<FundsDeposited> for Account {
 pub struct DepositFunds { pub amount_cents: i64 }
 
 impl Handle<DepositFunds> for Account {
-    type HandleError = Self::Error;
-
-    fn handle(&self, cmd: &DepositFunds) -> Result<Vec<Self::Event>, Self::HandleError> {
+    fn handle(&self, cmd: &DepositFunds) -> Result<Vec<Self::Event>, Self::Error> {
         Ok(vec![FundsDeposited { amount_cents: cmd.amount_cents }.into()])
     }
 }
