@@ -357,7 +357,6 @@ where
     where
         A: Aggregate,
         A::Id: StorageKey<S::Id>,
-        A::Event: ProjectionEvent + 'static,
         P: ApplyProjection<A::Event>,
     {
         let aggregate_id = aggregate_id.to_key();

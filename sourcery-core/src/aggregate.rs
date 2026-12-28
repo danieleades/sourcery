@@ -5,6 +5,10 @@
 //! `#[derive(Aggregate)]` macro lives here to keep domain ergonomics in one
 //! spot.
 
+use serde::Serialize;
+
+use crate::event::{EventKind, ProjectionEvent};
+
 /// Command-side entities that produce domain events.
 ///
 /// Aggregates rebuild their state from events (`Apply<E>`) and validate
@@ -17,7 +21,7 @@
 /// If you enable snapshots (via `Repository::with_snapshots`), the aggregate
 /// state must be serialisable (`Serialize + DeserializeOwned`).
 // ANCHOR: aggregate_trait
-pub trait Aggregate {
+pub trait Aggregate: Sized + Send {
     /// Aggregate type identifier used by the event store.
     ///
     /// This is combined with the aggregate ID to create stream identifiers.
@@ -28,7 +32,7 @@ pub trait Aggregate {
     /// The sum type of all events this aggregate can produce and handle.
     ///
     /// Generated automatically by `#[derive(Aggregate)]` as `{Struct}Event`.
-    type Event;
+    type Event: EventKind + ProjectionEvent + Serialize + Send + Sync + 'static;
 
     /// The top-level error type returned by command handlers.
     ///
@@ -45,7 +49,7 @@ pub trait Aggregate {
     /// The aggregate instance identifier type.
     ///
     /// Must match the `EventStore::Id` type used in the same repository.
-    type Id;
+    type Id: Send + Sync;
 
     /// Construct aggregate state from its very first event.
     ///

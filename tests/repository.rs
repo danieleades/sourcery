@@ -4,6 +4,7 @@
 
 use std::{
     convert::Infallible,
+    fmt::Display,
     future::Future,
     sync::atomic::{AtomicBool, Ordering},
 };
@@ -1085,6 +1086,36 @@ async fn update_with_retry_retries_on_concurrency_conflict() {
         counter.value, 2,
         "both the create and the retried update are applied"
     );
+}
+
+/// A generic helper needs few bounds, as `Aggregate` implies the rest.
+async fn run<S, A, C>(repo: &Repository<S>, id: &A::Id, command: &C) -> Result<(), String>
+where
+    S: EventStore<Metadata = ()>,
+    A: Handle<C>,
+    A::Id: StorageKey<S::Id>,
+    A::Error: Display,
+    C: Sync,
+{
+    repo.update::<A, C>(id, command, &())
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tokio::test]
+async fn commands_can_be_run_by_a_generic_helper() {
+    let repo = Repository::new(inmemory::Store::new());
+    let id = "c1".to_string();
+    repo.create::<Counter, AddValue>(&id, &AddValue { amount: 1 }, &())
+        .await
+        .unwrap();
+
+    run::<_, Counter, _>(&repo, &id, &AddValue { amount: 2 })
+        .await
+        .unwrap();
+
+    let counter = repo.load::<Counter>(&id).await.unwrap().unwrap();
+    assert_eq!(counter.value, 3);
 }
 
 /// The futures must be `Send`, as for other commands.

@@ -147,7 +147,6 @@ pub trait RepositoryTestExt: StoreAccess + Send {
     ) -> impl Future<Output = SeedResult<Self::Store>> + Send + 'a
     where
         A: Aggregate<Id = <Self::Store as EventStore>::Id>,
-        A::Event: crate::event::EventKind + serde::Serialize + Send + Sync + 'a,
         <Self::Store as EventStore>::Metadata: Default + Clone,
     {
         let id = id.clone();
@@ -192,7 +191,6 @@ pub trait RepositoryTestExt: StoreAccess + Send {
     ) -> impl Future<Output = SeedResult<Self::Store>> + Send + 'a
     where
         A: Aggregate<Id = <Self::Store as EventStore>::Id>,
-        A::Event: crate::event::EventKind + serde::Serialize + Send + Sync + 'a,
         <Self::Store as EventStore>::Metadata: Default + Clone,
     {
         self.seed_events::<A>(id, vec![event])
@@ -496,6 +494,10 @@ mod tests {
     use serde::{Deserialize, Serialize};
 
     use super::*;
+    use crate::{
+        event::{DomainEvent, EventDecodeError, EventKind, ProjectionEvent},
+        store::StoredEvent,
+    };
 
     // Test fixtures
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -508,10 +510,39 @@ mod tests {
         amount: i32,
     }
 
-    #[derive(Debug, Clone, PartialEq, Eq)]
+    impl DomainEvent for ValueAdded {
+        const KIND: &'static str = "value-added";
+    }
+
+    impl DomainEvent for ValueSubtracted {
+        const KIND: &'static str = "value-subtracted";
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+    #[serde(untagged)]
     enum CounterEvent {
         Added(ValueAdded),
         Subtracted(ValueSubtracted),
+    }
+
+    impl EventKind for CounterEvent {
+        fn kind(&self) -> &'static str {
+            match self {
+                Self::Added(e) => e.kind(),
+                Self::Subtracted(e) => e.kind(),
+            }
+        }
+    }
+
+    impl ProjectionEvent for CounterEvent {
+        const EVENT_KINDS: &'static [&'static str] = &[ValueAdded::KIND, ValueSubtracted::KIND];
+
+        fn from_stored<S: EventStore>(
+            _: &StoredEvent<S::Id, S::Position, S::Data, S::Metadata>,
+            _: &S,
+        ) -> Result<Self, EventDecodeError<S::Error>> {
+            unreachable!("`TestFramework` doesn't store events")
+        }
     }
 
     #[derive(Debug, serde::Serialize, serde::Deserialize)]

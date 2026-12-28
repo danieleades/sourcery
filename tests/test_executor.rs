@@ -4,22 +4,21 @@
 #[cfg(feature = "test-util")]
 #[test]
 fn test_framework_is_publicly_reexported() {
-    use sourcery::{Aggregate, test::TestFramework};
+    use sourcery::{Aggregate, Apply, DomainEvent, test::TestFramework};
 
+    #[derive(Clone, serde::Serialize, serde::Deserialize)]
+    struct Happened;
+
+    impl DomainEvent for Happened {
+        const KIND: &'static str = "happened";
+    }
+
+    #[derive(Default, Aggregate)]
+    #[aggregate(id = String, error = std::convert::Infallible, events(Happened))]
     struct Empty;
 
-    impl Aggregate for Empty {
-        type Error = String;
-        type Event = ();
-        type Id = String;
-
-        const KIND: &'static str = "empty";
-
-        fn create(_event: &Self::Event) -> Self {
-            Self
-        }
-
-        fn apply(&mut self, _event: &Self::Event) {}
+    impl Apply<Happened> for Empty {
+        fn apply(&mut self, _event: &Happened) {}
     }
 
     let _ = TestFramework::<Empty>::new();

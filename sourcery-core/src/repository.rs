@@ -39,7 +39,7 @@ use thiserror::Error;
 use crate::{
     aggregate::{Aggregate, Handle, HandleCreate},
     concurrency::ConcurrencyConflict,
-    event::{EventKind, ProjectionEvent},
+    event::ProjectionEvent,
     key::StorageKey,
     projection::{EventHandler, Projection, ProjectionError, Routes},
     reactor::{Reactor, ReactorBuilder},
@@ -158,7 +158,6 @@ where
     S: EventStore,
     S::Position: Clone,
     A: Aggregate,
-    A::Event: ProjectionEvent,
 {
     let mut last_event_position: Option<S::Position> = None;
 
@@ -181,7 +180,6 @@ fn create_from_stored_events<A, S>(
 ) -> Result<RebuiltAggregate<A, S>, EventDecodeError<S>>
 where
     A: Aggregate,
-    A::Event: ProjectionEvent,
     S: EventStore,
     S::Position: Clone,
 {
@@ -301,7 +299,7 @@ mod private {
 impl<S, A> AggregateSnapshots<S, A> for NoSnapshots<S::Position>
 where
     S: EventStore,
-    A: Aggregate + Send,
+    A: Aggregate,
 {
     fn should_snapshot(&self, _events_since: u64) -> bool {
         false
@@ -323,7 +321,7 @@ where
 impl<S, A, SS> AggregateSnapshots<S, A> for Snapshots<SS>
 where
     S: EventStore,
-    A: Aggregate + Serialize + DeserializeOwned + Send,
+    A: Aggregate + Serialize + DeserializeOwned,
     SS: SnapshotStore<S::Id, Position = S::Position>,
 {
     fn should_snapshot(&self, events_since: u64) -> bool {
@@ -526,9 +524,8 @@ where
     /// event cannot be decoded into the aggregate's event sum type.
     pub async fn load<A>(&self, id: &A::Id) -> Result<Option<A>, LoadError<S>>
     where
-        A: Aggregate + Send,
-        A::Id: StorageKey<S::Id> + Sync,
-        A::Event: ProjectionEvent,
+        A: Aggregate,
+        A::Id: StorageKey<S::Id>,
         M: AggregateSnapshots<S, A> + Sync,
     {
         let key = id.to_key();
@@ -542,8 +539,7 @@ where
         id: &S::Id,
     ) -> Result<Option<LoadedAggregate<A, S::Position>>, LoadError<S>>
     where
-        A: Aggregate + Send,
-        A::Event: ProjectionEvent,
+        A: Aggregate,
         M: AggregateSnapshots<S, A> + Sync,
     {
         let snapshot = self.snapshots.load(id).await;
@@ -602,8 +598,7 @@ where
         metadata: &S::Metadata,
     ) -> Result<S::Checkpoint, CommandError<A::Error, S::Position, S::Error>>
     where
-        A: Aggregate + Send,
-        A::Event: EventKind + Serialize + Send + Sync,
+        A: Aggregate,
         S::Metadata: Clone,
         M: AggregateSnapshots<S, A> + Sync,
     {
@@ -677,9 +672,8 @@ where
         metadata: &'a S::Metadata,
     ) -> impl Future<Output = Result<(), CommandError<A::Error, S::Position, S::Error>>> + Send + 'a
     where
-        A: Aggregate + HandleCreate<Cmd> + Send + 'a,
-        A::Id: StorageKey<S::Id> + Sync,
-        A::Event: EventKind + Serialize + Send + Sync,
+        A: HandleCreate<Cmd> + 'a,
+        A::Id: StorageKey<S::Id>,
         Cmd: Sync,
         S::Metadata: Clone,
         M: AggregateSnapshots<S, A> + Sync,
@@ -702,8 +696,7 @@ where
         metadata: &S::Metadata,
     ) -> Result<Option<S::Checkpoint>, CommandError<A::Error, S::Position, S::Error>>
     where
-        A: Aggregate + HandleCreate<Cmd> + Send,
-        A::Event: EventKind + Serialize + Send + Sync,
+        A: HandleCreate<Cmd>,
         Cmd: Sync,
         S::Metadata: Clone,
         M: AggregateSnapshots<S, A> + Sync,
@@ -737,9 +730,8 @@ where
         metadata: &'a S::Metadata,
     ) -> impl Future<Output = Result<(), CommandError<A::Error, S::Position, S::Error>>> + Send + 'a
     where
-        A: Aggregate + Handle<Cmd> + Send + 'a,
-        A::Id: StorageKey<S::Id> + Sync,
-        A::Event: ProjectionEvent + EventKind + Serialize + Send + Sync,
+        A: Handle<Cmd> + 'a,
+        A::Id: StorageKey<S::Id>,
         Cmd: Sync,
         S::Metadata: Clone,
         M: AggregateSnapshots<S, A> + Sync,
@@ -762,8 +754,7 @@ where
         metadata: &S::Metadata,
     ) -> Result<Option<S::Checkpoint>, CommandError<A::Error, S::Position, S::Error>>
     where
-        A: Aggregate + Handle<Cmd> + Send,
-        A::Event: ProjectionEvent + EventKind + Serialize + Send + Sync,
+        A: Handle<Cmd>,
         Cmd: Sync,
         S::Metadata: Clone,
         M: AggregateSnapshots<S, A> + Sync,
@@ -808,9 +799,8 @@ where
         metadata: &'a S::Metadata,
     ) -> impl Future<Output = Result<(), CommandError<A::Error, S::Position, S::Error>>> + Send + 'a
     where
-        A: Aggregate + Handle<Cmd> + HandleCreate<Cmd> + Send + 'a,
-        A::Id: StorageKey<S::Id> + Sync,
-        A::Event: ProjectionEvent + EventKind + Serialize + Send + Sync,
+        A: Handle<Cmd> + HandleCreate<Cmd> + 'a,
+        A::Id: StorageKey<S::Id>,
         Cmd: Sync,
         S::Metadata: Clone,
         M: AggregateSnapshots<S, A> + Sync,
@@ -833,8 +823,7 @@ where
         metadata: &S::Metadata,
     ) -> Result<Option<S::Checkpoint>, CommandError<A::Error, S::Position, S::Error>>
     where
-        A: Aggregate + Handle<Cmd> + HandleCreate<Cmd> + Send,
-        A::Event: ProjectionEvent + EventKind + Serialize + Send + Sync,
+        A: Handle<Cmd> + HandleCreate<Cmd>,
         Cmd: Sync,
         S::Metadata: Clone,
         M: AggregateSnapshots<S, A> + Sync,
@@ -1063,9 +1052,8 @@ where
     + 'a
     where
         S: SubscribableStore,
-        A: Aggregate + Handle<Cmd> + Send + 'a,
-        A::Id: StorageKey<S::Id> + Sync,
-        A::Event: ProjectionEvent + EventKind + Serialize + Send + Sync,
+        A: Handle<Cmd> + 'a,
+        A::Id: StorageKey<S::Id>,
         Cmd: Sync,
         S::Metadata: Clone,
         M: AggregateSnapshots<S, A> + Sync,
@@ -1105,9 +1093,8 @@ where
     + 'a
     where
         S: SubscribableStore,
-        A: Aggregate + Handle<Cmd> + HandleCreate<Cmd> + Send + 'a,
-        A::Id: StorageKey<S::Id> + Sync,
-        A::Event: ProjectionEvent + EventKind + Serialize + Send + Sync,
+        A: Handle<Cmd> + HandleCreate<Cmd> + 'a,
+        A::Id: StorageKey<S::Id>,
         Cmd: Sync,
         S::Metadata: Clone,
         M: AggregateSnapshots<S, A> + Sync,
@@ -1147,9 +1134,8 @@ where
     + 'a
     where
         S: SubscribableStore,
-        A: Aggregate + HandleCreate<Cmd> + Send + 'a,
-        A::Id: StorageKey<S::Id> + Sync,
-        A::Event: EventKind + Serialize + Send + Sync,
+        A: HandleCreate<Cmd> + 'a,
+        A::Id: StorageKey<S::Id>,
         Cmd: Sync,
         S::Metadata: Clone,
         M: AggregateSnapshots<S, A> + Sync,
@@ -1243,9 +1229,8 @@ where
         max_retries: usize,
     ) -> impl Future<Output = Result<usize, CommandError<A::Error, S::Position, S::Error>>> + Send + 'a
     where
-        A: Aggregate + Handle<Cmd> + Send + 'a,
-        A::Id: StorageKey<S::Id> + Sync,
-        A::Event: ProjectionEvent + EventKind + serde::Serialize + Send + Sync,
+        A: Handle<Cmd> + 'a,
+        A::Id: StorageKey<S::Id>,
         Cmd: Sync,
         S::Metadata: Clone,
         M: AggregateSnapshots<S, A> + Sync,
