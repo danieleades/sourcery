@@ -5,13 +5,17 @@
 
 use std::{
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
 };
 
-use sqlx::PgPool;
+use sqlx::{
+    PgPool,
+    postgres::{PgConnectOptions, PgListener, PgPoolOptions},
+};
+use tokio::sync::watch;
 
 /// `LISTEN/NOTIFY` channel used to wake live subscribers.
 pub const NOTIFY_CHANNEL: &str = "sourcery_events";
@@ -19,11 +23,17 @@ pub const NOTIFY_CHANNEL: &str = "sourcery_events";
 /// How long to gather commits before announcing them together.
 const ANNOUNCE_DELAY: Duration = Duration::from_millis(5);
 
-/// Announces commits to subscribers in every process.
+/// How long to wait before replacing a broken listener connection.
+const RECONNECT_DELAY: Duration = Duration::from_secs(1);
+
+/// Announces commits to subscribers in every process, and wakes the subscribers
+/// in this one.
 pub struct Wakeups {
     pool: PgPool,
     /// Whether an announcement is already on its way.
     pending: AtomicBool,
+    /// Wakes this process's subscribers. Set by the first of them.
+    listener: OnceLock<watch::Receiver<()>>,
 }
 
 impl Wakeups {
@@ -31,6 +41,7 @@ impl Wakeups {
         Self {
             pool,
             pending: AtomicBool::new(false),
+            listener: OnceLock::new(),
         }
     }
 
@@ -65,5 +76,50 @@ impl Wakeups {
                 tracing::debug!(%error, "failed to announce events; subscribers will poll");
             }
         });
+    }
+
+    /// Subscribe to announcements. Those that arrive while the receiver is busy
+    /// are merged into one.
+    ///
+    /// All receivers share one connection, opened outside the pool so that
+    /// subscriptions cannot use up the connections that commits need.
+    pub fn subscribe(&self) -> watch::Receiver<()> {
+        self.listener
+            .get_or_init(|| {
+                let (sender, receiver) = watch::channel(());
+                let options = self.pool.connect_options();
+                tokio::spawn(async move {
+                    // Closed once the store and all its subscribers are gone.
+                    tokio::select! {
+                        () = sender.closed() => {}
+                        () = listen(&options, &sender) => {}
+                    }
+                });
+                receiver
+            })
+            .clone()
+    }
+}
+
+/// Forward announcements to `sender`, reconnecting whenever the connection
+/// fails.
+async fn listen(options: &PgConnectOptions, sender: &watch::Sender<()>) {
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect_lazy_with(options.clone());
+    loop {
+        let result: Result<(), sqlx::Error> = async {
+            let mut listener = PgListener::connect_with(&pool).await?;
+            listener.listen(NOTIFY_CHANNEL).await?;
+            loop {
+                listener.recv().await?;
+                sender.send_replace(());
+            }
+        }
+        .await;
+        if let Err(error) = result {
+            tracing::warn!(%error, "lost the listener connection; polling until it is back");
+        }
+        tokio::time::sleep(RECONNECT_DELAY).await;
     }
 }

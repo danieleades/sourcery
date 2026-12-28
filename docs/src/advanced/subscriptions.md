@@ -165,6 +165,7 @@ Both built-in stores implement the trait:
 
 - The in-memory store uses `tokio::sync::broadcast`, with the global position as its checkpoint.
 - The PostgreSQL store uses `LISTEN/NOTIFY` for low-latency wake-ups plus a polling fallback, and a transaction-id high-water-mark for its checkpoint, so events are never skipped when positions become visible out of order under concurrent commits.
+- PostgreSQL subscriptions survive outages. If the database is busy or unreachable, they log a warning, keep retrying, and carry on from where they were. Subscriptions sharing a store also share one listener connection, opened in addition to your pool.
 
 ## When to Use Subscriptions
 
