@@ -315,7 +315,9 @@ where
         filters: &[EventFilter<Self::Id, Self::Position>],
         from: Option<&Self::Checkpoint>,
     ) -> impl Future<Output = Result<CheckpointedEvents<Self>, Self::Error>> + Send {
-        let events: Vec<_> = load_matching_events(
+        // Positions are assigned under the write lock, so everything visible is
+        // already settled.
+        let settled = load_matching_events(
             &self.inner.read().expect("in-memory store lock poisoned"),
             filters,
         )
@@ -326,10 +328,10 @@ where
             event,
         })
         .collect();
-        // Positions are assigned under the write lock, so everything visible is
-        // already settled.
-        let settled = events.len();
-        std::future::ready(Ok(CheckpointedEvents { events, settled }))
+        std::future::ready(Ok(CheckpointedEvents {
+            settled,
+            unsettled: Vec::new(),
+        }))
     }
 
     fn current_checkpoint(

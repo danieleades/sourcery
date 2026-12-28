@@ -51,6 +51,14 @@ use crate::{
     store::{EventFilter, EventStore, StoredEvent},
 };
 
+/// An event as stored by `S`.
+type EventOf<S> = StoredEvent<
+    <S as EventStore>::Id,
+    <S as EventStore>::Position,
+    <S as EventStore>::Data,
+    <S as EventStore>::Metadata,
+>;
+
 /// A stored event paired with the [`Checkpoint`](SubscribableStore::Checkpoint)
 /// that marks its place in the commit-ordered delivery stream.
 ///
@@ -60,23 +68,18 @@ pub struct Checkpointed<S: SubscribableStore + ?Sized> {
     /// Cursor marking this event's position in the delivery stream.
     pub checkpoint: S::Checkpoint,
     /// The delivered event.
-    pub event: StoredEvent<
-        <S as EventStore>::Id,
-        <S as EventStore>::Position,
-        <S as EventStore>::Data,
-        <S as EventStore>::Metadata,
-    >,
+    pub event: EventOf<S>,
 }
 
 /// Matching events loaded by [`SubscribableStore::load_checkpointed`].
 pub struct CheckpointedEvents<S: SubscribableStore + ?Sized> {
-    /// Committed matching events, in checkpoint order.
-    pub events: Vec<Checkpointed<S>>,
-    /// How many leading `events` are settled: no matching event can later
-    /// appear at or before their checkpoints, so it is safe to resume after
-    /// them. Later events are committed, but a concurrent writer may still
-    /// commit an event that sorts before them.
-    pub settled: usize,
+    /// Events that are safe to resume after: no matching event can later appear
+    /// at or before their checkpoints. In checkpoint order.
+    pub settled: Vec<Checkpointed<S>>,
+    /// Later events, also committed and in order. A concurrent writer may still
+    /// commit an event that sorts before them, so they have no checkpoint to
+    /// resume from.
+    pub unsettled: Vec<EventOf<S>>,
 }
 
 /// An item yielded by [`SubscribableStore::subscribe`]: either a matching event
@@ -229,7 +232,7 @@ pub trait SubscribableStore: EventStore {
     ///
     /// Unlike [`subscribe`](Self::subscribe), this includes events that are not
     /// yet settled, so the result reflects all prior writes. Persist a resume
-    /// cursor only from the [`settled`](CheckpointedEvents::settled) prefix.
+    /// cursor only from the [`settled`](CheckpointedEvents::settled) events.
     ///
     /// # Errors
     ///
