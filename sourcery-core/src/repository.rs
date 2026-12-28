@@ -16,12 +16,10 @@
 //!
 //! // Create stream
 //! repo.create::<Account>(&id, &open, &metadata)
-//!     .execute()
 //!     .await?;
 //!
 //! // Execute command on existing stream
 //! repo.update::<Account>(&id, &deposit, &metadata)
-//!     .execute()
 //!     .await?;
 //!
 //! // Load aggregate state
@@ -361,12 +359,10 @@ pub type SnapshotRepository<S, SS> = Repository<S, Snapshots<SS>>;
 ///
 /// // Create stream
 /// repo.create::<Account>(&id, &open, &metadata)
-///     .execute()
 ///     .await?;
 ///
 /// // Execute command on existing stream
 /// repo.update::<Account>(&id, &deposit, &metadata)
-///     .execute()
 ///     .await?;
 ///
 /// // Load aggregate state

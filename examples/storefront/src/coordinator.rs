@@ -128,7 +128,6 @@ impl FulfillmentCoordinator {
                 self.repo
                     .update::<Product>(&line.product_id, &command, md)
                     .retry_conflicts(MAX_RETRIES)
-                    .execute()
                     .await,
             )?;
         }
@@ -150,7 +149,6 @@ impl FulfillmentCoordinator {
                     },
                     md,
                 )
-                .execute()
                 .await,
         )
     }
@@ -201,7 +199,6 @@ impl React<OrderPlaced> for FulfillmentCoordinator {
                     .repo
                     .update::<Product>(&line.product_id, &command, &md)
                     .retry_conflicts(MAX_RETRIES)
-                    .execute()
                     .await
                 {
                     Ok(()) => reserved.push(line),
@@ -238,7 +235,6 @@ impl React<OrderPlaced> for FulfillmentCoordinator {
                 classify(
                     self.repo
                         .create::<Payment>(&payment_id, &command, &md)
-                        .execute()
                         .await,
                 )?;
             }
@@ -270,7 +266,6 @@ impl React<PaymentCaptured> for FulfillmentCoordinator {
                 classify(
                     self.repo
                         .update::<Order>(&order_id, &ConfirmOrder, &md)
-                        .execute()
                         .await,
                 )?;
             }
@@ -284,7 +279,6 @@ impl React<PaymentCaptured> for FulfillmentCoordinator {
                     self.repo
                         .update::<Product>(&line.product_id, &command, &md)
                         .retry_conflicts(MAX_RETRIES)
-                        .execute()
                         .await,
                 )?;
             }

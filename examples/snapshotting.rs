@@ -263,7 +263,6 @@ async fn run_repository_without_snapshots() -> ExampleResult {
                 },
                 &(),
             )
-            .execute()
             .await?;
         } else {
             repo.update::<LoyaltyAccount>(
@@ -274,7 +273,6 @@ async fn run_repository_without_snapshots() -> ExampleResult {
                 },
                 &(),
             )
-            .execute()
             .await?;
         }
     }
@@ -312,7 +310,6 @@ async fn run_always_snapshot_policy() -> ExampleResult {
                 },
                 &(),
             )
-            .execute()
             .await?;
         } else {
             repo.update::<LoyaltyAccount>(
@@ -323,7 +320,6 @@ async fn run_always_snapshot_policy() -> ExampleResult {
                 },
                 &(),
             )
-            .execute()
             .await?;
         }
         println!("   After purchase #{i}: snapshot saved");
@@ -362,7 +358,6 @@ async fn run_every_n_snapshot_policy() -> ExampleResult {
                 },
                 &(),
             )
-            .execute()
             .await?;
         } else {
             repo.update::<LoyaltyAccount>(
@@ -373,7 +368,6 @@ async fn run_every_n_snapshot_policy() -> ExampleResult {
                 },
                 &(),
             )
-            .execute()
             .await?;
         }
     }
@@ -415,7 +409,6 @@ async fn run_snapshot_restoration() -> ExampleResult {
                 },
                 &(),
             )
-            .execute()
             .await?;
         } else {
             repo.update::<LoyaltyAccount>(
@@ -426,7 +419,6 @@ async fn run_snapshot_restoration() -> ExampleResult {
                 },
                 &(),
             )
-            .execute()
             .await?;
         }
     }
@@ -445,7 +437,6 @@ async fn run_snapshot_restoration() -> ExampleResult {
         },
         &(),
     )
-    .execute()
     .await?;
 
     let account: LoyaltyAccount = repo
@@ -478,7 +469,6 @@ async fn run_never_snapshot_policy() -> ExampleResult {
                 },
                 &(),
             )
-            .execute()
             .await?;
         } else {
             repo.update::<LoyaltyAccount>(
@@ -489,7 +479,6 @@ async fn run_never_snapshot_policy() -> ExampleResult {
                 },
                 &(),
             )
-            .execute()
             .await?;
         }
     }
@@ -527,7 +516,6 @@ async fn run_projection_snapshotting() -> ExampleResult {
         },
         &(),
     )
-    .execute()
     .await?;
     repo.create::<LoyaltyAccount>(
         &customer_b,
@@ -537,7 +525,6 @@ async fn run_projection_snapshotting() -> ExampleResult {
         },
         &(),
     )
-    .execute()
     .await?;
     repo.update::<LoyaltyAccount>(
         &customer_a,
@@ -547,7 +534,6 @@ async fn run_projection_snapshotting() -> ExampleResult {
         },
         &(),
     )
-    .execute()
     .await?;
 
     let projection: LoyaltySummary = repo

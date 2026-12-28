@@ -33,13 +33,11 @@ impl Handle<Deposit> for Account {
 // First command for a new stream
 repository
     .create::<Account>(&account_id, &OpenAccount { initial_balance: 0 }, &metadata)
-    .execute()
     .await?;
 
 // Subsequent commands for an existing stream
 repository
     .update::<Account>(&account_id, &Deposit { amount: 100 }, &metadata)
-    .execute()
     .await?;
 ```
 

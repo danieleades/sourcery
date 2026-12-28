@@ -167,7 +167,6 @@ async fn happy_path(
     let captured = repo
         .update::<Payment>(&payment_id, &Capture, &RequestContext::new("gateway"))
         .tracked()
-        .execute()
         .await?;
     settle(reactor, captured).await?;
 
@@ -183,7 +182,6 @@ async fn happy_path(
         },
         &RequestContext::new("warehouse"),
     )
-    .execute()
     .await?;
     println!("[happy] order confirmed, captured, and shipped");
     Ok(())
@@ -240,7 +238,6 @@ async fn payment_failure(
             &RequestContext::new("gateway"),
         )
         .tracked()
-        .execute()
         .await?;
     settle(reactor, failed).await?;
 
@@ -267,7 +264,6 @@ async fn replenish(repo: &AppRepo, catalogue: &Catalogue) -> Result<(), DynError
         &RequestContext::new("warehouse"),
     )
     .retry_conflicts(3)
-    .execute()
     .await?;
     println!("[replenish] added 20 gadgets");
     Ok(())
@@ -391,7 +387,6 @@ async fn list_product(
         },
         actor,
     )
-    .execute()
     .await?;
     Ok(())
 }
@@ -413,7 +408,6 @@ async fn place_order(
             &RequestContext::new("storefront"),
         )
         .tracked()
-        .execute()
         .await?;
     Ok(token)
 }

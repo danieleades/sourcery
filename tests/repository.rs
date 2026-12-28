@@ -603,11 +603,9 @@ async fn per_aggregate_ids_share_one_string_store() {
         },
         &(),
     )
-    .execute()
     .await
     .unwrap();
     repo.create::<Order>(&order_id, &PlaceOrder { id: order_id }, &())
-        .execute()
         .await
         .unwrap();
 
@@ -618,7 +616,6 @@ async fn per_aggregate_ids_share_one_string_store() {
         },
         &(),
     )
-    .execute()
     .await
     .unwrap();
     repo.update::<Order>(
@@ -629,7 +626,6 @@ async fn per_aggregate_ids_share_one_string_store() {
         },
         &(),
     )
-    .execute()
     .await
     .unwrap();
 
@@ -699,7 +695,6 @@ async fn scoped_projection_over_newtype_keyed_aggregate() {
 
     for id in [target, other] {
         repo.create::<Order>(&id, &PlaceOrder { id }, &())
-            .execute()
             .await
             .unwrap();
     }
@@ -711,7 +706,6 @@ async fn scoped_projection_over_newtype_keyed_aggregate() {
         },
         &(),
     )
-    .execute()
     .await
     .unwrap();
     // A line on a *different* order instance that the scoped filter must
@@ -724,7 +718,6 @@ async fn scoped_projection_over_newtype_keyed_aggregate() {
         },
         &(),
     )
-    .execute()
     .await
     .unwrap();
 
@@ -754,11 +747,9 @@ async fn per_aggregate_ids_share_snapshot_store() {
         },
         &(),
     )
-    .execute()
     .await
     .unwrap();
     repo.create::<Order>(&order_id, &PlaceOrder { id: order_id }, &())
-        .execute()
         .await
         .unwrap();
     repo.update::<Product>(
@@ -768,7 +759,6 @@ async fn per_aggregate_ids_share_snapshot_store() {
         },
         &(),
     )
-    .execute()
     .await
     .unwrap();
     repo.update::<Order>(
@@ -779,7 +769,6 @@ async fn per_aggregate_ids_share_snapshot_store() {
         },
         &(),
     )
-    .execute()
     .await
     .unwrap();
 
@@ -825,7 +814,6 @@ async fn saves_snapshot_and_exposes_snapshot_store() {
 
     let id = "c1".to_string();
     repo.create::<Counter>(&id, &AddValue { amount: 5 }, &())
-        .execute()
         .await
         .unwrap();
 
@@ -845,16 +833,12 @@ async fn no_events_does_not_persist_or_snapshot() {
 
     let id = "c1".to_string();
     repo.create::<Counter>(&id, &AddValue { amount: 1 }, &())
-        .execute()
         .await
         .unwrap();
     let version = repo.event_store().stream_version(Counter::KIND, &id);
     let version = version.await.unwrap();
 
-    repo.update::<Counter>(&id, &NoOp, &())
-        .execute()
-        .await
-        .unwrap();
+    repo.update::<Counter>(&id, &NoOp, &()).await.unwrap();
 
     let after = repo.event_store().stream_version(Counter::KIND, &id);
     assert_eq!(after.await.unwrap(), version);
@@ -875,12 +859,10 @@ async fn snapshot_load_failure_falls_back_to_full_replay() {
 
     let id = "c1".to_string();
     repo.create::<Counter>(&id, &AddValue { amount: 10 }, &())
-        .execute()
         .await
         .unwrap();
 
     repo.update::<Counter>(&id, &RequireAtLeast { min: 5 }, &())
-        .execute()
         .await
         .unwrap();
 }
@@ -892,7 +874,6 @@ async fn corrupt_snapshot_ignores_error() {
         Repository::new(store).with_snapshots(CorruptSnapshotStore, snapshot::Policy::Always);
 
     repo.create::<Counter>(&"c1".to_string(), &AddValue { amount: 1 }, &())
-        .execute()
         .await
         .unwrap();
 }
@@ -904,13 +885,11 @@ async fn retry_with_zero_retries_still_attempts_once() {
     let id = "c1".to_string();
 
     repo.create::<Counter>(&id, &AddValue { amount: 1 }, &())
-        .execute()
         .await
         .unwrap();
 
     repo.update::<Counter>(&id, &AddValue { amount: 1 }, &())
         .retry_conflicts(0)
-        .execute()
         .await
         .unwrap();
 }
@@ -922,14 +901,12 @@ async fn retry_surfaces_non_concurrency_errors() {
     let id = "c1".to_string();
 
     repo.create::<Counter>(&id, &AddValue { amount: 1 }, &())
-        .execute()
         .await
         .unwrap();
 
     let err = repo
         .update::<Counter>(&id, &AddValue { amount: 0 }, &())
         .retry_conflicts(3)
-        .execute()
         .await
         .unwrap_err();
 
@@ -943,7 +920,6 @@ async fn upsert_creates_when_stream_does_not_exist() {
     let id = "c1".to_string();
 
     repo.upsert::<Counter>(&id, &AddValue { amount: 5 }, &())
-        .execute()
         .await
         .unwrap();
 
@@ -958,12 +934,10 @@ async fn upsert_updates_when_stream_already_exists() {
     let id = "c1".to_string();
 
     repo.create::<Counter>(&id, &AddValue { amount: 3 }, &())
-        .execute()
         .await
         .unwrap();
 
     repo.upsert::<Counter>(&id, &AddValue { amount: 7 }, &())
-        .execute()
         .await
         .unwrap();
 
@@ -992,11 +966,9 @@ async fn load_projection_with_snapshot_stores_and_resumes_from_snapshot() {
 
     let id = "c1".to_string();
     repo.create::<Counter>(&id, &AddValue { amount: 3 }, &())
-        .execute()
         .await
         .unwrap();
     repo.update::<Counter>(&id, &AddValue { amount: 7 }, &())
-        .execute()
         .await
         .unwrap();
 
@@ -1018,7 +990,6 @@ async fn load_projection_with_snapshot_stores_and_resumes_from_snapshot() {
 
     // Add a new event after the snapshot was taken.
     repo.update::<Counter>(&id, &AddValue { amount: 5 }, &())
-        .execute()
         .await
         .unwrap();
 
@@ -1039,7 +1010,6 @@ async fn retry_conflicts_reruns_an_update() {
     let id = "c1".to_string();
 
     repo.create::<Counter>(&id, &AddValue { amount: 1 }, &())
-        .execute()
         .await
         .unwrap();
 
@@ -1047,7 +1017,6 @@ async fn retry_conflicts_reruns_an_update() {
     // With max_retries=1 the second attempt sees the real store and succeeds.
     repo.update::<Counter>(&id, &AddValue { amount: 1 }, &())
         .retry_conflicts(1)
-        .execute()
         .await
         .expect("update must succeed after one retry");
 
@@ -1066,17 +1035,12 @@ async fn retry_conflicts_reruns_an_upsert_that_lost_the_race_to_create() {
     let add = AddValue { amount: 1 };
 
     let repo = Repository::new(new_store());
-    let error = repo
-        .upsert::<Counter>(&id, &add, &())
-        .execute()
-        .await
-        .unwrap_err();
+    let error = repo.upsert::<Counter>(&id, &add, &()).await.unwrap_err();
     assert!(matches!(error, CommandError::Lifecycle(_)));
 
     Repository::new(new_store())
         .upsert::<Counter>(&id, &add, &())
         .retry_conflicts(1)
-        .execute()
         .await
         .unwrap();
 }
@@ -1092,7 +1056,6 @@ where
     C: CommandFor<A, Update>,
 {
     repo.update::<A>(id, command, &())
-        .execute()
         .await
         .map_err(|error| error.to_string())
 }
@@ -1102,7 +1065,6 @@ async fn commands_can_be_run_by_a_generic_helper() {
     let repo = Repository::new(inmemory::Store::new());
     let id = "c1".to_string();
     repo.create::<Counter>(&id, &AddValue { amount: 1 }, &())
-        .execute()
         .await
         .unwrap();
 
@@ -1123,18 +1085,9 @@ async fn tracked_commands_can_be_spawned() {
     let tokens = tokio::spawn(async move {
         let (a, b) = ("a".to_string(), "b".to_string());
         [
-            repo.create::<Counter>(&a, &add, &())
-                .tracked()
-                .execute()
-                .await,
-            repo.update::<Counter>(&a, &add, &())
-                .tracked()
-                .execute()
-                .await,
-            repo.upsert::<Counter>(&b, &add, &())
-                .tracked()
-                .execute()
-                .await,
+            repo.create::<Counter>(&a, &add, &()).tracked().await,
+            repo.update::<Counter>(&a, &add, &()).tracked().await,
+            repo.upsert::<Counter>(&b, &add, &()).tracked().await,
         ]
     })
     .await
@@ -1152,11 +1105,9 @@ async fn snapshot_store_failure_does_not_fail_a_committed_command() {
     // Both commands commit, so both must report success: an error here would
     // invite a retry that appends the events twice.
     repo.create::<Counter>(&id, &AddValue { amount: 1 }, &())
-        .execute()
         .await
         .unwrap();
     repo.update::<Counter>(&id, &AddValue { amount: 10 }, &())
-        .execute()
         .await
         .unwrap();
 
@@ -1238,7 +1189,6 @@ async fn creating_with_several_events_applies_each_once() {
     let id = "c1".to_string();
 
     repo.create::<Counter>(&id, &AddAll(1, vec![100, 1000]), &())
-        .execute()
         .await
         .unwrap();
 
@@ -1321,7 +1271,6 @@ async fn command_reports_an_unlisted_event_instead_of_a_conflict() {
     let error = repo
         .update::<Counter>(&id, &AddValue { amount: 1 }, &())
         .retry_conflicts(3)
-        .execute()
         .await
         .unwrap_err();
 
@@ -1359,7 +1308,6 @@ async fn stream_with_only_an_unlisted_event_is_not_treated_as_missing() {
 
     let error = repo
         .upsert::<Counter>(&id, &AddValue { amount: 1 }, &())
-        .execute()
         .await
         .unwrap_err();
     assert!(
@@ -1375,7 +1323,6 @@ async fn unlisted_event_after_a_snapshot_is_reported() {
         .with_snapshots(snapshots, snapshot::Policy::Always);
     let id = "c1".to_string();
     repo.create::<Counter>(&id, &AddValue { amount: 1 }, &())
-        .execute()
         .await
         .unwrap();
     add_unlisted_event(&repo, &id).await;

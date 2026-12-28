@@ -123,13 +123,10 @@ async fn add_item(repo: &Repository<inmemory::Store<String, ()>>, id: &str, name
     };
     let id = id.to_string();
 
-    match repo.create::<Inventory>(&id, &command, &()).execute().await {
+    match repo.create::<Inventory>(&id, &command, &()).await {
         Ok(()) => {}
         Err(CommandError::Lifecycle(_)) => {
-            repo.update::<Inventory>(&id, &command, &())
-                .execute()
-                .await
-                .unwrap();
+            repo.update::<Inventory>(&id, &command, &()).await.unwrap();
         }
         Err(err) => panic!("failed to append command: {err}"),
     }
@@ -324,7 +321,6 @@ async fn record_note(repo: &Repository<inmemory::Store<String, ()>>, id: &str, t
         text: text.to_string(),
     };
     repo.create::<Notebook>(&id, &command, &())
-        .execute()
         .await
         .expect("record note");
 }
@@ -447,7 +443,6 @@ async fn tracked_write_returns_resolvable_token() {
             &(),
         )
         .tracked()
-        .execute()
         .await
         .expect("tracked create")
         .expect("token for committed write");
@@ -490,7 +485,6 @@ async fn read_after_reflects_write_without_draining_stream() {
                 &(),
             )
             .tracked()
-            .execute()
             .await
             .expect("tracked upsert")
             .expect("token");
@@ -525,7 +519,6 @@ async fn tracked_write_without_events_returns_none() {
     let token = repo
         .update::<Inventory>(&"inv1".to_string(), &AddNothing, &())
         .tracked()
-        .execute()
         .await
         .expect("tracked update");
 

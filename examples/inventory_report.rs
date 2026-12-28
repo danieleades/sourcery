@@ -427,7 +427,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
             &(),
         )
-        .execute()
         .await?;
 
     repository
@@ -439,7 +438,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
             &(),
         )
-        .execute()
         .await?;
 
     // Make sales - using type-safe composite SaleId that encodes product
@@ -466,7 +464,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
             &(),
         )
-        .execute()
         .await?;
 
     repository
@@ -478,7 +475,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
             &(),
         )
-        .execute()
         .await?;
 
     // Adjust inventory
@@ -492,7 +488,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
             &(),
         )
-        .execute()
         .await?;
 
     // Process refund
@@ -503,7 +498,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             &RefundSale { amount_cents: 5000 },
             &(),
         )
-        .execute()
         .await?;
 
     // Additional restocking
@@ -517,7 +511,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
             &(),
         )
-        .execute()
         .await?;
 
     // Load global report

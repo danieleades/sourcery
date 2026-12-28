@@ -141,7 +141,6 @@ async fn part1_basic_usage() -> Result<(OptimisticRepo, String), Box<dyn std::er
     // Initialize inventory
     println!("1. Restocking item with 100 units...");
     repo.create::<InventoryItem>(&item_id, &RestockItem { quantity: 100 }, &())
-        .execute()
         .await?;
 
     let item: InventoryItem = repo
@@ -153,7 +152,6 @@ async fn part1_basic_usage() -> Result<(OptimisticRepo, String), Box<dyn std::er
     // Normal reservation (no conflict)
     println!("2. Reserving 30 units (no concurrent modification)...");
     repo.update::<InventoryItem>(&item_id, &ReserveItem { quantity: 30 }, &())
-        .execute()
         .await?;
 
     let item: InventoryItem = repo
@@ -193,7 +191,6 @@ async fn part2_conflict_detection(
     // concurrent modification
     println!("4. Reserving 10 more units (loads fresh state, so no conflict)...");
     repo.update::<InventoryItem>(item_id, &ReserveItem { quantity: 10 }, &())
-        .execute()
         .await?;
 
     let item: InventoryItem = repo.load(item_id).await?.expect("item exists");
@@ -216,7 +213,6 @@ async fn part3_retry_pattern() -> Result<(OptimisticRepo, String), Box<dyn std::
 
     // Initialize
     repo.create::<InventoryItem>(&item_id, &RestockItem { quantity: 50 }, &())
-        .execute()
         .await?;
     println!("5. Initialized SKU-002 with 50 units");
 
@@ -231,7 +227,6 @@ async fn part3_retry_pattern() -> Result<(OptimisticRepo, String), Box<dyn std::
     println!("\n6. Attempting to reserve 10 units with retry_conflicts...");
     repo.update::<InventoryItem>(&item_id, &ReserveItem { quantity: 10 }, &())
         .retry_conflicts(3)
-        .execute()
         .await?;
     println!("   Succeeded");
 
@@ -253,7 +248,7 @@ async fn part4_business_rules(repo: &OptimisticRepo, item_id: &String) {
     println!("7. Attempting to reserve 40 units (should fail - only 35 available)...");
     let result = repo.update::<InventoryItem>(item_id, &ReserveItem { quantity: 40 }, &());
 
-    match result.execute().await {
+    match result.await {
         Err(CommandError::Aggregate(InventoryError::InsufficientStock {
             requested,
             available,

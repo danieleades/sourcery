@@ -108,11 +108,11 @@ The subscription loads the most recent snapshot on startup and saves new ones as
 
 Subscription-fed read models are **eventually consistent**: after a command commits, the background subscription needs a moment to observe and apply the new event, so a read immediately after a write may not yet reflect it. Consistency tokens bridge that gap into an on-demand **read-your-writes** guarantee.
 
-The one-shot path is to call `tracked()` on a `create`, `update` or `upsert`. Executing it performs the write and hands back a token naming *exactly* that commit. Pass it to `read_after`, which awaits the token when present and returns the live read model.
+The one-shot path is to call `tracked()` on a `create`, `update` or `upsert`. Awaiting it performs the write and hands back a token naming *exactly* that commit. Pass it to `read_after`, which awaits the token when present and returns the live read model.
 
 ```rust,ignore
 // 1. Write and get back an exact token for this commit.
-let token = repository.update::<Account>(&id, &deposit, &metadata).tracked().execute().await?;
+let token = repository.update::<Account>(&id, &deposit, &metadata).tracked().await?;
 
 // 2. Await the token, then read the live read model.
 let dashboard = subscription.read_after(token).await?;

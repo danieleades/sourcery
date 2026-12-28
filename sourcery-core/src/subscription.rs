@@ -25,7 +25,6 @@
 //! // Read your own write: await the write's token, then read the live model.
 //! let token = repository
 //!     .update::<Account>(&id, &deposit, &metadata).tracked()
-//!     .execute()
 //!     .await?;
 //! let dashboard = subscription.read_after(token).await?;
 //! println!("{dashboard:?}");

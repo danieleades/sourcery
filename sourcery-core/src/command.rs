@@ -1,17 +1,19 @@
 //! The builder returned by [`Repository`]'s `create`, `update` and `upsert`.
 //!
-//! Set any options, then call [`execute`](Command::execute):
+//! Awaiting it runs the command. Options are set before that:
 //!
 //! ```ignore
 //! let token = repo
 //!     .update::<Account>(&id, &Deposit { amount: 100 }, &metadata)
 //!     .retry_conflicts(3)
 //!     .tracked()
-//!     .execute()
 //!     .await?;
 //! ```
 
-use std::{future::Future, marker::PhantomData};
+use std::{
+    future::{Future, IntoFuture},
+    marker::PhantomData,
+};
 
 use serde::Serialize;
 
@@ -95,7 +97,7 @@ command_for!(Create, create_committed, HandleCreate, EventKind Serialize,);
 command_for!(Update, update_committed, Handle, EventKind Serialize ProjectionEvent, ProjectionEvent);
 command_for!(Upsert, upsert_committed, Handle HandleCreate, EventKind Serialize ProjectionEvent, ProjectionEvent);
 
-/// What executing a command returns: `()`, or a token once
+/// What awaiting a command returns: `()`, or a token once
 /// [`tracked`](Command::tracked).
 #[doc(hidden)]
 pub trait CommandOutput<Checkpoint> {
@@ -112,9 +114,9 @@ impl<Checkpoint> CommandOutput<Checkpoint> for Option<ConsistencyToken<Checkpoin
     }
 }
 
-/// A command that is ready to [`execute`](Self::execute).
+/// A command that is ready to run. Await it to run it.
 #[allow(clippy::struct_field_names)]
-#[must_use = "a command does nothing until you call `execute`"]
+#[must_use = "a command does nothing until it is awaited"]
 pub struct Command<'a, S: EventStore, M, A: Aggregate, C, Mode, Output = ()> {
     repository: &'a Repository<S, M>,
     id: &'a A::Id,
@@ -173,7 +175,7 @@ impl<S: EventStore, M, A: Aggregate, C, Mode: Retry, Output> Command<'_, S, M, A
     }
 }
 
-impl<'a, S, M, A, C, Mode, Output> Command<'a, S, M, A, C, Mode, Output>
+impl<S, M, A, C, Mode, Output> IntoFuture for Command<'_, S, M, A, C, Mode, Output>
 where
     S: EventStore,
     S::Metadata: Clone,
@@ -183,17 +185,11 @@ where
     C: CommandFor<A, Mode>,
     Output: CommandOutput<S::Checkpoint>,
 {
-    /// Execute the command.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CommandError`] if the command fails. Nothing has been saved
-    /// unless the error is [`CommandError::Store`], when it may have been.
-    #[allow(clippy::type_complexity)]
-    pub fn execute(
-        self,
-    ) -> impl Future<Output = CommandResult<Output, A, S>> + Send + use<'a, S, M, A, C, Mode, Output>
-    {
+    type Output = CommandResult<Output, A, S>;
+
+    type IntoFuture = impl Future<Output = Self::Output> + Send;
+
+    fn into_future(self) -> Self::IntoFuture {
         let Self {
             repository,
             id,

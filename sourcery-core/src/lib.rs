@@ -25,6 +25,8 @@
 //! Most users should depend on the [`sourcery`](https://docs.rs/sourcery) crate,
 //! which re-exports these types with a cleaner API surface.
 
+#![feature(impl_trait_in_assoc_type)]
+
 pub mod aggregate;
 pub mod command;
 pub mod concurrency;

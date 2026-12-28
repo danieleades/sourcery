@@ -552,7 +552,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
         )
         .tracked()
-        .execute()
         .await?;
     print_dashboard(&subscription.read_after(token).await?, "  [live]");
 
@@ -575,7 +574,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
         )
         .tracked()
-        .execute()
         .await?;
     print_dashboard(&subscription.read_after(token).await?, "  [live]");
 
@@ -592,7 +590,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
         )
         .tracked()
-        .execute()
         .await?;
     print_dashboard(&subscription.read_after(token).await?, "  [live]");
 
@@ -609,7 +606,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
         )
         .tracked()
-        .execute()
         .await?;
     // The final payment appends `PaymentRecorded` and `InvoiceSettled`, but the
     // caller never has to know that: awaiting the token covers the whole
@@ -643,7 +639,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 },
             )
             .tracked()
-            .execute()
             .await?;
         print_dashboard(&subscription.read_after(token).await?, "  [live]");
     } else {

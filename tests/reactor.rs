@@ -131,13 +131,10 @@ async fn add_item(repo: &Repository<inmemory::Store<String, ()>>, id: &str, name
     };
     let id = id.to_string();
 
-    match repo.create::<Inventory>(&id, &command, &()).execute().await {
+    match repo.create::<Inventory>(&id, &command, &()).await {
         Ok(()) => {}
         Err(CommandError::Lifecycle(_)) => {
-            repo.update::<Inventory>(&id, &command, &())
-                .execute()
-                .await
-                .unwrap();
+            repo.update::<Inventory>(&id, &command, &()).await.unwrap();
         }
         Err(err) => panic!("failed to append command: {err}"),
     }
@@ -185,7 +182,6 @@ async fn reactor_wait_for_resolves_after_live_event() {
             &(),
         )
         .tracked()
-        .execute()
         .await
         .unwrap()
         .expect("token");
@@ -483,7 +479,6 @@ impl React<ItemAdded> for MirroringReactor {
             let id = "mirror".to_string();
             let command = AddItem { name };
             repo.upsert::<Inventory>(&id, &command, &())
-                .execute()
                 .await
                 .map_err(|error| ReactError::retry(io::Error::other(error.to_string())))?;
             Ok(())
@@ -513,7 +508,6 @@ async fn reactor_issues_commands_in_reaction_to_events() {
         &(),
     )
     .tracked()
-    .execute()
     .await
     .unwrap()
     .expect("token");
@@ -527,7 +521,6 @@ async fn reactor_issues_commands_in_reaction_to_events() {
             &(),
         )
         .tracked()
-        .execute()
         .await
         .unwrap()
         .expect("token");
@@ -754,7 +747,6 @@ async fn reactor_handle_reports_liveness_and_progress() {
             &(),
         )
         .tracked()
-        .execute()
         .await
         .unwrap()
         .expect("token");

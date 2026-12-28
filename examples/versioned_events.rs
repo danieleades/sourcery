@@ -449,7 +449,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
             &metadata,
         )
-        .execute()
         .await?;
 
     println!("   Order created: {order_id}");
@@ -483,7 +482,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
             &metadata,
         )
-        .execute()
         .await?;
 
     println!("   Order shipped with tracking: TRACK-123456");

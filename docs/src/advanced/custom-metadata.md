@@ -46,7 +46,6 @@ repository.update::<Account>(
     &Deposit { amount: 100 },
     &metadata,
 )
-.execute()
 .await?;
 ```
 
@@ -112,7 +111,6 @@ let store: inmemory::Store<String, ()> = inmemory::Store::new();
 
 repository
     .create::<Account>(&id, &OpenAccount { initial_balance: 0 }, &())
-    .execute()
     .await?;
 ```
 

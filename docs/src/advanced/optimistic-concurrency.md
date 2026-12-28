@@ -25,11 +25,10 @@ loading and committing:
 use sourcery::repository::CommandError;
 
 // Ensure stream exists first
-repo.create::<MyAggregate>(&id, &create, &metadata).execute().await?;
+repo.create::<MyAggregate>(&id, &create, &metadata).await?;
 
 match repo
     .update::<MyAggregate>(&id, &command, &metadata)
-    .execute()
     .await
 {
     Ok(()) => println!("Success!"),
@@ -53,7 +52,6 @@ Call `retry_conflicts` on an `update` or `upsert` to do this:
 ```rust,ignore
 repo.update::<MyAggregate>(&id, &command, &metadata)
     .retry_conflicts(3)
-    .execute()
     .await?;
 ```
 

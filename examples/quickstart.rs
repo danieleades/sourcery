@@ -146,13 +146,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             &OpenAccount { initial_balance: 0 },
             &(),
         )
-        .execute()
         .await?;
 
     // Execute a deposit command
     repository
         .update::<Account>(&"ACC-001".to_string(), &Deposit { amount: 100 }, &())
-        .execute()
         .await?;
 
     // Load a projection

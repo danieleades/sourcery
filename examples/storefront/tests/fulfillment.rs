@@ -52,7 +52,6 @@ async fn list_product(repo: &AppRepo, id: ProductId, stock: u32, price: u64) {
         },
         &RequestContext::new("test"),
     )
-    .execute()
     .await
     .expect("product listed");
 }
@@ -72,7 +71,6 @@ async fn place_order(
         &RequestContext::new("test"),
     )
     .tracked()
-    .execute()
     .await
     .expect("order placed")
 }
@@ -114,7 +112,6 @@ async fn happy_path_reserves_authorizes_captures_and_confirms() {
     let captured = repo
         .update::<Payment>(&payment_id, &Capture, &RequestContext::new("gateway"))
         .tracked()
-        .execute()
         .await
         .unwrap();
     settle(&reactor, captured).await;

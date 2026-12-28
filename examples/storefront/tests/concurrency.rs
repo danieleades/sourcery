@@ -35,7 +35,6 @@ async fn optimistic_conflict_is_detected_then_resolved_by_retry() {
         },
         &md,
     )
-    .execute()
     .await
     .unwrap();
 
@@ -92,7 +91,6 @@ async fn optimistic_conflict_is_detected_then_resolved_by_retry() {
         &md,
     )
     .retry_conflicts(3)
-    .execute()
     .await
     .unwrap();
 

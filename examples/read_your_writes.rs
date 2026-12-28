@@ -140,7 +140,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             &(),
         )
         .tracked()
-        .execute()
         .await?;
     let balances = subscription.read_after(token).await?;
     println!(
@@ -152,7 +151,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let token = repository
         .update::<Account>(&account_id, &Deposit { amount: 100 }, &())
         .tracked()
-        .execute()
         .await?;
     let balances = subscription.read_after(token).await?;
     println!(

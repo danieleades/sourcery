@@ -51,13 +51,11 @@ The crate models CQRS through:
 // Write: create stream
 repository
     .create::<Account>(&id, &open, &metadata)
-    .execute()
     .await?;
 
 // Write: execute command on existing stream
 repository
     .update::<Account>(&id, &command, &metadata)
-    .execute()
     .await?;
 
 // Read: load a projection
