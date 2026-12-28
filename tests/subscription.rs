@@ -2,6 +2,11 @@
 
 #![cfg(feature = "test-util")]
 
+use std::sync::{
+    Arc,
+    atomic::{AtomicU32, Ordering},
+};
+
 use serde::{Deserialize, Serialize};
 use sourcery::{
     Aggregate, Apply, ApplyProjection, Create, Created, DomainEvent, EventContext, Handle,
@@ -558,4 +563,29 @@ async fn updates_stream_ends_when_subscription_fails() {
         subscription.stop().await,
         Err(subscription::Error::EventDecode(_))
     ));
+}
+
+/// Without snapshots, a projection can hold things that can't be serialised.
+#[derive(Clone, Default, Projection)]
+#[projection(events(ItemAdded))]
+struct SharedCount(Arc<AtomicU32>);
+
+impl ApplyProjection<ItemAdded> for SharedCount {
+    fn apply_projection(
+        &mut self,
+        _ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        _event: &ItemAdded,
+    ) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+#[tokio::test]
+async fn subscribing_without_snapshots_does_not_need_serde() {
+    let repo = Repository::new(inmemory::Store::new());
+    add_item(&repo, "inv", "sword").await;
+
+    let subscription = repo.subscribe::<SharedCount>(()).start().await.unwrap();
+
+    assert_eq!(subscription.current().0.load(Ordering::Relaxed), 1);
 }

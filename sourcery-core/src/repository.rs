@@ -300,7 +300,7 @@ impl<SS> Snapshots<SS> {
     }
 }
 
-mod private {
+pub(crate) mod private {
     /// Sealed marker used to constrain type-state policies.
     pub trait Sealed {}
 
@@ -1013,16 +1013,11 @@ where
     ) -> subscription::Builder<S, P, NoSnapshots<S::Checkpoint>>
     where
         S: SubscribableStore + Clone + 'static,
-        P: Projection<Id = S::Id, Metadata = S::Metadata>
-            + Serialize
-            + DeserializeOwned
-            + Send
-            + Sync
-            + 'static,
+        P: Projection<Id = S::Id, Metadata = S::Metadata> + Send + Sync + 'static,
         P::InstanceId: Clone + Send + Sync + 'static,
         P::Metadata: Send,
     {
-        subscription::Builder::new(self.store.clone(), Snapshots::disabled(), instance_id)
+        subscription::Builder::new(self.store.clone(), NoSnapshots::new(), instance_id)
     }
 
     /// Start a write-side reactor over a checkpointed event stream.

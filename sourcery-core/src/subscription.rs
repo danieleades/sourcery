@@ -45,9 +45,9 @@ use tokio_stream::{StreamExt, wrappers::WatchStream};
 use crate::{
     event,
     projection::{EventHandler, Projection, Routes},
-    repository::Snapshots,
+    repository::{Snapshots, private},
     snapshot,
-    snapshot::{Snapshot, SnapshotStore},
+    snapshot::{NoSnapshots, Snapshot, SnapshotStore},
     store::{EventFilter, EventStore, StoredEvent},
 };
 
@@ -532,6 +532,86 @@ where
     }
 }
 
+/// Whether a subscription saves its projection: [`NoSnapshots`] or
+/// [`Snapshots`].
+///
+/// This is a separate trait from [`SnapshotStore`] so that projections need
+/// serde support only when snapshots are enabled.
+#[doc(hidden)]
+pub trait ProjectionSnapshots<S: SubscribableStore, P: Projection>: private::Sealed {
+    /// Load the saved projection and its checkpoint, or start from `P::init`.
+    fn load(
+        &self,
+        instance_id: &P::InstanceId,
+    ) -> impl Future<Output = (P, Option<S::Checkpoint>)> + Send;
+
+    /// Save the projection if enough events have been applied since the last
+    /// save. Failures are logged and retried after the next event, as they only
+    /// mean replaying more events after a restart.
+    fn save_if_due(
+        &self,
+        instance_id: &P::InstanceId,
+        events_since: &mut u64,
+        checkpoint: &S::Checkpoint,
+        projection: &P,
+    ) -> impl Future<Output = ()> + Send;
+}
+
+impl<S, P> ProjectionSnapshots<S, P> for NoSnapshots<S::Checkpoint>
+where
+    S: SubscribableStore,
+    P: Projection + Send + Sync,
+    P::InstanceId: Sync,
+{
+    fn load(
+        &self,
+        instance_id: &P::InstanceId,
+    ) -> impl Future<Output = (P, Option<S::Checkpoint>)> + Send {
+        std::future::ready((P::init(instance_id), None))
+    }
+
+    fn save_if_due(
+        &self,
+        _instance_id: &P::InstanceId,
+        _events_since: &mut u64,
+        _checkpoint: &S::Checkpoint,
+        _projection: &P,
+    ) -> impl Future<Output = ()> + Send {
+        std::future::ready(())
+    }
+}
+
+impl<S, P, SS> ProjectionSnapshots<S, P> for Snapshots<SS>
+where
+    S: SubscribableStore,
+    P: Projection + Serialize + DeserializeOwned + Send + Sync,
+    P::InstanceId: Sync,
+    SS: SnapshotStore<P::InstanceId, Position = S::Checkpoint> + Sync,
+{
+    async fn load(&self, instance_id: &P::InstanceId) -> (P, Option<S::Checkpoint>) {
+        load_snapshot(&self.store, instance_id).await
+    }
+
+    async fn save_if_due(
+        &self,
+        instance_id: &P::InstanceId,
+        events_since: &mut u64,
+        checkpoint: &S::Checkpoint,
+        projection: &P,
+    ) {
+        let snapshot = Snapshot {
+            position: checkpoint.clone(),
+            data: projection,
+        };
+        if let Err(error) = self
+            .save_if_due(P::KIND, instance_id, events_since, snapshot)
+            .await
+        {
+            tracing::warn!(%error, "failed to store projection snapshot");
+        }
+    }
+}
+
 /// Builder for configuring and starting a subscription.
 ///
 /// Created via [`Repository::subscribe()`]. Call [`start()`] to begin
@@ -539,37 +619,28 @@ where
 ///
 /// [`Repository::subscribe()`]: crate::repository::Repository::subscribe
 /// [`start()`]: Builder::start
-pub struct Builder<S, P, SS>
+pub struct Builder<S, P, M>
 where
     S: EventStore,
     P: Projection,
 {
     store: S,
-    snapshots: Snapshots<SS>,
+    snapshots: M,
     instance_id: P::InstanceId,
 }
 
-impl<S, P, SS> Builder<S, P, SS>
+impl<S, P, M> Builder<S, P, M>
 where
     S: SubscribableStore + Clone + Send + Sync + 'static,
     S::Data: Send,
     S::Metadata: Send + Sync,
-    P: Projection<Id = S::Id, Metadata = S::Metadata>
-        + Serialize
-        + DeserializeOwned
-        + Send
-        + Sync
-        + 'static,
+    P: Projection<Id = S::Id, Metadata = S::Metadata> + Send + Sync + 'static,
     P::InstanceId: Clone + Send + Sync + 'static,
     P::Metadata: Send,
-    SS: SnapshotStore<P::InstanceId, Position = S::Checkpoint> + Send + Sync + 'static,
+    M: ProjectionSnapshots<S, P> + Send + Sync + 'static,
 {
     /// Create a builder. Called internally by [`Repository::subscribe`].
-    pub(crate) const fn new(
-        store: S,
-        snapshots: Snapshots<SS>,
-        instance_id: P::InstanceId,
-    ) -> Self {
+    pub(crate) const fn new(store: S, snapshots: M, instance_id: P::InstanceId) -> Self {
         Self {
             store,
             snapshots,
@@ -581,9 +652,14 @@ where
     /// so, for a faster restart.
     ///
     /// The store is keyed by `P::InstanceId`.
-    pub fn with_snapshots<SS2>(self, store: SS2, policy: snapshot::Policy) -> Builder<S, P, SS2>
+    pub fn with_snapshots<SS>(
+        self,
+        store: SS,
+        policy: snapshot::Policy,
+    ) -> Builder<S, P, Snapshots<SS>>
     where
-        SS2: SnapshotStore<P::InstanceId, Position = S::Checkpoint>,
+        P: Serialize + DeserializeOwned,
+        SS: SnapshotStore<P::InstanceId, Position = S::Checkpoint>,
     {
         Builder {
             store: self.store,
@@ -622,8 +698,7 @@ where
         } = self;
 
         // Resume from the persisted checkpoint, if any.
-        let (projection, from_checkpoint) =
-            load_snapshot::<P, SS>(&snapshots.store, &instance_id).await;
+        let (projection, from_checkpoint) = snapshots.load(&instance_id).await;
 
         let (state_tx, state) = watch::channel(projection.clone());
 
@@ -856,12 +931,12 @@ where
 }
 
 /// Projection-specific work plugged into the shared runner.
-struct ProjectionStrategy<S, P, SS>
+struct ProjectionStrategy<S, P, M>
 where
     S: EventStore,
     P: Projection<Id = S::Id>,
 {
-    snapshots: Snapshots<SS>,
+    snapshots: M,
     instance_id: P::InstanceId,
     routes: Routes<S, EventHandler<P, S>>,
     projection: P,
@@ -873,15 +948,15 @@ where
 // `async fn` return cannot express; the explicit `-> impl Future + Send` is
 // required, so `manual_async_fn` does not apply here.
 #[allow(clippy::manual_async_fn)]
-impl<S, P, SS> RunStrategy<S> for ProjectionStrategy<S, P, SS>
+impl<S, P, M> RunStrategy<S> for ProjectionStrategy<S, P, M>
 where
     S: SubscribableStore + Send + Sync + 'static,
     S::Data: Send,
     S::Metadata: Send + Sync,
-    P: Projection<Id = S::Id, Metadata = S::Metadata> + Clone + Serialize + Send + Sync + 'static,
+    P: Projection<Id = S::Id, Metadata = S::Metadata> + Clone + Send + Sync + 'static,
     P::InstanceId: Send + Sync + 'static,
     P::Metadata: Send,
-    SS: SnapshotStore<P::InstanceId, Position = S::Checkpoint> + Send + Sync + 'static,
+    M: ProjectionSnapshots<S, P> + Send + Sync + 'static,
 {
     type Error = Error<S::Error>;
 
@@ -915,24 +990,14 @@ where
         _stop_rx: Option<&'a mut tokio::sync::oneshot::Receiver<()>>,
     ) -> impl Future<Output = Result<RunEventOutcome, Self::Error>> + Send + 'a {
         async move {
-            let snapshot = Snapshot {
-                position: checkpoint.clone(),
-                data: &self.projection,
-            };
-            // A failed save only means more replay after a restart, so the
-            // subscription carries on and retries at the next event.
-            if let Err(error) = self
-                .snapshots
+            self.snapshots
                 .save_if_due(
-                    P::KIND,
                     &self.instance_id,
                     &mut self.events_since_snapshot,
-                    snapshot,
+                    checkpoint,
+                    &self.projection,
                 )
-                .await
-            {
-                tracing::warn!(%error, "failed to store projection snapshot");
-            }
+                .await;
             Ok(RunEventOutcome::Processed)
         }
     }
