@@ -183,7 +183,8 @@ async fn part2_conflict_detection(
     println!("PART 2: Demonstrating conflict detection\n");
 
     // Simulate a concurrent modification by injecting an event
-    // This is what would happen if another process/thread modified the aggregate
+    // This is what would happen if another process/thread modified the
+    // aggregate
     println!("3. Simulating concurrent modification (another process reserves 20 units)...");
     repo.inject_concurrent_event::<InventoryItem>(item_id, ItemReserved { quantity: 20 }.into())
         .await?;

@@ -156,8 +156,8 @@ where
         .execute(&self.pool)
         .await?;
 
-        // Drives the subscription cursor: events are delivered in (xid, position)
-        // order, gated by the transaction-id high-water-mark.
+        // Drives the subscription cursor: events are delivered in (xid,
+        // position) order, gated by the transaction-id high-water-mark.
         sqlx::query(
             r"CREATE INDEX IF NOT EXISTS es_events_by_xid_and_position ON es_events(xid, position)",
         )
@@ -474,8 +474,8 @@ where
                 // `events_for()` filter on the same kind — so an event is
                 // applied to a projection exactly once. Rows are unique per
                 // event (`position` is the primary key and is selected), so the
-                // only rows `UNION` collapses are genuine duplicates. This keeps
-                // the result consistent with the in-memory store.
+                // only rows `UNION` collapses are genuine duplicates. This
+                // keeps the result consistent with the in-memory store.
                 qb.push(" UNION ");
             }
 

@@ -602,7 +602,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .await?;
     // The final payment appends `PaymentRecorded` and `InvoiceSettled`, but the
-    // caller never has to know that: awaiting the token covers the whole commit.
+    // caller never has to know that: awaiting the token covers the whole
+    // commit.
     let dashboard = subscription.read_after(token).await?;
     print_dashboard(&dashboard, "  [live]");
 

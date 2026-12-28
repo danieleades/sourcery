@@ -77,8 +77,8 @@ async fn main() -> Result<(), DynError> {
         .start()
         .await?;
 
-    // Catch-up is complete once `start()` returns: the historical order has been
-    // reserved and a payment authorized for it.
+    // Catch-up is complete once `start()` returns: the historical order has
+    // been reserved and a payment authorized for it.
     let historical_payment = PaymentId::for_order(historical_order);
     let payment = repo.load::<Payment>(&historical_payment).await?;
     assert!(
@@ -95,8 +95,8 @@ async fn main() -> Result<(), DynError> {
 
     print_reports(&repo, &subscription, &catalogue).await?;
 
-    // Shut down cleanly. Stopping the subscription ends the update stream, which
-    // lets the printer task finish.
+    // Shut down cleanly. Stopping the subscription ends the update stream,
+    // which lets the printer task finish.
     reactor.stop().await?;
     subscription.stop().await?;
     printer.await?;
@@ -150,7 +150,8 @@ async fn happy_path(
     let customer = CustomerId::new("cust-alice");
     let order_id = OrderId::new();
 
-    // Place the order and wait for the coordinator to reserve stock + authorize.
+    // Place the order and wait for the coordinator to reserve stock +
+    // authorize.
     let token = place_order(
         repo,
         order_id,
