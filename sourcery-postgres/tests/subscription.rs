@@ -423,3 +423,63 @@ async fn racing_writers_keep_each_stream_in_order() {
         );
     }
 }
+
+/// Subscriptions must neither starve a small pool nor give up when it is
+/// exhausted or its connections are lost.
+#[tokio::test(flavor = "multi_thread")]
+async fn subscriptions_survive_a_full_pool_and_lost_connections() {
+    const POOL: u32 = 2;
+
+    let db = TestDb::new().await;
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(POOL)
+        .acquire_timeout(Duration::from_millis(500))
+        .connect_with((*db.pool.connect_options()).clone())
+        .await
+        .unwrap();
+    let store: Store<Uuid, TestMetadata> = Store::new(pool.clone());
+    store.migrate().await.unwrap();
+
+    // More subscriptions than connections.
+    let received: Vec<_> = (0..4)
+        .map(|_| {
+            let store = store.clone();
+            tokio::spawn(async move {
+                let filters = event_filters();
+                let mut stream = store.subscribe(&filters, None);
+                timeout(Duration::from_secs(30), async {
+                    loop {
+                        if let Delivery::Event(event) = stream.next().await.unwrap().unwrap() {
+                            return event.event.position();
+                        }
+                    }
+                })
+                .await
+                .unwrap()
+            })
+        })
+        .collect();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    // The server drops every connection...
+    sqlx::query(
+        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = \
+         current_database() AND pid <> pg_backend_pid()",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+
+    // ...and then the pool is exhausted for longer than its timeout.
+    let mut held = Vec::new();
+    while held.len() < POOL as usize {
+        held.extend(pool.acquire().await);
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    drop(held);
+
+    let (position, _) = raw_insert(&db.pool, Uuid::new_v4(), "after the outage").await;
+    for task in received {
+        assert_eq!(task.await.unwrap(), position);
+    }
+}

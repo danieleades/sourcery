@@ -30,7 +30,7 @@
 //! correctness safety-net, because a rolled-back oldest transaction advances
 //! `xmin` without emitting a notification, and notifications are best-effort.
 
-use std::{fmt::Display, pin::Pin, str::FromStr, time::Duration};
+use std::{fmt::Display, pin::Pin, str::FromStr, sync::Arc, time::Duration};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sourcery_core::{
@@ -40,7 +40,7 @@ use sourcery_core::{
     store::{EventFilter, StoredEvent},
     subscription::{Checkpointed, Delivery, SubscribableStore},
 };
-use sqlx::{PgPool, Postgres, QueryBuilder, Row, postgres::PgListener};
+use sqlx::{PgPool, Postgres, QueryBuilder, Row};
 
 pub use crate::wakeup::NOTIFY_CHANNEL;
 use crate::{Error, Store};
@@ -49,6 +49,9 @@ use crate::{Error, Store};
 /// safety-net that releases events gated behind a transaction that rolled back
 /// (a rollback advances `xmin` without firing a notification).
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
+
+/// Longest wait between attempts while the database is unavailable.
+const MAX_RETRY_DELAY: Duration = Duration::from_secs(5);
 
 /// Maximum rows drained per query while catching up.
 const BATCH_LIMIT: usize = 1024;
@@ -105,6 +108,50 @@ where
 {
     let xid: i64 = row.try_get("xid")?;
     Ok((xid, crate::row_to_stored_event::<Id, M>(row)?))
+}
+
+/// Whether an error comes from the database being busy or unreachable, rather
+/// than from the query or its data.
+fn is_transient(error: &Error) -> bool {
+    let Error::Database(error) = error else {
+        return false;
+    };
+    match error {
+        sqlx::Error::Io(_)
+        | sqlx::Error::Tls(_)
+        | sqlx::Error::PoolTimedOut
+        | sqlx::Error::WorkerCrashed => true,
+        // Connection failure, transaction rollback, insufficient resources, and
+        // operator intervention (including restarts and statement timeouts).
+        sqlx::Error::Database(error) => error.code().is_some_and(|code| {
+            ["08", "40", "53", "57"]
+                .iter()
+                .any(|class| code.starts_with(class))
+        }),
+        _ => false,
+    }
+}
+
+/// Run a read, retrying with increasing delays for as long as the database is
+/// unavailable. Any other error is returned.
+///
+/// A subscription must outlive an outage: it holds its place in the stream, so
+/// it can carry on exactly where it left off.
+async fn retry<T, F>(mut read: impl FnMut() -> F) -> Result<T, Error>
+where
+    F: Future<Output = Result<T, Error>>,
+{
+    let mut delay = Duration::from_millis(50);
+    loop {
+        match read().await {
+            Err(error) if is_transient(&error) => {
+                tracing::warn!(%error, ?delay, "database unavailable; subscription will retry");
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(MAX_RETRY_DELAY);
+            }
+            result => return result,
+        }
+    }
 }
 
 /// The current stability boundary: `pg_snapshot_xmin` of a fresh snapshot.
@@ -168,6 +215,7 @@ where
     ) -> Pin<Box<impl futures_core::Stream<Item = Result<Delivery<Self>, Self::Error>> + Send + '_>>
     {
         let pool = self.pool.clone();
+        let wakeups = Arc::clone(&self.wakeups);
         let filters = filters.to_vec();
         let mut cursor = from.unwrap_or(Watermark {
             xid: 0,
@@ -175,12 +223,7 @@ where
         });
 
         Box::pin(async_stream::stream! {
-            // Best-effort live notifications; fall back to poll-only on failure.
-            let mut listener = match PgListener::connect_with(&pool).await {
-                Ok(mut l) => l.listen(NOTIFY_CHANNEL).await.ok().map(|()| l),
-                Err(_) => None,
-            };
-
+            let mut wakeups = wakeups.subscribe();
             let mut ticker = tokio::time::interval(POLL_INTERVAL);
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
@@ -192,7 +235,7 @@ where
                 // without being delivered, and advancing a waiter past it would
                 // break read-your-writes. Tying both to one `xmin` makes the
                 // frontier provably cover only delivered matching events.
-                let xmin = match current_xmin(&pool).await {
+                let xmin = match retry(|| current_xmin(&pool)).await {
                     Ok(xmin) => xmin,
                     Err(error) => {
                         yield Err(error);
@@ -202,7 +245,7 @@ where
 
                 // Drain every stable event (`xid < xmin`) past the cursor.
                 loop {
-                    let batch = match load_stable_batch::<Id, M>(&pool, &filters, cursor, xmin).await {
+                    let batch = match retry(|| load_stable_batch::<Id, M>(&pool, &filters, cursor, xmin)).await {
                         Ok(batch) => batch,
                         Err(error) => {
                             yield Err(error);
@@ -237,16 +280,9 @@ where
                 }
 
                 // Wait for a commit notification or the poll tick.
-                match listener.as_mut() {
-                    Some(l) => {
-                        tokio::select! {
-                            _ = l.recv() => {}
-                            _ = ticker.tick() => {}
-                        }
-                    }
-                    None => {
-                        ticker.tick().await;
-                    }
+                tokio::select! {
+                    Ok(()) = wakeups.changed() => {}
+                    _ = ticker.tick() => {}
                 }
             }
         })
