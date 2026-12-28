@@ -2,9 +2,11 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
     "config:best-practices",
+    "security:minimumReleaseAgeCrate",
     "customManagers:githubActionsVersions",
     ":automergeAll"
   ],
+  "ignorePresets": [":pinDevDependencies"],
   "platformAutomerge": false,
   "packageRules": [
     {
