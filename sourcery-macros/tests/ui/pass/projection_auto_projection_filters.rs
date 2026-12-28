@@ -19,7 +19,6 @@ impl DomainEvent for FundsDeposited {
 #[derive(Default, Projection)]
 #[projection(
     id = String,
-    instance_id = (),
     metadata = (),
     events(FundsDeposited)
 )]

@@ -46,7 +46,6 @@ That is the recommended default path.
 | `kind = "name"` | kebab-case struct name | Projection identifier for snapshots |
 | `events(E1, E2, ...)` | none | Auto-generate `Projection::filters()` with `.event::<E>()` calls |
 | `id = Type` | `String` | Sets `Projection::Id` |
-| `instance_id = Type` | `()` | Sets `Projection::InstanceId` |
 | `metadata = Type` | `()` | Sets `Projection::Metadata` |
 
 ## What Is Generated
@@ -60,11 +59,11 @@ impl Projection for MyProjection {
     type InstanceId = ();
     type Metadata = ();
 
-    fn init(_instance_id: &Self::InstanceId) -> Self {
+    fn init((): &()) -> Self {
         Self::default()
     }
 
-    fn filters<S>(_instance_id: &Self::InstanceId) -> Filters<S, Self>
+    fn filters<S>((): &()) -> Filters<S, Self>
     where
         S: EventStore<Id = Self::Id, Metadata = Self::Metadata>,
     {
@@ -82,6 +81,7 @@ When `events(...)` is present, the generated `filters(...)` body becomes:
 
 Manually implement `Projection` when you need:
 
+- Several instances, such as one per customer. The derive always uses `InstanceId = ()` and reads every event of the listed types
 - Dynamic filtering
 - `event_for` / `events_for`
 - Non-default initialisation

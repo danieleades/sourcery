@@ -204,11 +204,7 @@ impl Handle<RedeemPoints> for LoyaltyAccount {
 // =============================================================================
 
 #[derive(Debug, Default, Serialize, Deserialize, sourcery::Projection)]
-#[projection(
-    kind = "loyalty.summary",
-    instance_id = String,
-    events(PointsEarned, PointsRedeemed)
-)]
+#[projection(kind = "loyalty.summary", events(PointsEarned, PointsRedeemed))]
 pub struct LoyaltySummary {
     total_earned: u64,
     total_redeemed: u64,
@@ -508,7 +504,6 @@ async fn run_projection_snapshotting() -> ExampleResult {
     // `load_projection_with_snapshot`, independent of any aggregate snapshots.
     let snapshot_store = InMemorySnapshotStore::<u64>::new();
     let repo = Repository::new(event_store);
-    let instance_id = "loyalty-summary".to_string();
 
     let customer_a = "CUST-P1".to_string();
     let customer_b = "CUST-P2".to_string();
@@ -542,7 +537,7 @@ async fn run_projection_snapshotting() -> ExampleResult {
     .await?;
 
     let projection: LoyaltySummary = repo
-        .load_projection_with_snapshot(&instance_id, &snapshot_store, snapshot::Policy::Every(2))
+        .load_projection_with_snapshot(&(), &snapshot_store, snapshot::Policy::Every(2))
         .await?;
 
     println!(

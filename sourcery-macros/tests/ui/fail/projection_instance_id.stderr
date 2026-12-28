@@ -1,0 +1,5 @@
+error: the derive can't use an instance id, so every instance would read the same events; implement `Projection` by hand and use the id in `init` or `filters`
+  --> tests/ui/fail/projection_instance_id.rs:11:28
+   |
+11 | #[projection(instance_id = String)]
+   |                            ^^^^^^

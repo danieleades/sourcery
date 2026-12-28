@@ -98,6 +98,7 @@ struct ProjectionArgs {
     kind: Option<String>,
     #[darling(default)]
     id: Option<TypeExpr>,
+    /// Not supported. Parsed only to explain what to do instead.
     #[darling(default)]
     instance_id: Option<TypeExpr>,
     #[darling(default)]
@@ -372,9 +373,10 @@ fn generate_aggregate_impl(args: AggregateArgs, input: &DeriveInput) -> TokenStr
 /// `init()`, and `filters()`. Uses `Default` for `init()`, so the struct must
 /// implement `Default`.
 ///
-/// For projections that need custom `filters()` logic (e.g. scoped
-/// subscriptions, non-`()` `InstanceId` with custom init), implement
-/// `Projection` manually instead of using this derive.
+/// The projection has a single instance (`InstanceId = ()`) and reads every
+/// event of the listed types. For one instance per customer, say, or other
+/// custom filters, implement `Projection` manually, so that `init()` and
+/// `filters()` can use the instance ID.
 ///
 /// # Attributes
 ///
@@ -383,7 +385,6 @@ fn generate_aggregate_impl(args: AggregateArgs, input: &DeriveInput) -> TokenStr
 ///   name)
 /// - `events(Event1, Event2, ...)` - Subscribe to these event types globally.
 /// - `id = Type` - Override `Projection::Id` (default: `String`)
-/// - `instance_id = Type` - Override `Projection::InstanceId` (default: `()`)
 /// - `metadata = Type` - Override `Projection::Metadata` (default: `()`)
 ///
 /// # Example
@@ -409,12 +410,20 @@ fn derive_projection_impl(input: &DeriveInput) -> TokenStream2 {
 
 /// Generate the projection derive implementation tokens.
 fn generate_projection_impl(args: ProjectionArgs, input: &DeriveInput) -> TokenStream2 {
+    if let Some(TypeExpr(ty)) = &args.instance_id {
+        return darling::Error::custom(
+            "the derive can't use an instance id, so every instance would read the same events; \
+             implement `Projection` by hand and use the id in `init` or `filters`",
+        )
+        .with_span(ty)
+        .write_errors();
+    }
+
     let struct_name = &args.ident;
     let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
     let kind = default_kind(struct_name, args.kind);
 
     let id_ty = args.id.map_or_else(|| parse_quote!(String), |ty| ty.0);
-    let instance_id_ty = args.instance_id.map_or_else(|| parse_quote!(()), |ty| ty.0);
     let metadata_ty = args.metadata.map_or_else(|| parse_quote!(()), |ty| ty.0);
     let subscribed_events: Vec<&Path> = args.events.iter().collect();
 
@@ -434,14 +443,14 @@ fn generate_projection_impl(args: ProjectionArgs, input: &DeriveInput) -> TokenS
         {
             const KIND: &'static str = #kind;
             type Id = #id_ty;
-            type InstanceId = #instance_id_ty;
+            type InstanceId = ();
             type Metadata = #metadata_ty;
 
-            fn init(_instance_id: &Self::InstanceId) -> Self {
+            fn init((): &()) -> Self {
                 Self::default()
             }
 
-            fn filters<S>(_instance_id: &Self::InstanceId) -> ::sourcery::Filters<S, Self>
+            fn filters<S>((): &()) -> ::sourcery::Filters<S, Self>
             where
                 S: ::sourcery::store::EventStore<Id = Self::Id, Metadata = Self::Metadata>,
             {
@@ -628,7 +637,6 @@ mod tests {
         let input: DeriveInput = parse_quote! {
             #[projection(
                 id = uuid::Uuid,
-                instance_id = String,
                 metadata = EventMetadata,
                 events(FundsDeposited)
             )]
@@ -639,7 +647,6 @@ mod tests {
         let compact = compact(&expanded);
 
         assert!(compact.contains("typeId=uuid::Uuid"));
-        assert!(compact.contains("typeInstanceId=String"));
         assert!(compact.contains("typeMetadata=EventMetadata"));
     }
 }

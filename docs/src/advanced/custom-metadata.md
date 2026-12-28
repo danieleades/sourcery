@@ -146,7 +146,7 @@ impl ApplyProjection<OrderPlaced> for TenantDashboard {
 }
 ```
 
-The projection follows the same pattern shown in [Accessing Metadata in Projections](#accessing-metadata-in-projections), with `instance_id = String` if each tenant needs its own projection instance.
+If each tenant needs its own projection instance, [implement `Projection` by hand](../core-traits/projections.md#when-to-implement-projection-manually) with `InstanceId = String`, and store the tenant ID in `init` so that the handler can compare it.
 
 ## Next
 
