@@ -195,8 +195,8 @@ where
     M: serde::de::DeserializeOwned,
 {
     let mut qb = QueryBuilder::<Postgres>::new(
-        "SELECT aggregate_kind, aggregate_id, event_kind, position, xid, data, metadata FROM \
-         es_events WHERE xid < ",
+        "SELECT event_id, aggregate_kind, aggregate_id, event_kind, position, xid, data, metadata \
+         FROM es_events WHERE xid < ",
     );
     qb.push_bind(xmin).push(" AND (xid, position) > (");
     qb.push_bind(cursor.xid)
@@ -303,9 +303,9 @@ where
         // `settled` is evaluated against the same snapshot that decides which
         // rows are visible, so the boundary and the rows cannot disagree.
         let mut qb = QueryBuilder::<Postgres>::new(
-            "SELECT aggregate_kind, aggregate_id, event_kind, position, xid, data, metadata, xid \
-             < pg_snapshot_xmin(pg_current_snapshot())::text::bigint AS settled FROM es_events \
-             WHERE (xid, position) > (",
+            "SELECT event_id, aggregate_kind, aggregate_id, event_kind, position, xid, data, \
+             metadata, xid < pg_snapshot_xmin(pg_current_snapshot())::text::bigint AS settled \
+             FROM es_events WHERE (xid, position) > (",
         );
         qb.push_bind(from.xid)
             .push(", ")

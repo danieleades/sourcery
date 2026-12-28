@@ -24,6 +24,7 @@ A typical SQL schema:
 ```sql
 CREATE TABLE events (
     position BIGSERIAL PRIMARY KEY,
+    event_id UUID NOT NULL DEFAULT gen_random_uuid(),
     aggregate_kind TEXT NOT NULL,
     aggregate_id TEXT NOT NULL,
     event_kind TEXT NOT NULL,

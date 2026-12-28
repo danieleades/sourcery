@@ -91,8 +91,7 @@ impl FulfillmentCoordinator {
 
     /// Stamp causal lineage on a command issued in reaction to an event.
     fn causation(ctx: &EventContext<'_, String, RequestContext>) -> RequestContext {
-        ctx.metadata
-            .caused_by(ACTOR, format!("{}@{}", ctx.event_kind, ctx.aggregate_id))
+        ctx.metadata.caused_by(ACTOR, ctx.event_id.to_string())
     }
 
     /// Total order value in cents, priced from each product's catalogue price.

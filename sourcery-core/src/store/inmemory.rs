@@ -24,7 +24,7 @@ use crate::{
     concurrency::ConcurrencyConflict,
     store::{
         CommitError, Committed, EventFilter, EventStore, LoadEventsResult, OptimisticCommitError,
-        StoredEvent, StreamKey,
+        StoredEvent, StreamKey, Uuid,
     },
     subscription::{Checkpointed, CheckpointedEvents, Delivery, SubscribableStore},
 };
@@ -411,6 +411,7 @@ where
         inner.next_position += 1;
         last_position = position;
         stored.push(StoredEvent {
+            event_id: Uuid::new_v4(),
             aggregate_kind: aggregate_kind.to_string(),
             aggregate_id: aggregate_id.clone(),
             kind,
@@ -505,6 +506,7 @@ mod tests {
 
         // Create a stored event
         let stored = StoredEvent {
+            event_id: Uuid::nil(),
             aggregate_kind: "test-agg".to_string(),
             aggregate_id: "id".to_string(),
             kind: "test-event".to_string(),

@@ -20,7 +20,7 @@ use sourcery::{
     repository::CommandError,
     snapshot,
     snapshot::{Snapshot, SnapshotStore},
-    store::inmemory,
+    store::{EventStore, Uuid, inmemory},
     subscription,
     test::RepositoryTestExt,
 };
@@ -1013,4 +1013,56 @@ async fn reactor_reports_an_event_the_aggregate_does_not_list() {
     );
     // It stops at the unlisted event, rather than moving past it.
     assert_eq!(seen.load(Ordering::SeqCst), 1);
+}
+
+/// Records the ID of each event it handles.
+struct EventIdReactor(Arc<Mutex<Vec<Uuid>>>);
+
+impl Reactor for EventIdReactor {
+    type Id = String;
+    type Metadata = ();
+
+    const KIND: &'static str = "event-id-reactor";
+
+    fn filters<S>(&self) -> ReactFilters<S, Self>
+    where
+        S: EventStore<Id = String, Metadata = ()>,
+    {
+        ReactFilters::new().event::<ItemAdded>()
+    }
+}
+
+impl React<ItemAdded> for EventIdReactor {
+    fn react(
+        &self,
+        ctx: EventContext<'_, String, ()>,
+        _event: &ItemAdded,
+    ) -> impl Future<Output = Result<(), ReactError>> + Send {
+        self.0.lock().unwrap().push(ctx.event_id);
+        std::future::ready(Ok(()))
+    }
+}
+
+#[tokio::test]
+async fn redelivered_events_keep_their_id() {
+    let repo = Repository::new(inmemory::Store::new());
+    // Identical events, which only the ID can tell apart.
+    add_item(&repo, "inv1", "apple").await;
+    add_item(&repo, "inv1", "apple").await;
+
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    for _ in 0..2 {
+        // Without checkpoints, each run receives every event again.
+        let reactor = repo
+            .react(EventIdReactor(Arc::clone(&seen)))
+            .start()
+            .await
+            .unwrap();
+        reactor.stop().await.unwrap();
+    }
+
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 4);
+    assert_ne!(seen[0], seen[1]);
+    assert_eq!(seen[..2], seen[2..]);
 }

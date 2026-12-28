@@ -94,10 +94,10 @@ Track event relationships for debugging and workflows:
 - **Causation ID**: Points to the event that triggered this one
 
 ```rust,ignore
-// When handling a saga or process manager
+// In a reactor, where `ctx` is the context of the event being handled
 let follow_up_metadata = EventMetadata {
-    correlation_id: original_meta.correlation_id.clone(),
-    causation_id: Some(original_event_id.to_string()),
+    correlation_id: ctx.metadata.correlation_id.clone(),
+    causation_id: Some(ctx.event_id.to_string()),
     user_id: "system".to_string(),
     timestamp: Utc::now(),
 };

@@ -136,6 +136,7 @@ where
             r"
             CREATE TABLE IF NOT EXISTS es_events (
                 position       BIGSERIAL PRIMARY KEY,
+                event_id       UUID NOT NULL DEFAULT gen_random_uuid(),
                 aggregate_kind TEXT NOT NULL,
                 aggregate_id   TEXT NOT NULL,
                 event_kind     TEXT NOT NULL,
@@ -174,8 +175,8 @@ where
 }
 
 /// Map a result row into a [`StoredEvent`]. The query must select the standard
-/// event columns: `aggregate_kind, aggregate_id, event_kind, position, data,
-/// metadata`.
+/// event columns: `event_id, aggregate_kind, aggregate_id, event_kind,
+/// position, data, metadata`.
 pub(crate) fn row_to_stored_event<Id, M>(
     row: &sqlx::postgres::PgRow,
 ) -> Result<StoredEvent<Id, i64, serde_json::Value, M>, Error>
@@ -199,6 +200,7 @@ where
     let metadata: sqlx::types::Json<M> = row.try_get("metadata")?;
 
     Ok(StoredEvent {
+        event_id: row.try_get("event_id")?,
         aggregate_kind,
         aggregate_id,
         kind: event_kind,
@@ -468,7 +470,8 @@ where
         }
 
         let mut qb = QueryBuilder::<Postgres>::new(
-            "SELECT aggregate_kind, aggregate_id, event_kind, position, data, metadata FROM (",
+            "SELECT event_id, aggregate_kind, aggregate_id, event_kind, position, data, metadata \
+             FROM (",
         );
 
         for (i, filter) in filters.iter().enumerate() {
@@ -484,8 +487,8 @@ where
             }
 
             qb.push(
-                "SELECT aggregate_kind, aggregate_id, event_kind, position, data, metadata FROM \
-                 es_events WHERE TRUE",
+                "SELECT event_id, aggregate_kind, aggregate_id, event_kind, position, data, \
+                 metadata FROM es_events WHERE TRUE",
             );
 
             if let Some(kind) = &filter.event_kind {

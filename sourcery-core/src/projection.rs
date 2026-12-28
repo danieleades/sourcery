@@ -11,7 +11,7 @@ use crate::{
     event,
     event::{DomainEvent, ProjectionEvent},
     key::StorageKey,
-    store::{EventFilter, EventStore, StoredEvent},
+    store::{EventFilter, EventStore, StoredEvent, Uuid},
 };
 
 /// A read model built by applying a filtered stream of events.
@@ -62,6 +62,8 @@ pub trait Projection: Sized {
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
 pub struct EventContext<'a, Id, M> {
+    /// Identifies this event, and stays the same if it is delivered again.
+    pub event_id: Uuid,
     /// The aggregate type that emitted the event.
     pub aggregate_kind: &'a str,
     /// The aggregate instance identifier that emitted the event.
@@ -76,12 +78,14 @@ impl<'a, Id, M> EventContext<'a, Id, M> {
     /// Construct an event context.
     #[must_use]
     pub const fn new(
+        event_id: Uuid,
         aggregate_kind: &'a str,
         aggregate_id: &'a Id,
         event_kind: &'a str,
         metadata: &'a M,
     ) -> Self {
         Self {
+            event_id,
             aggregate_kind,
             aggregate_id,
             event_kind,
@@ -91,6 +95,7 @@ impl<'a, Id, M> EventContext<'a, Id, M> {
 
     pub(crate) fn from_stored<Pos, Data>(stored: &'a StoredEvent<Id, Pos, Data, M>) -> Self {
         Self::new(
+            stored.event_id,
             &stored.aggregate_kind,
             &stored.aggregate_id,
             &stored.kind,

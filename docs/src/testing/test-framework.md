@@ -113,7 +113,7 @@ fn rejects_invalid_opening_balance() {
 Projections don't use `TestFramework`. Test them directly by calling `init()` and `apply_projection()`:
 
 ```rust,ignore
-use sourcery::{ApplyProjection, DomainEvent, EventContext, Projection};
+use sourcery::{ApplyProjection, DomainEvent, EventContext, Projection, store::Uuid};
 
 #[test]
 fn projection_aggregates_deposits() {
@@ -121,7 +121,7 @@ fn projection_aggregates_deposits() {
 
     for (id, amount) in [("ACC-001", 100), ("ACC-002", 50), ("ACC-001", 25)] {
         let id = id.to_string();
-        let ctx = EventContext::new("account", &id, FundsDeposited::KIND, &());
+        let ctx = EventContext::new(Uuid::nil(), "account", &id, FundsDeposited::KIND, &());
         proj.apply_projection(ctx, &FundsDeposited { amount });
     }
 

@@ -22,6 +22,7 @@ use std::future::Future;
 pub use nonempty::NonEmpty;
 use serde::{Serialize, de::DeserializeOwned};
 use thiserror::Error;
+pub use uuid::Uuid;
 
 use crate::concurrency::ConcurrencyConflict;
 
@@ -41,6 +42,12 @@ pub mod inmemory;
 /// - `M`: The metadata type
 #[derive(Clone, Debug)]
 pub struct StoredEvent<Id, Pos, Data, M> {
+    /// Unique to this event. The store assigns it on commit, and it must be the
+    /// same every time the event is loaded.
+    ///
+    /// Don't build it from the position. A database restored from a backup can
+    /// give an old position to a new event.
+    pub event_id: Uuid,
     /// The aggregate type identifier (e.g., `"account"`).
     pub aggregate_kind: String,
     /// The aggregate instance identifier.
