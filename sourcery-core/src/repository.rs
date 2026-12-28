@@ -103,6 +103,11 @@ pub enum CommitPolicyError<C, S> {
     Store(S),
 }
 
+/// Outcome of [`CommitPolicy::commit`].
+#[doc(hidden)]
+pub type CommitPolicyResult<S, C> =
+    Result<Committed<<S as EventStore>::Position>, CommitPolicyError<C, <S as EventStore>::Error>>;
+
 #[doc(hidden)]
 pub trait CommitPolicy<S: EventStore>: private::Sealed {
     /// Concurrency error emitted by this commit strategy.
@@ -116,12 +121,7 @@ pub trait CommitPolicy<S: EventStore>: private::Sealed {
         expected: Option<S::Position>,
         events: NonEmpty<E>,
         metadata: &S::Metadata,
-    ) -> impl std::future::Future<
-        Output = Result<
-            Committed<S::Position>,
-            CommitPolicyError<Self::ConcurrencyError, S::Error>,
-        >,
-    > + Send
+    ) -> impl std::future::Future<Output = CommitPolicyResult<S, Self::ConcurrencyError>> + Send
     where
         E: EventKind + Serialize + Send + Sync,
         S::Metadata: Clone;
@@ -373,7 +373,7 @@ where
         _expected: Option<S::Position>,
         events: NonEmpty<E>,
         metadata: &S::Metadata,
-    ) -> Result<Committed<S::Position>, CommitPolicyError<Self::ConcurrencyError, S::Error>>
+    ) -> CommitPolicyResult<S, Self::ConcurrencyError>
     where
         E: EventKind + Serialize + Send + Sync,
         S::Metadata: Clone,
@@ -402,7 +402,7 @@ where
         expected: Option<S::Position>,
         events: NonEmpty<E>,
         metadata: &S::Metadata,
-    ) -> Result<Committed<S::Position>, CommitPolicyError<Self::ConcurrencyError, S::Error>>
+    ) -> CommitPolicyResult<S, Self::ConcurrencyError>
     where
         E: EventKind + Serialize + Send + Sync,
         S::Metadata: Clone,
