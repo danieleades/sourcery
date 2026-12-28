@@ -567,8 +567,9 @@ where
     ) -> impl Future<Output = Result<RunEventOutcome, Self::Error>> + Send + 'a {
         async move {
             // The handler is invariant across retries, so resolve it once.
-            // Matching events without a registered handler (filters may be wider
-            // than the handler set) need no work, but still advance the cursor.
+            // Matching events without a registered handler (filters may be
+            // wider than the handler set) need no work, but still advance the
+            // cursor.
             let Some(handler) = self.handlers.get(event.kind()) else {
                 return Ok(RunEventOutcome::Processed);
             };
@@ -743,7 +744,8 @@ mod tests {
     fn retry_policy_large_index_no_overflow() {
         let policy =
             RetryPolicy::exponential(Duration::from_millis(10), Duration::from_secs(5), None);
-        // Both very large indices should saturate silently rather than panicking.
+        // Both very large indices should saturate silently rather than
+        // panicking.
         let _ = policy.next_delay(64);
         let _ = policy.next_delay(usize::MAX);
     }

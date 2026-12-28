@@ -103,7 +103,8 @@ async fn happy_path_reserves_authorizes_captures_and_confirms() {
     assert_eq!(payment.status(), PaymentStatus::Authorized);
     assert_eq!(payment.amount_cents(), 3_000);
 
-    // Capture the payment; the coordinator confirms and commits the reservation.
+    // Capture the payment; the coordinator confirms and commits the
+    // reservation.
     let captured = repo
         .update_tracked::<Payment, Capture>(&payment_id, &Capture, &RequestContext::new("gateway"))
         .await

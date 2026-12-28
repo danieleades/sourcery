@@ -271,8 +271,9 @@ where
 
     async fn latest_checkpoint(&self) -> Result<Option<Self::Checkpoint>, Self::Error> {
         // Unfiltered, plain visibility: the caller's just-committed write is
-        // included. Not `xmin`-gated — the token need only *become* stable, which
-        // it does once the writing transaction finishes and `xmin` passes it.
+        // included. Not `xmin`-gated — the token need only *become* stable,
+        // which it does once the writing transaction finishes and `xmin` passes
+        // it.
         let row = sqlx::query(
             "SELECT xid, position FROM es_events ORDER BY xid DESC, position DESC LIMIT 1",
         )
@@ -457,8 +458,8 @@ where
             return Ok(SnapshotOffer::Declined);
         };
 
-        // Upsert, but only advance when the new checkpoint is strictly ahead, so
-        // a slower concurrent writer can never roll the cursor backwards.
+        // Upsert, but only advance when the new checkpoint is strictly ahead,
+        // so a slower concurrent writer can never roll the cursor backwards.
         let result = sqlx::query(
             r"
             INSERT INTO es_subscriptions (projection_kind, instance_id, xid, position, data)

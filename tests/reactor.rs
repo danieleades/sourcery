@@ -600,7 +600,8 @@ async fn reactor_checkpoint_load_failure_surfaces_as_checkpoint_error() {
 #[tokio::test]
 async fn reactor_handle_reports_liveness_and_progress() {
     // `is_running()` and `processed()` are the observable state API on a live
-    // reactor handle; verify their semantics before and after handling an event.
+    // reactor handle; verify their semantics before and after handling an
+    // event.
     let store = inmemory::Store::new();
     let repo = Repository::new(store);
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -684,8 +685,8 @@ impl React<<Inventory as Aggregate>::Event> for AllEventsReactor {
 #[tokio::test]
 async fn reactor_events_for_delivers_all_aggregate_events() {
     // `events_for` subscribes to the full projection-event sum type for a
-    // specific aggregate instance — verify that historical events arrive and are
-    // correctly decoded through the ProjectionEvent dispatch path.
+    // specific aggregate instance — verify that historical events arrive and
+    // are correctly decoded through the ProjectionEvent dispatch path.
     let store = inmemory::Store::new();
     let repo = Repository::new(store);
     add_item(&repo, "inv1", "apple").await;

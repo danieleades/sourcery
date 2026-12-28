@@ -226,8 +226,9 @@ impl React<OrderPlaced> for FulfillmentCoordinator {
                 }
             }
 
-            // All lines reserved → authorize a payment for the order total. Skip
-            // if a payment stream already exists (idempotent under redelivery).
+            // All lines reserved → authorize a payment for the order total.
+            // Skip if a payment stream already exists (idempotent under
+            // redelivery).
             let payment_id = PaymentId::for_order(order_id);
             if self
                 .repo

@@ -659,9 +659,9 @@ where
         // Resume from the persisted checkpoint, if any.
         let (projection, from_checkpoint) = load_snapshot::<P, SS>(&snapshots, &instance_id).await;
 
-        // Live read model: seeded with the resume baseline and republished after
-        // each event so `current()` reads state without draining the update
-        // stream. Shared with the background task via `Arc<Mutex<_>>`.
+        // Live read model: seeded with the resume baseline and republished
+        // after each event so `current()` reads state without draining the
+        // update stream. Shared with the background task via `Arc<Mutex<_>>`.
         let current = std::sync::Arc::new(std::sync::Mutex::new(projection.clone()));
 
         // Read-your-writes progress channel. Seeded with the resume checkpoint
@@ -684,8 +684,8 @@ where
         let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
         let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
 
-        // `caught_up` is true from the start when there is nothing to replay; the
-        // catch-up and live phases otherwise share a single loop in `run`.
+        // `caught_up` is true from the start when there is nothing to replay;
+        // the catch-up and live phases otherwise share a single loop in `run`.
         let caught_up = catchup_target.is_none() || from_checkpoint >= catchup_target;
 
         let strategy = ProjectionStrategy {
@@ -702,10 +702,11 @@ where
             strategy,
             progress_tx,
             catchup_target,
-            // `last_checkpoint` tracks matching events; `observed` is the global
-            // progress cursor (max of matching checkpoints and frontiers). They
-            // start equal at the resume point but diverge as filtered-out writes
-            // advance `observed` for `wait_for` without moving `last_checkpoint`.
+            // `last_checkpoint` tracks matching events; `observed` is the
+            // global progress cursor (max of matching checkpoints and
+            // frontiers). They start equal at the resume point but diverge as
+            // filtered-out writes advance `observed` for `wait_for` without
+            // moving `last_checkpoint`.
             last_checkpoint: from_checkpoint.clone(),
             observed: from_checkpoint.clone(),
             caught_up,
@@ -938,14 +939,14 @@ where
 
             self.events_since_snapshot += 1;
 
-            // Publish the new state and broadcast it under one lock. Holding the
-            // lock across both makes `updates()` (which subscribes and snapshots
-            // under the same lock) see an exact boundary. The shared runner only
-            // advances `wait_for` progress after `on_event` returns (and after
-            // `persist`), so a waiter that wakes on a checkpoint always observes
-            // a `current()` that already includes it. The broadcast is skipped
-            // when no consumer is subscribed, so a `current()`-only subscription
-            // never clones state for the stream.
+            // Publish the new state and broadcast it under one lock. Holding
+            // the lock across both makes `updates()` (which subscribes and
+            // snapshots under the same lock) see an exact boundary. The shared
+            // runner only advances `wait_for` progress after `on_event` returns
+            // (and after `persist`), so a waiter that wakes on a checkpoint
+            // always observes a `current()` that already includes it. The
+            // broadcast is skipped when no consumer is subscribed, so a
+            // `current()`-only subscription never clones state for the stream.
             {
                 let mut current = self.current.lock().expect("projection mutex poisoned");
                 *current = self.projection.clone();

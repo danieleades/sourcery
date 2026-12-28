@@ -529,9 +529,9 @@ async fn one_repo_snapshots_projections_of_different_instance_id_types() {
         .await
         .unwrap();
 
-    // One key-generic snapshot store serves BOTH a `String`-keyed projection and
-    // a `()`-keyed singleton projection from the same repository over the same
-    // event store. Before E3 this was impossible: the single ambient
+    // One key-generic snapshot store serves BOTH a `String`-keyed projection
+    // and a `()`-keyed singleton projection from the same repository over the
+    // same event store. Before E3 this was impossible: the single ambient
     // `Snapshots<SS>` could key only one `InstanceId` type, and the in-memory
     // store was monomorphic in its key.
     let snaps = SnapshotStore::<u64>::always();

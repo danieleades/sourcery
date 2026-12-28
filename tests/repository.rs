@@ -612,7 +612,8 @@ impl EventStore for SabotageStore {
         let id = aggregate_id.clone();
         let inner = self.inner.clone();
         // Only sabotage the first update (expected_version is Some for updates,
-        // None for creates). Compare-exchange atomically claims the sabotage slot.
+        // None for creates). Compare-exchange atomically claims the sabotage
+        // slot.
         let inject = expected_version.is_some()
             && self
                 .conflicted
@@ -787,7 +788,8 @@ async fn scoped_projection_over_newtype_keyed_aggregate() {
     )
     .await
     .unwrap();
-    // A line on a *different* order instance that the scoped filter must exclude.
+    // A line on a *different* order instance that the scoped filter must
+    // exclude.
     repo.update::<Order, AddOrderLine>(
         &other,
         &AddOrderLine {

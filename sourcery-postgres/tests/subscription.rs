@@ -207,9 +207,10 @@ async fn in_flight_transaction_gap_is_not_skipped() {
     let filters = event_filters();
     let mut stream = store.subscribe(&filters, None);
 
-    // While A is in-flight, B is withheld (its xid is at/above xmin) even though
-    // it is committed — no event is delivered. Frontiers may still arrive, but
-    // only below A's xid (xmin is pinned by A), so they never cover B.
+    // While A is in-flight, B is withheld (its xid is at/above xmin) even
+    // though it is committed — no event is delivered. Frontiers may still
+    // arrive, but only below A's xid (xmin is pinned by A), so they never cover
+    // B.
     assert!(
         no_event_within(&mut stream, Duration::from_millis(900)).await,
         "B must not be delivered while A is in-flight"
@@ -362,7 +363,8 @@ async fn checkpoint_store_round_trip_and_staleness() {
     );
     assert_eq!(loaded.data, 42);
 
-    // A stale (lower) checkpoint must be declined, leaving the stored one intact.
+    // A stale (lower) checkpoint must be declined, leaving the stored one
+    // intact.
     let stale = store
         .offer_snapshot::<std::io::Error, i32, _>("report", &instance, 1, || {
             Ok(Snapshot {

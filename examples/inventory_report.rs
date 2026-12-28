@@ -444,7 +444,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .await?;
 
-    // Make sales - using type-safe composite SaleId that encodes product reference
+    // Make sales - using type-safe composite SaleId that encodes product
+    // reference
     println!("2. Processing sales...");
 
     // Create typed SaleIds for type safety and clarity in domain code
