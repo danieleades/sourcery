@@ -92,7 +92,7 @@ The `position` indicates which event this snapshot was taken after. When loading
 ## Projection Snapshots
 
 Projection snapshots use the same store and are keyed by `(P::KIND, instance_id)`.
-Use `load_projection_with_snapshot` on a repository configured with snapshots:
+Pass a snapshot store to `load_projection_with_snapshot`:
 
 ```rust,ignore
 #[derive(Default, Serialize, Deserialize, sourcery::Projection)]
@@ -103,18 +103,20 @@ struct LoyaltySummary {
 
 // (Projection impl defines filters and associated types)
 
-let repo = Repository::new(store).with_snapshots(inmemory::Store::every(100));
+let snapshots = inmemory::Store::every(100);
 
 let summary: LoyaltySummary = repo
-    .load_projection_with_snapshot::<LoyaltySummary>(&instance_id)
+    .load_projection_with_snapshot::<LoyaltySummary, _>(&instance_id, &snapshots)
     .await?;
 ```
 
 Singleton projections use `InstanceId = ()` and pass `&()`. Instance projections
 pass their instance identifier.
 
-Projection snapshots require a globally ordered store (`S: GloballyOrderedStore`)
-and `P: Serialize + DeserializeOwned`.
+Projection snapshots require `S: SubscribableStore` and `P: Serialize + DeserializeOwned`.
+They record the store's `Checkpoint` rather than an event position, so an event whose
+transaction commits late is never skipped. For PostgreSQL, use
+`store::postgres::CheckpointStore`; `snapshot::postgres::Store` is for aggregates.
 
 ## When to Snapshot
 

@@ -9,6 +9,8 @@ use nonempty::NonEmpty;
 use serde::{Deserialize, Serialize};
 use sourcery_core::{
     event::DomainEvent,
+    projection::{ApplyProjection, EventContext, Filters, Projection},
+    repository::Repository,
     snapshot::{Snapshot, SnapshotOffer, SnapshotStore},
     store::{EventFilter, EventStore},
     subscription::{Checkpointed, Delivery, SubscribableStore},
@@ -482,4 +484,68 @@ async fn subscriptions_survive_a_full_pool_and_lost_connections() {
     for task in received {
         assert_eq!(task.await.unwrap(), position);
     }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct Seen(Vec<String>);
+
+impl Projection for Seen {
+    type Id = Uuid;
+    type InstanceId = ();
+    type Metadata = TestMetadata;
+
+    const KIND: &'static str = "seen";
+
+    fn init((): &()) -> Self {
+        Self::default()
+    }
+
+    fn filters<S>((): &()) -> Filters<S, Self>
+    where
+        S: EventStore<Id = Uuid, Metadata = TestMetadata>,
+    {
+        Filters::new().event::<TestEvent>()
+    }
+}
+
+impl ApplyProjection<TestEvent> for Seen {
+    fn apply_projection(&mut self, _: EventContext<'_, Uuid, TestMetadata>, event: &TestEvent) {
+        self.0.push(event.data.clone());
+    }
+}
+
+/// A projection snapshot taken while a lower-positioned write is in flight must
+/// not cause that write to be skipped once it commits.
+#[tokio::test]
+async fn projection_snapshot_does_not_skip_in_flight_event() {
+    let db = TestDb::new().await;
+    let store: Store<Uuid, TestMetadata> = Store::new(db.pool.clone());
+    store.migrate().await.unwrap();
+    let snapshots = CheckpointStore::always(db.pool.clone());
+    snapshots.migrate().await.unwrap();
+    let repo = Repository::new(store);
+
+    raw_insert(&db.pool, Uuid::new_v4(), "settled").await;
+    let mut slow = db.pool.begin().await.unwrap();
+    raw_insert(&mut *slow, Uuid::new_v4(), "slow").await;
+    raw_insert(&db.pool, Uuid::new_v4(), "fast").await;
+
+    // The committed write is visible even though it is not settled yet...
+    let seen: Seen = repo
+        .load_projection_with_snapshot(&(), &snapshots)
+        .await
+        .unwrap();
+    assert_eq!(seen.0, ["settled", "fast"]);
+
+    // ...but the snapshot stops short of it.
+    let snapshot: Snapshot<Watermark, Seen> =
+        snapshots.load(Seen::KIND, &()).await.unwrap().unwrap();
+    assert_eq!(snapshot.data.0, ["settled"]);
+
+    slow.commit().await.unwrap();
+    let seen: Seen = repo
+        .load_projection_with_snapshot(&(), &snapshots)
+        .await
+        .unwrap();
+    assert_eq!(seen.0, ["settled", "slow", "fast"]);
 }

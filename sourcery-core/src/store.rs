@@ -352,11 +352,6 @@ pub trait EventStore: Send + Sync {
     > + Send
     + 'a;
 }
-
-/// Marker trait for stores that provide globally ordered positions.
-///
-/// Projection snapshots require this guarantee.
-pub trait GloballyOrderedStore: EventStore {}
 // ANCHOR_END: event_store_trait
 
 /// Internal identifier for a single aggregate stream.

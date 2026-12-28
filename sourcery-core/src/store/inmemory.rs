@@ -23,10 +23,10 @@ use tokio::sync::broadcast;
 use crate::{
     concurrency::ConcurrencyConflict,
     store::{
-        CommitError, Committed, EventFilter, EventStore, GloballyOrderedStore, LoadEventsResult,
-        OptimisticCommitError, StoredEvent, StreamKey,
+        CommitError, Committed, EventFilter, EventStore, LoadEventsResult, OptimisticCommitError,
+        StoredEvent, StreamKey,
     },
-    subscription::{Checkpointed, Delivery, SubscribableStore},
+    subscription::{Checkpointed, CheckpointedEvents, Delivery, SubscribableStore},
 };
 
 /// Event stream stored in memory with fixed position and data types.
@@ -240,13 +240,6 @@ where
     }
 }
 
-impl<Id, M> GloballyOrderedStore for Store<Id, M>
-where
-    Id: Clone + Eq + std::hash::Hash + Send + Sync + 'static,
-    M: Clone + Send + Sync + 'static,
-{
-}
-
 impl<Id, M> SubscribableStore for Store<Id, M>
 where
     Id: Clone + Eq + std::hash::Hash + Send + Sync + 'static,
@@ -315,6 +308,28 @@ where
                 }
             }
         })
+    }
+
+    fn load_checkpointed(
+        &self,
+        filters: &[EventFilter<Self::Id, Self::Position>],
+        from: Option<&Self::Checkpoint>,
+    ) -> impl Future<Output = Result<CheckpointedEvents<Self>, Self::Error>> + Send {
+        let events: Vec<_> = load_matching_events(
+            &self.inner.read().expect("in-memory store lock poisoned"),
+            filters,
+        )
+        .into_iter()
+        .filter(|event| from.is_none_or(|from| event.position > *from))
+        .map(|event| Checkpointed {
+            checkpoint: event.position,
+            event,
+        })
+        .collect();
+        // Positions are assigned under the write lock, so everything visible is
+        // already settled.
+        let settled = events.len();
+        std::future::ready(Ok(CheckpointedEvents { events, settled }))
     }
 
     fn current_checkpoint(
