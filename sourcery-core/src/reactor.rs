@@ -100,7 +100,7 @@ where
     /// Shared runner failure.
     #[error(transparent)]
     Runner(#[from] RunnerError<StoreError>),
-    /// Checkpoint load or persist failed.
+    /// The checkpoint could not be loaded, or saving it exhausted retries.
     #[error("checkpoint operation failed: {0}")]
     Checkpoint(#[source] Box<dyn Error + Send + Sync>),
     /// A reaction returned a fatal error or exhausted retries.
@@ -108,7 +108,7 @@ where
     Reaction(#[source] Box<dyn Error + Send + Sync>),
 }
 
-/// Retry/backoff policy for [`ReactError::Retry`].
+/// Retry/backoff policy for [`ReactError::Retry`], and for saving progress.
 #[derive(Clone, Debug)]
 pub struct RetryPolicy {
     initial_delay: Duration,
@@ -128,6 +128,25 @@ impl RetryPolicy {
             initial_delay,
             max_delay,
             max_retries,
+        }
+    }
+
+    /// Wait before another attempt, unless asked to stop. Returns `None` when
+    /// there are no attempts left.
+    async fn wait(
+        &self,
+        retry_index: &mut usize,
+        stop_rx: &mut tokio::sync::oneshot::Receiver<()>,
+    ) -> Option<RunEventOutcome> {
+        if self.max_retries.is_some_and(|max| *retry_index >= max) {
+            return None;
+        }
+        let delay = self.next_delay(*retry_index);
+        *retry_index += 1;
+        tokio::select! {
+            biased;
+            _ = stop_rx => Some(RunEventOutcome::Stop),
+            () = tokio::time::sleep(delay) => Some(RunEventOutcome::Processed),
         }
     }
 
@@ -369,7 +388,8 @@ where
         }
     }
 
-    /// Configure retry/backoff for [`ReactError::Retry`].
+    /// Configure retry/backoff for [`ReactError::Retry`], and for saving
+    /// progress. By default, retries never run out.
     #[must_use]
     pub const fn with_retry(mut self, policy: RetryPolicy) -> Self {
         self.retry_policy = policy;
@@ -566,20 +586,10 @@ where
                             return Err(ReactorError::Reaction(error));
                         }
                         Err(ReactDispatchError::Reaction(error @ ReactError::Retry(_))) => {
-                            if self
-                                .retry_policy
-                                .max_retries
-                                .is_some_and(|max| retry_index >= max)
-                            {
-                                return Err(ReactorError::Reaction(error.into_inner()));
-                            }
-
-                            let delay = self.retry_policy.next_delay(retry_index);
-                            retry_index += 1;
-                            tokio::select! {
-                                biased;
-                                _ = &mut *stop_rx => return Ok(RunEventOutcome::Stop),
-                                () = tokio::time::sleep(delay) => {}
+                            match self.retry_policy.wait(&mut retry_index, stop_rx).await {
+                                Some(RunEventOutcome::Processed) => {}
+                                Some(RunEventOutcome::Stop) => return Ok(RunEventOutcome::Stop),
+                                None => return Err(ReactorError::Reaction(error.into_inner())),
                             }
                         }
                     }
@@ -590,24 +600,44 @@ where
         }
     }
 
+    /// Retries, rather than carrying on without saving, because a restart would
+    /// then repeat more reactions than the snapshot policy allows for.
     fn persist<'a>(
         &'a mut self,
         checkpoint: &'a S::Checkpoint,
-    ) -> impl Future<Output = Result<(), Self::Error>> + Send + 'a {
+        mut stop_rx: Option<&'a mut tokio::sync::oneshot::Receiver<()>>,
+    ) -> impl Future<Output = Result<RunEventOutcome, Self::Error>> + Send + 'a {
         async move {
-            let snapshot = Snapshot {
-                position: checkpoint.clone(),
-                data: (),
-            };
-            self.checkpoints
-                .save_if_due(
-                    R::KIND,
-                    &self.checkpoint_id,
-                    &mut self.events_since_checkpoint,
-                    snapshot,
-                )
-                .await
-                .map_err(|error| ReactorError::Checkpoint(Box::new(error)))
+            let mut retry_index = 0;
+            loop {
+                let snapshot = Snapshot {
+                    position: checkpoint.clone(),
+                    data: (),
+                };
+                let Err(error) = self
+                    .checkpoints
+                    .save_if_due(
+                        R::KIND,
+                        &self.checkpoint_id,
+                        &mut self.events_since_checkpoint,
+                        snapshot,
+                    )
+                    .await
+                else {
+                    return Ok(RunEventOutcome::Processed);
+                };
+                tracing::warn!(%error, "failed to save reactor progress");
+
+                let next = match stop_rx.as_deref_mut() {
+                    Some(stop_rx) => self.retry_policy.wait(&mut retry_index, stop_rx).await,
+                    None => None,
+                };
+                match next {
+                    Some(RunEventOutcome::Processed) => {}
+                    Some(RunEventOutcome::Stop) => return Ok(RunEventOutcome::Stop),
+                    None => return Err(ReactorError::Checkpoint(Box::new(error))),
+                }
+            }
         }
     }
 }

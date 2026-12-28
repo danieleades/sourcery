@@ -5,7 +5,10 @@
 use std::{
     future::Future,
     io,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
@@ -587,6 +590,128 @@ async fn reactor_checkpoint_load_failure_surfaces_as_checkpoint_error() {
         matches!(result, Err(ReactorError::Checkpoint(_))),
         "a failing checkpoint store should surface as ReactorError::Checkpoint"
     );
+}
+
+/// Checkpoint store whose first `failures` saves fail.
+#[derive(Clone)]
+struct FlakyCheckpointStore {
+    failures: Arc<AtomicUsize>,
+    inner: sourcery::snapshot::inmemory::Store<u64>,
+}
+
+impl FlakyCheckpointStore {
+    fn new(failures: usize) -> Self {
+        Self {
+            failures: Arc::new(AtomicUsize::new(failures)),
+            inner: sourcery::snapshot::inmemory::Store::new(),
+        }
+    }
+}
+
+impl SnapshotStore<String> for FlakyCheckpointStore {
+    type Error = io::Error;
+    type Position = u64;
+
+    async fn load<T>(&self, kind: &str, id: &String) -> Result<Option<Snapshot<u64, T>>, io::Error>
+    where
+        T: serde::de::DeserializeOwned,
+    {
+        self.inner.load(kind, id).await.map_err(io::Error::other)
+    }
+
+    async fn save<T>(&self, kind: &str, id: &String, new: Snapshot<u64, T>) -> Result<(), io::Error>
+    where
+        T: Serialize + Send,
+    {
+        // Only one task saves, so this doesn't need to be one atomic step.
+        let failures = self.failures.load(Ordering::SeqCst);
+        if failures > 0 {
+            self.failures.store(failures - 1, Ordering::SeqCst);
+            return Err(io::Error::other("checkpoint store unreachable"));
+        }
+        self.inner
+            .save(kind, id, new)
+            .await
+            .map_err(io::Error::other)
+    }
+}
+
+fn quick_retry(max_retries: Option<usize>) -> RetryPolicy {
+    RetryPolicy::exponential(
+        Duration::from_millis(1),
+        Duration::from_millis(1),
+        max_retries,
+    )
+}
+
+#[tokio::test]
+async fn reactor_survives_failing_to_save_its_checkpoint() {
+    let repo = Repository::new(inmemory::Store::new());
+    let checkpoints = FlakyCheckpointStore::new(3);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    add_item(&repo, "inv1", "apple").await;
+    add_item(&repo, "inv1", "banana").await;
+
+    let reactor = repo
+        .react(RecordingReactor::new(Arc::clone(&seen)))
+        .with_checkpoints(checkpoints.clone(), SnapshotPolicy::Always)
+        .with_retry(quick_retry(None))
+        .start()
+        .await
+        .unwrap();
+    reactor.stop().await.unwrap();
+
+    // The failed saves are retried without repeating any reactions.
+    assert_eq!(*seen.lock().unwrap(), ["apple", "banana"]);
+    let saved = checkpoints
+        .load::<()>(RecordingReactor::KIND, &"default".to_string())
+        .await
+        .unwrap();
+    assert_eq!(saved.map(|saved| saved.position), Some(1));
+}
+
+#[tokio::test]
+async fn reactor_stops_when_checkpoint_retries_run_out() {
+    let repo = Repository::new(inmemory::Store::new());
+    add_item(&repo, "inv1", "apple").await;
+
+    let result = repo
+        .react(RecordingReactor::new(Arc::new(Mutex::new(Vec::new()))))
+        .with_checkpoints(
+            FlakyCheckpointStore::new(usize::MAX),
+            SnapshotPolicy::Always,
+        )
+        .with_retry(quick_retry(Some(2)))
+        .start()
+        .await;
+
+    assert!(matches!(result, Err(ReactorError::Checkpoint(_))));
+}
+
+#[tokio::test]
+async fn reactor_can_be_stopped_while_retrying_its_checkpoint() {
+    let repo = Repository::new(inmemory::Store::new());
+    let checkpoints = FlakyCheckpointStore::new(usize::MAX);
+    let reactor = repo
+        .react(RecordingReactor::new(Arc::new(Mutex::new(Vec::new()))))
+        .with_checkpoints(checkpoints.clone(), SnapshotPolicy::Always)
+        .with_retry(RetryPolicy::exponential(
+            Duration::from_secs(60),
+            Duration::from_secs(60),
+            None,
+        ))
+        .start()
+        .await
+        .unwrap();
+    add_item(&repo, "inv1", "apple").await;
+    while checkpoints.failures.load(Ordering::SeqCst) == usize::MAX {
+        tokio::task::yield_now().await;
+    }
+
+    let stopped = tokio::time::timeout(Duration::from_secs(5), reactor.stop()).await;
+
+    // Progress is still unsaved, which the caller is told about.
+    assert!(matches!(stopped, Ok(Err(ReactorError::Checkpoint(_)))));
 }
 
 #[tokio::test]
