@@ -65,7 +65,7 @@ pub enum Error {
 /// snapshot_store.migrate().await?;
 ///
 /// let repo = Repository::new(event_store)
-///     .with_snapshots(snapshot_store, SnapshotPolicy::Every(100));
+///     .with_snapshots(snapshot_store, snapshot::Policy::Every(100));
 /// ```
 #[derive(Clone)]
 pub struct Store {

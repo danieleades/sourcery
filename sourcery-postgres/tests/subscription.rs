@@ -11,7 +11,8 @@ use sourcery_core::{
     event::DomainEvent,
     projection::{ApplyProjection, EventContext, Filters, Projection},
     repository::Repository,
-    snapshot::{Snapshot, SnapshotPolicy, SnapshotStore},
+    snapshot,
+    snapshot::{Snapshot, SnapshotStore},
     store::{EventFilter, EventStore},
     subscription::{Checkpointed, Delivery, SubscribableStore},
 };
@@ -528,7 +529,7 @@ async fn projection_snapshot_does_not_skip_in_flight_event() {
 
     // The committed write is visible even though it is not settled yet...
     let seen: Seen = repo
-        .load_projection_with_snapshot(&(), &snapshots, SnapshotPolicy::Always)
+        .load_projection_with_snapshot(&(), &snapshots, snapshot::Policy::Always)
         .await
         .unwrap();
     assert_eq!(seen.0, ["settled", "fast"]);
@@ -540,7 +541,7 @@ async fn projection_snapshot_does_not_skip_in_flight_event() {
 
     slow.commit().await.unwrap();
     let seen: Seen = repo
-        .load_projection_with_snapshot(&(), &snapshots, SnapshotPolicy::Always)
+        .load_projection_with_snapshot(&(), &snapshots, snapshot::Policy::Always)
         .await
         .unwrap();
     assert_eq!(seen.0, ["settled", "slow", "fast"]);

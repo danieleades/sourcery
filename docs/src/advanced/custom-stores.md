@@ -46,10 +46,9 @@ use std::future::Future;
 use nonempty::NonEmpty;
 use sourcery::event::{DomainEvent, EventKind};
 use sourcery::store::{
-    CommitError, Committed, EventFilter, EventStore,
+    CommitError, Committed, ConcurrencyConflict, EventFilter, EventStore,
     OptimisticCommitError, StoredEvent,
 };
-use sourcery::ConcurrencyConflict;
 
 pub struct PostgresEventStore {
     pool: sqlx::PgPool,

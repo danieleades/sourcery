@@ -4,27 +4,17 @@
 #[cfg(feature = "test-util")]
 pub use sourcery_core::test;
 pub use sourcery_core::{
-    aggregate,
     aggregate::{Aggregate, Apply, Create, Created, Handle, HandleCreate},
-    concurrency::ConcurrencyConflict,
     event,
-    event::{DomainEvent, EventDecodeError, ProjectionEvent},
-    key,
+    event::DomainEvent,
     key::StorageKey,
     projection,
     projection::{ApplyProjection, EventContext, Filters, Projection},
     reactor,
-    reactor::{
-        React, ReactError, ReactFilters, Reactor, ReactorBuilder, ReactorError, ReactorHandle,
-        RetryPolicy,
-    },
+    reactor::{React, ReactError, ReactFilters, Reactor},
     repository,
-    repository::{Repository, SnapshotRepository},
+    repository::Repository,
     subscription,
-    subscription::{
-        AwaitError, Checkpointed, CheckpointedEvents, ConsistencyToken, Delivery, RunnerError,
-        SubscribableStore, Subscription, SubscriptionBuilder, SubscriptionHandle,
-    },
 };
 // Re-export proc macro derives so consumers only depend on `sourcery`.
 pub use sourcery_macros::{Aggregate, DomainEvent, Projection};
@@ -36,7 +26,10 @@ pub mod store {
     // Most users should interact with the Repository API instead.
     #[doc(hidden)]
     pub use sourcery_core::store::{CommitError, Committed, OptimisticCommitError};
-    pub use sourcery_core::store::{EventFilter, EventStore, NonEmpty, StoredEvent};
+    pub use sourcery_core::{
+        concurrency::ConcurrencyConflict,
+        store::{EventFilter, EventStore, NonEmpty, StoredEvent},
+    };
 
     #[cfg(feature = "postgres")]
     #[cfg_attr(docsrs, doc(cfg(feature = "postgres")))]
@@ -53,9 +46,7 @@ pub mod store {
 /// Snapshot interfaces and built-in snapshot store implementations.
 pub mod snapshot {
 
-    pub use sourcery_core::snapshot::{
-        NoSnapshots, Snapshot, SnapshotPolicy, SnapshotStore, inmemory,
-    };
+    pub use sourcery_core::snapshot::{NoSnapshots, Policy, Snapshot, SnapshotStore, inmemory};
 
     #[cfg(feature = "postgres")]
     #[cfg_attr(docsrs, doc(cfg(feature = "postgres")))]

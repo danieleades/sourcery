@@ -371,7 +371,7 @@ where
 /// including `()` for singletons.
 ///
 /// Pass it to
-/// [`SubscriptionBuilder::with_snapshots`](sourcery_core::subscription::SubscriptionBuilder::with_snapshots)
+/// [`subscription::Builder::with_snapshots`](sourcery_core::subscription::Builder::with_snapshots)
 /// to make a subscription resumable across restarts.
 #[derive(Clone)]
 pub struct CheckpointStore {

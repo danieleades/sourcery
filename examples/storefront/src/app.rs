@@ -8,6 +8,7 @@
 use sourcery::{
     Repository,
     repository::SnapshotRepository,
+    snapshot,
     store::{EventStore, inmemory},
 };
 
@@ -22,7 +23,7 @@ pub type AppStore = inmemory::Store<String, RequestContext>;
 pub type AppError = <AppStore as EventStore>::Error;
 
 /// Snapshot store for aggregate state (positions are `u64` in memory).
-pub type AppSnapshots = sourcery::snapshot::inmemory::Store<u64>;
+pub type AppSnapshots = snapshot::inmemory::Store<u64>;
 
 /// The application repository: optimistic concurrency, snapshot-backed.
 pub type AppRepo = SnapshotRepository<AppStore, AppSnapshots>;
@@ -30,8 +31,6 @@ pub type AppRepo = SnapshotRepository<AppStore, AppSnapshots>;
 /// Build a fresh repository over an empty store.
 #[must_use]
 pub fn build_repo() -> AppRepo {
-    Repository::new(AppStore::new()).with_snapshots(
-        AppSnapshots::new(),
-        sourcery::snapshot::SnapshotPolicy::Every(50),
-    )
+    Repository::new(AppStore::new())
+        .with_snapshots(AppSnapshots::new(), snapshot::Policy::Every(50))
 }

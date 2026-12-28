@@ -39,15 +39,15 @@ use std::{future::Future, marker::PhantomData, pin::Pin};
 
 use futures_core::Stream;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use thiserror::Error;
 use tokio::{sync::watch, task::JoinHandle};
 use tokio_stream::{StreamExt, wrappers::WatchStream};
 
 use crate::{
-    event::EventDecodeError,
+    event,
     projection::{EventHandler, Projection, Routes},
     repository::Snapshots,
-    snapshot::{Snapshot, SnapshotPolicy, SnapshotStore},
+    snapshot,
+    snapshot::{Snapshot, SnapshotStore},
     store::{EventFilter, EventStore, StoredEvent},
 };
 
@@ -153,8 +153,8 @@ impl<C> ConsistencyToken<C> {
 
 /// Error returned by [`Subscription::wait_for`] when the requested checkpoint
 /// cannot be awaited.
-#[derive(Debug, Error)]
-pub enum AwaitError {
+#[derive(Debug, thiserror::Error)]
+pub enum WaitError {
     /// The subscription stopped (gracefully or due to a failure) before
     /// processing up to the requested checkpoint.
     ///
@@ -272,8 +272,8 @@ pub trait SubscribableStore: EventStore {
 // ANCHOR_END: subscribable_store_trait
 
 /// Errors that can occur in the shared subscription/reactor runner lifecycle.
-#[derive(Debug, Error)]
-pub enum RunnerError<StoreError>
+#[derive(Debug, thiserror::Error)]
+pub enum Error<StoreError>
 where
     StoreError: std::error::Error + 'static,
 {
@@ -282,7 +282,7 @@ where
     Store(#[source] StoreError),
     /// An event could not be decoded.
     #[error("failed to decode event: {0}")]
-    EventDecode(#[source] EventDecodeError<StoreError>),
+    EventDecode(#[source] event::DecodeError<StoreError>),
     /// The subscription ended before completing catch-up.
     #[error("subscription ended before catch-up completed")]
     CatchupInterrupted,
@@ -297,10 +297,10 @@ where
 /// graceful shutdown and to observe task errors.
 ///
 /// [`stop()`]: SubscriptionHandle::stop
-pub struct SubscriptionHandle<StoreError, TaskError = RunnerError<StoreError>>
+pub struct SubscriptionHandle<StoreError, TaskError = Error<StoreError>>
 where
     StoreError: std::error::Error + 'static,
-    TaskError: From<RunnerError<StoreError>>,
+    TaskError: From<Error<StoreError>>,
 {
     stop_tx: Option<tokio::sync::oneshot::Sender<()>>,
     task: Option<JoinHandle<Result<(), TaskError>>>,
@@ -310,7 +310,7 @@ where
 impl<StoreError, TaskError> SubscriptionHandle<StoreError, TaskError>
 where
     StoreError: std::error::Error + 'static,
-    TaskError: From<RunnerError<StoreError>>,
+    TaskError: From<Error<StoreError>>,
 {
     pub(crate) fn new(
         stop_tx: tokio::sync::oneshot::Sender<()>,
@@ -339,7 +339,7 @@ where
         if let Some(task) = self.task.take() {
             return task
                 .await
-                .map_err(|_| TaskError::from(RunnerError::TaskPanicked))?;
+                .map_err(|_| TaskError::from(Error::TaskPanicked))?;
         }
 
         Ok(())
@@ -355,7 +355,7 @@ where
 impl<StoreError, TaskError> Drop for SubscriptionHandle<StoreError, TaskError>
 where
     StoreError: std::error::Error + 'static,
-    TaskError: From<RunnerError<StoreError>>,
+    TaskError: From<Error<StoreError>>,
 {
     fn drop(&mut self) {
         if self.is_running() {
@@ -403,7 +403,7 @@ where
     /// # Errors
     ///
     /// Returns the subscription's error if it failed before being stopped.
-    pub async fn stop(self) -> Result<(), RunnerError<StoreError>>
+    pub async fn stop(self) -> Result<(), Error<StoreError>>
     where
         P: Send + Sync,
         Cp: Send + Sync,
@@ -482,9 +482,9 @@ where
     ///
     /// # Errors
     ///
-    /// Returns [`AwaitError::SubscriptionStopped`] if the runtime stops before
+    /// Returns [`WaitError::SubscriptionStopped`] if the runtime stops before
     /// reaching the requested token.
-    pub async fn read_after(&self, token: Option<ConsistencyToken<Cp>>) -> Result<P, AwaitError>
+    pub async fn read_after(&self, token: Option<ConsistencyToken<Cp>>) -> Result<P, WaitError>
     where
         P: Clone + Send + Sync,
         Cp: PartialOrd + Send + Sync,
@@ -513,10 +513,10 @@ where
     ///
     /// # Errors
     ///
-    /// Returns [`AwaitError::SubscriptionStopped`] if the runtime stops before
+    /// Returns [`WaitError::SubscriptionStopped`] if the runtime stops before
     /// reaching `token`. Call [`stop`](Self::stop) afterwards to surface the
     /// underlying failure, if any.
-    pub async fn wait_for(&self, token: ConsistencyToken<Cp>) -> Result<(), AwaitError>
+    pub async fn wait_for(&self, token: ConsistencyToken<Cp>) -> Result<(), WaitError>
     where
         P: Send + Sync,
         Cp: PartialOrd + Send + Sync,
@@ -528,7 +528,7 @@ where
             .wait_for(|processed| processed.as_ref().is_some_and(|cp| cp >= target))
             .await
             .map(|_| ())
-            .map_err(|_| AwaitError::SubscriptionStopped)
+            .map_err(|_| WaitError::SubscriptionStopped)
     }
 }
 
@@ -538,8 +538,8 @@ where
 /// processing events and obtain a stream of projection updates.
 ///
 /// [`Repository::subscribe()`]: crate::repository::Repository::subscribe
-/// [`start()`]: SubscriptionBuilder::start
-pub struct SubscriptionBuilder<S, P, SS>
+/// [`start()`]: Builder::start
+pub struct Builder<S, P, SS>
 where
     S: EventStore,
     P: Projection,
@@ -549,7 +549,7 @@ where
     instance_id: P::InstanceId,
 }
 
-impl<S, P, SS> SubscriptionBuilder<S, P, SS>
+impl<S, P, SS> Builder<S, P, SS>
 where
     S: SubscribableStore + Clone + Send + Sync + 'static,
     S::Data: Send,
@@ -581,15 +581,11 @@ where
     /// so, for a faster restart.
     ///
     /// The store is keyed by `P::InstanceId`.
-    pub fn with_snapshots<SS2>(
-        self,
-        store: SS2,
-        policy: SnapshotPolicy,
-    ) -> SubscriptionBuilder<S, P, SS2>
+    pub fn with_snapshots<SS2>(self, store: SS2, policy: snapshot::Policy) -> Builder<S, P, SS2>
     where
         SS2: SnapshotStore<P::InstanceId, Position = S::Checkpoint>,
     {
-        SubscriptionBuilder {
+        Builder {
             store: self.store,
             snapshots: Snapshots::new(store, policy),
             instance_id: self.instance_id,
@@ -615,9 +611,7 @@ where
     ///
     /// `P` must implement [`Clone`] because each stream item yields an owned
     /// snapshot of the projection state.
-    pub async fn start(
-        self,
-    ) -> Result<Subscription<P, S::Checkpoint, S::Error>, RunnerError<S::Error>>
+    pub async fn start(self) -> Result<Subscription<P, S::Checkpoint, S::Error>, Error<S::Error>>
     where
         P: Clone,
     {
@@ -648,7 +642,7 @@ where
         let catchup_target = store
             .current_checkpoint(&event_filters)
             .await
-            .map_err(RunnerError::Store)?;
+            .map_err(Error::Store)?;
 
         let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
         let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
@@ -694,9 +688,9 @@ where
                 },
             }),
             Err(_) => match task.await {
-                Ok(Ok(())) => Err(RunnerError::CatchupInterrupted),
+                Ok(Ok(())) => Err(Error::CatchupInterrupted),
                 Ok(Err(error)) => Err(error),
-                Err(_) => Err(RunnerError::TaskPanicked),
+                Err(_) => Err(Error::TaskPanicked),
             },
         }
     }
@@ -716,7 +710,7 @@ where
     S: SubscribableStore,
 {
     /// Error surfaced by this consumer.
-    type Error: From<RunnerError<S::Error>> + Send + 'static;
+    type Error: From<Error<S::Error>> + Send + 'static;
 
     /// Handle one already-deduplicated matching event.
     fn on_event<'a>(
@@ -815,7 +809,7 @@ where
         stop_rx: &mut tokio::sync::oneshot::Receiver<()>,
         ready_tx: &mut Option<tokio::sync::oneshot::Sender<()>>,
     ) -> Result<RunEventOutcome, Strategy::Error> {
-        let checkpoint = match result.map_err(RunnerError::Store)? {
+        let checkpoint = match result.map_err(Error::Store)? {
             Delivery::Frontier(frontier) => {
                 // No event: advance global progress only.
                 advance_observed(&mut self.observed, &self.progress_tx, frontier);
@@ -889,7 +883,7 @@ where
     P::Metadata: Send,
     SS: SnapshotStore<P::InstanceId, Position = S::Checkpoint> + Send + Sync + 'static,
 {
-    type Error = RunnerError<S::Error>;
+    type Error = Error<S::Error>;
 
     fn on_event<'a>(
         &'a mut self,
@@ -998,37 +992,37 @@ where
 }
 
 /// Apply one decoded handler closure and normalise its error into
-/// [`RunnerError`].
+/// [`Error`].
 fn apply_handler<P, S>(
     handler: &crate::projection::EventHandler<P, S>,
     projection: &mut P,
     stored: &StoredEvent<S::Id, S::Position, S::Data, S::Metadata>,
     store: &S,
-) -> Result<(), RunnerError<S::Error>>
+) -> Result<(), Error<S::Error>>
 where
     P: Projection<Id = S::Id, Metadata = S::Metadata>,
     S: EventStore,
 {
     (handler)(projection, stored, store)
-        .map_err(|error| RunnerError::EventDecode(error.into_decode_error()))
+        .map_err(|error| Error::EventDecode(error.into_decode_error()))
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{error::Error, io};
+    use std::{error::Error as _, io};
 
     use super::*;
 
     #[test]
     fn runner_error_store_displays() {
-        let err: RunnerError<io::Error> = RunnerError::Store(io::Error::other("test"));
+        let err: Error<io::Error> = Error::Store(io::Error::other("test"));
         assert!(err.to_string().contains("store error"));
         assert!(err.source().is_some());
     }
 
     #[test]
     fn runner_error_task_panicked_displays() {
-        let err: RunnerError<io::Error> = RunnerError::TaskPanicked;
+        let err: Error<io::Error> = Error::TaskPanicked;
         assert!(err.to_string().contains("panicked"));
     }
 
@@ -1044,21 +1038,21 @@ mod tests {
 
     #[test]
     fn runner_error_event_decode_has_source() {
-        let inner = crate::event::EventDecodeError::Store(io::Error::other("bad bytes"));
-        let err: RunnerError<io::Error> = RunnerError::EventDecode(inner);
+        let inner = crate::event::DecodeError::Store(io::Error::other("bad bytes"));
+        let err: Error<io::Error> = Error::EventDecode(inner);
         assert!(err.to_string().contains("decode event"));
         assert!(err.source().is_some());
     }
 
     #[test]
     fn runner_error_catchup_interrupted_displays() {
-        let err: RunnerError<io::Error> = RunnerError::CatchupInterrupted;
+        let err: Error<io::Error> = Error::CatchupInterrupted;
         assert!(err.to_string().contains("catch-up"));
     }
 
     #[test]
     fn await_error_subscription_stopped_displays() {
-        let err = AwaitError::SubscriptionStopped;
+        let err = WaitError::SubscriptionStopped;
         assert!(err.to_string().contains("stopped"));
     }
 }

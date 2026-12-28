@@ -39,19 +39,24 @@ use thiserror::Error;
 use crate::{
     aggregate::{Aggregate, Created, Handle, HandleCreate},
     concurrency::ConcurrencyConflict,
+    event,
     event::{EventKind, ProjectionEvent},
     key::StorageKey,
-    projection::{EventHandler, Projection, ProjectionError, Routes},
-    reactor::{Reactor, ReactorBuilder},
-    snapshot::{NoSnapshots, Snapshot, SnapshotPolicy, SnapshotStore},
+    projection,
+    projection::{EventHandler, Projection, Routes},
+    reactor,
+    reactor::Reactor,
+    snapshot,
+    snapshot::{NoSnapshots, Snapshot, SnapshotStore},
     store::{EventFilter, EventStore, OptimisticCommitError, StoredEvent, StoredEvents},
-    subscription::{CheckpointedEvents, ConsistencyToken, SubscribableStore, SubscriptionBuilder},
+    subscription,
+    subscription::{CheckpointedEvents, ConsistencyToken, SubscribableStore},
 };
 
 /// Internal alias for aggregate load/replay failures.
-type LoadError<S> = ProjectionError<<S as EventStore>::Error>;
+type LoadError<S> = projection::Error<<S as EventStore>::Error>;
 /// Internal alias for store-backed event decode failures.
-type EventDecodeError<S> = crate::event::EventDecodeError<<S as EventStore>::Error>;
+type DecodeError<S> = event::DecodeError<<S as EventStore>::Error>;
 /// Internal representation of a rebuilt aggregate and its latest position.
 type RebuiltAggregate<A, S> = Option<(A, <S as EventStore>::Position)>;
 
@@ -85,7 +90,7 @@ where
     #[error(transparent)]
     Concurrency(ConcurrencyConflict<Position>),
     #[error("failed to rebuild aggregate state: {0}")]
-    Projection(#[source] ProjectionError<StoreError>),
+    Projection(#[source] projection::Error<StoreError>),
     #[error("failed to persist events: {0}")]
     Store(#[source] StoreError),
 }
@@ -153,7 +158,7 @@ fn apply_stored_events<A, S>(
     aggregate: &mut A,
     store: &S,
     events: &StoredEvents<S::Id, S::Position, S::Data, S::Metadata>,
-) -> Result<Option<S::Position>, crate::event::EventDecodeError<S::Error>>
+) -> Result<Option<S::Position>, DecodeError<S>>
 where
     S: EventStore,
     S::Position: Clone,
@@ -178,7 +183,7 @@ where
 fn create_from_stored_events<A, S>(
     store: &S,
     events: &StoredEvents<S::Id, S::Position, S::Data, S::Metadata>,
-) -> Result<RebuiltAggregate<A, S>, EventDecodeError<S>>
+) -> Result<RebuiltAggregate<A, S>, DecodeError<S>>
 where
     A: Aggregate,
     A::CreationEvent: ProjectionEvent,
@@ -227,7 +232,7 @@ fn replay_projection_events<'a, P, S>(
     events: impl IntoIterator<Item = &'a StoredEvent<S::Id, S::Position, S::Data, S::Metadata>>,
     routes: &Routes<S, EventHandler<P, S>>,
     store: &S,
-) -> Result<(), ProjectionError<S::Error>>
+) -> Result<(), projection::Error<S::Error>>
 where
     S: EventStore + 'a,
     P: Projection<Id = S::Id, Metadata = S::Metadata>,
@@ -235,7 +240,7 @@ where
     for stored in events {
         for handler in routes.handlers_for(stored) {
             (handler)(projection, stored, store)
-                .map_err(|error| ProjectionError::EventDecode(error.into_decode_error()))?;
+                .map_err(|error| projection::Error::EventDecode(error.into_decode_error()))?;
         }
     }
 
@@ -253,23 +258,23 @@ where
 ///
 /// ```ignore
 /// let repo = Repository::new(store)
-///     .with_snapshots(snapshot_store, SnapshotPolicy::Every(100));
+///     .with_snapshots(snapshot_store, snapshot::Policy::Every(100));
 /// ```
 #[derive(Clone)]
 pub struct Snapshots<SS> {
     pub(crate) store: SS,
-    pub(crate) policy: SnapshotPolicy,
+    pub(crate) policy: snapshot::Policy,
 }
 
 impl<Pos> Snapshots<NoSnapshots<Pos>> {
     /// Neither load nor save anything.
     pub(crate) const fn disabled() -> Self {
-        Self::new(NoSnapshots::new(), SnapshotPolicy::Never)
+        Self::new(NoSnapshots::new(), snapshot::Policy::Never)
     }
 }
 
 impl<SS> Snapshots<SS> {
-    pub(crate) const fn new(store: SS, policy: SnapshotPolicy) -> Self {
+    pub(crate) const fn new(store: SS, policy: snapshot::Policy) -> Self {
         Self { store, policy }
     }
 
@@ -358,7 +363,7 @@ where
 ///
 /// ```ignore
 /// let repo: SnapshotRepository<_, _> = Repository::new(store)
-///     .with_snapshots(snapshot::inmemory::Store::new(), SnapshotPolicy::Every(100));
+///     .with_snapshots(snapshot::inmemory::Store::new(), snapshot::Policy::Every(100));
 /// ```
 pub type SnapshotRepository<S, SS> = Repository<S, Snapshots<SS>>;
 
@@ -389,7 +394,7 @@ pub type SnapshotRepository<S, SS> = Repository<S, Snapshots<SS>>;
 /// let report = repo.load_projection::<InventoryReport>(&()).await?;
 ///
 /// // Enable snapshots for faster loading
-/// let repo_with_snaps = repo.with_snapshots(snapshot_store, SnapshotPolicy::Every(100));
+/// let repo_with_snaps = repo.with_snapshots(snapshot_store, snapshot::Policy::Every(100));
 /// ```
 ///
 /// # Concurrency
@@ -460,7 +465,7 @@ where
     pub fn with_snapshots<SS>(
         self,
         store: SS,
-        policy: SnapshotPolicy,
+        policy: snapshot::Policy,
     ) -> Repository<S, Snapshots<SS>>
     where
         SS: SnapshotStore<S::Id, Position = S::Position>,
@@ -479,8 +484,8 @@ where
     ///
     /// # Errors
     ///
-    /// Returns [`ProjectionError`] when the store fails to load events or when
-    /// an event cannot be deserialised.
+    /// Returns [`projection::Error`] when the store fails to load events or
+    /// when an event cannot be deserialised.
     #[tracing::instrument(
         skip(self, instance_id),
         fields(
@@ -490,7 +495,7 @@ where
     pub async fn load_projection<P>(
         &self,
         instance_id: &P::InstanceId,
-    ) -> Result<P, ProjectionError<S::Error>>
+    ) -> Result<P, projection::Error<S::Error>>
     where
         P: Projection<Id = S::Id, Metadata = S::Metadata>,
         P::InstanceId: Send + Sync,
@@ -505,7 +510,7 @@ where
             .store
             .load_events(&event_filters)
             .await
-            .map_err(ProjectionError::Store)?;
+            .map_err(projection::Error::Store)?;
 
         let mut projection = P::init(instance_id);
         let event_count = events.len();
@@ -527,7 +532,7 @@ where
     ///
     /// # Errors
     ///
-    /// Returns [`ProjectionError`] if the store fails to load events or if an
+    /// Returns [`projection::Error`] if the store fails to load events or if an
     /// event cannot be decoded into the aggregate's event sum type.
     pub async fn load<A>(&self, id: &A::Id) -> Result<Option<A>, LoadError<S>>
     where
@@ -565,7 +570,7 @@ where
             .store
             .load_events(&filters)
             .await
-            .map_err(ProjectionError::Store)?;
+            .map_err(projection::Error::Store)?;
 
         if let Some(Snapshot {
             data: mut agg,
@@ -574,7 +579,7 @@ where
         {
             // Resume from snapshot; apply subsequent events.
             let last_event_pos = apply_stored_events::<A, S>(&mut agg, &self.store, &events)
-                .map_err(ProjectionError::EventDecode)?;
+                .map_err(projection::Error::EventDecode)?;
             let version = last_event_pos.or(Some(position));
             return Ok(Some(LoadedAggregate {
                 aggregate: agg,
@@ -585,7 +590,7 @@ where
 
         // No snapshot — build from events using create().
         match create_from_stored_events::<A, S>(&self.store, &events)
-            .map_err(ProjectionError::EventDecode)?
+            .map_err(projection::Error::EventDecode)?
         {
             None => Ok(None),
             Some((agg, pos)) => Ok(Some(LoadedAggregate {
@@ -893,7 +898,7 @@ where
     /// The projection snapshot store is supplied explicitly and is independent
     /// of any aggregate snapshot store configured via
     /// [`with_snapshots`](Self::with_snapshots) — mirroring
-    /// [`SubscriptionBuilder::with_snapshots`], which also
+    /// [`subscription::Builder::with_snapshots`], which also
     /// takes its store as an argument. Because projection snapshots are keyed
     /// by `P::InstanceId` (which differs per projection), passing the store
     /// per call is what lets one repository snapshot several projections of
@@ -902,8 +907,8 @@ where
     ///
     /// # Errors
     ///
-    /// Returns [`ProjectionError`] when the store fails to load events or when
-    /// an event cannot be deserialised.
+    /// Returns [`projection::Error`] when the store fails to load events or
+    /// when an event cannot be deserialised.
     #[tracing::instrument(
         skip(self, instance_id, snapshots),
         fields(
@@ -914,8 +919,8 @@ where
         &self,
         instance_id: &P::InstanceId,
         snapshots: &PS,
-        policy: SnapshotPolicy,
-    ) -> Result<P, ProjectionError<S::Error>>
+        policy: snapshot::Policy,
+    ) -> Result<P, projection::Error<S::Error>>
     where
         P: Projection<Id = S::Id, Metadata = S::Metadata> + Serialize + DeserializeOwned + Sync,
         P::InstanceId: Send + Sync,
@@ -934,7 +939,7 @@ where
             .store
             .load_checkpointed(&event_filters, checkpoint.as_ref())
             .await
-            .map_err(ProjectionError::Store)?;
+            .map_err(projection::Error::Store)?;
 
         let events = settled.iter().map(|delivery| &delivery.event);
         replay_projection_events(&mut projection, events, &routes, &self.store)?;
@@ -975,14 +980,14 @@ where
 {
     /// Start a continuous subscription for a projection.
     ///
-    /// Returns a [`SubscriptionBuilder`] for starting a stream of projection
+    /// Returns a [`subscription::Builder`] for starting a stream of projection
     /// updates. The subscription replays historical events first (catch-up
     /// phase), then processes live events as they are committed.
     ///
     /// Subscription snapshots are disabled. Use [`with_snapshots()`]
     /// to provide a snapshot store for the subscription.
     ///
-    /// [`with_snapshots()`]: SubscriptionBuilder::with_snapshots
+    /// [`with_snapshots()`]: subscription::Builder::with_snapshots
     ///
     /// # Example
     ///
@@ -1005,7 +1010,7 @@ where
     pub fn subscribe<P>(
         &self,
         instance_id: P::InstanceId,
-    ) -> SubscriptionBuilder<S, P, NoSnapshots<S::Checkpoint>>
+    ) -> subscription::Builder<S, P, NoSnapshots<S::Checkpoint>>
     where
         S: SubscribableStore + Clone + 'static,
         P: Projection<Id = S::Id, Metadata = S::Metadata>
@@ -1017,19 +1022,19 @@ where
         P::InstanceId: Clone + Send + Sync + 'static,
         P::Metadata: Send,
     {
-        SubscriptionBuilder::new(self.store.clone(), Snapshots::disabled(), instance_id)
+        subscription::Builder::new(self.store.clone(), Snapshots::disabled(), instance_id)
     }
 
     /// Start a write-side reactor over a checkpointed event stream.
     ///
     /// Checkpoint persistence is disabled by default. Call
-    /// [`ReactorBuilder::with_checkpoints`] to resume after restart.
-    pub fn react<R>(&self, reactor: R) -> ReactorBuilder<S, R, NoSnapshots<S::Checkpoint>>
+    /// [`reactor::Builder::with_checkpoints`] to resume after restart.
+    pub fn react<R>(&self, reactor: R) -> reactor::Builder<S, R, NoSnapshots<S::Checkpoint>>
     where
         S: SubscribableStore + Clone + 'static,
         R: Reactor<Id = S::Id, Metadata = S::Metadata>,
     {
-        ReactorBuilder::new(self.store.clone(), reactor, Snapshots::disabled())
+        reactor::Builder::new(self.store.clone(), reactor, Snapshots::disabled())
     }
 
     /// Execute a command against an existing aggregate stream and return an
@@ -1343,7 +1348,7 @@ mod tests {
     #[test]
     fn command_error_projection_has_source() {
         let error: CommandError<io::Error, u64, io::Error> = CommandError::Projection(
-            crate::projection::ProjectionError::Store(io::Error::other("store error")),
+            crate::projection::Error::Store(io::Error::other("store error")),
         );
         assert!(error.to_string().contains("rebuild aggregate"));
         assert!(error.source().is_some());

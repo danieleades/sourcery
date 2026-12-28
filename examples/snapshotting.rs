@@ -18,8 +18,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use sourcery::{
     Aggregate, Apply, ApplyProjection, Create, Created, DomainEvent, EventContext, Handle,
-    HandleCreate, Repository,
-    snapshot::{SnapshotPolicy, inmemory::Store as InMemorySnapshotStore},
+    HandleCreate, Repository, snapshot, snapshot::inmemory::Store as InMemorySnapshotStore,
     store::inmemory,
 };
 use thiserror::Error;
@@ -299,8 +298,10 @@ async fn run_always_snapshot_policy() -> ExampleResult {
     println!("2. Repository with always-snapshot policy");
 
     let event_store = inmemory::Store::new();
-    let repo = Repository::new(event_store)
-        .with_snapshots(InMemorySnapshotStore::<u64>::new(), SnapshotPolicy::Always);
+    let repo = Repository::new(event_store).with_snapshots(
+        InMemorySnapshotStore::<u64>::new(),
+        snapshot::Policy::Always,
+    );
     let customer_id = "CUST-002".to_string();
 
     for i in 1..=5 {
@@ -347,7 +348,7 @@ async fn run_every_n_snapshot_policy() -> ExampleResult {
     let event_store = inmemory::Store::new();
     let repo = Repository::new(event_store).with_snapshots(
         InMemorySnapshotStore::<u64>::new(),
-        SnapshotPolicy::Every(5),
+        snapshot::Policy::Every(5),
     );
     let customer_id = "CUST-003".to_string();
 
@@ -398,7 +399,7 @@ async fn run_snapshot_restoration() -> ExampleResult {
     let event_store = inmemory::Store::new();
     let repo = Repository::new(event_store).with_snapshots(
         InMemorySnapshotStore::<u64>::new(),
-        SnapshotPolicy::Every(3),
+        snapshot::Policy::Every(3),
     );
     let customer_id = "CUST-004".to_string();
 
@@ -459,7 +460,7 @@ async fn run_never_snapshot_policy() -> ExampleResult {
 
     let event_store = inmemory::Store::new();
     let repo = Repository::new(event_store)
-        .with_snapshots(InMemorySnapshotStore::<u64>::new(), SnapshotPolicy::Never);
+        .with_snapshots(InMemorySnapshotStore::<u64>::new(), snapshot::Policy::Never);
     let customer_id = "CUST-005".to_string();
 
     for i in 1..=3 {
@@ -541,7 +542,7 @@ async fn run_projection_snapshotting() -> ExampleResult {
     .await?;
 
     let projection: LoyaltySummary = repo
-        .load_projection_with_snapshot(&instance_id, &snapshot_store, SnapshotPolicy::Every(2))
+        .load_projection_with_snapshot(&instance_id, &snapshot_store, snapshot::Policy::Every(2))
         .await?;
 
     println!(

@@ -11,14 +11,15 @@ use std::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value as JsonValue;
 use sourcery::{
-    Aggregate, Apply, ApplyProjection, ConcurrencyConflict, Create, Created, DomainEvent,
-    EventContext, Filters, Handle, HandleCreate, Projection, Repository, StorageKey,
+    Aggregate, Apply, ApplyProjection, Create, Created, DomainEvent, EventContext, Filters, Handle,
+    HandleCreate, Projection, Repository, StorageKey,
     event::EventKind,
     repository::CommandError,
-    snapshot::{Snapshot, SnapshotPolicy, SnapshotStore, inmemory::Store as InMemorySnapshotStore},
+    snapshot,
+    snapshot::{Snapshot, SnapshotStore, inmemory::Store as InMemorySnapshotStore},
     store::{
-        CommitError, Committed, EventFilter, EventStore, NonEmpty, OptimisticCommitError,
-        StoredEvent, inmemory,
+        CommitError, Committed, ConcurrencyConflict, EventFilter, EventStore, NonEmpty,
+        OptimisticCommitError, StoredEvent, inmemory,
     },
     test::RepositoryTestExt,
 };
@@ -513,7 +514,7 @@ impl SabotageStore {
 impl EventStore for SabotageStore {
     type Checkpoint = u64;
     type Data = JsonValue;
-    type Error = inmemory::InMemoryError;
+    type Error = inmemory::Error;
     type Id = String;
     type Metadata = ();
     type Position = u64;
@@ -521,7 +522,7 @@ impl EventStore for SabotageStore {
     fn decode_event<E>(
         &self,
         stored: &StoredEvent<String, u64, JsonValue, ()>,
-    ) -> Result<E, inmemory::InMemoryError>
+    ) -> Result<E, inmemory::Error>
     where
         E: DomainEvent + DeserializeOwned,
     {
@@ -532,7 +533,7 @@ impl EventStore for SabotageStore {
         &'a self,
         aggregate_kind: &'a str,
         aggregate_id: &'a String,
-    ) -> impl Future<Output = Result<Option<u64>, inmemory::InMemoryError>> + Send + 'a {
+    ) -> impl Future<Output = Result<Option<u64>, inmemory::Error>> + Send + 'a {
         self.inner.stream_version(aggregate_kind, aggregate_id)
     }
 
@@ -542,9 +543,7 @@ impl EventStore for SabotageStore {
         aggregate_id: &'a String,
         events: NonEmpty<E>,
         _metadata: &'a (),
-    ) -> impl Future<Output = Result<Committed<u64, u64>, CommitError<inmemory::InMemoryError>>>
-    + Send
-    + 'a
+    ) -> impl Future<Output = Result<Committed<u64, u64>, CommitError<inmemory::Error>>> + Send + 'a
     where
         E: EventKind + Serialize + Send + Sync + 'a,
         (): Clone,
@@ -561,7 +560,7 @@ impl EventStore for SabotageStore {
         events: NonEmpty<E>,
         _metadata: &'a (),
     ) -> impl Future<
-        Output = Result<Committed<u64, u64>, OptimisticCommitError<u64, inmemory::InMemoryError>>,
+        Output = Result<Committed<u64, u64>, OptimisticCommitError<u64, inmemory::Error>>,
     > + Send
     + 'a
     where
@@ -597,9 +596,8 @@ impl EventStore for SabotageStore {
     fn load_events<'a>(
         &'a self,
         filters: &'a [EventFilter<String, u64>],
-    ) -> impl Future<
-        Output = Result<Vec<StoredEvent<String, u64, JsonValue, ()>>, inmemory::InMemoryError>,
-    > + Send
+    ) -> impl Future<Output = Result<Vec<StoredEvent<String, u64, JsonValue, ()>>, inmemory::Error>>
+    + Send
     + 'a {
         self.inner.load_events(filters)
     }
@@ -774,7 +772,7 @@ async fn scoped_projection_over_newtype_keyed_aggregate() {
 async fn per_aggregate_ids_share_snapshot_store() {
     let store = inmemory::Store::<String, ()>::new();
     let snapshots = InMemorySnapshotStore::<u64>::new();
-    let repo = Repository::new(store).with_snapshots(snapshots, SnapshotPolicy::Always);
+    let repo = Repository::new(store).with_snapshots(snapshots, snapshot::Policy::Always);
 
     let product_id = ProductId("42".to_string());
     let order_id = OrderId(42);
@@ -850,7 +848,7 @@ async fn per_aggregate_ids_share_snapshot_store() {
 async fn saves_snapshot_and_exposes_snapshot_store() {
     let store = inmemory::Store::new();
     let snapshots = InMemorySnapshotStore::<u64>::new();
-    let repo = Repository::new(store).with_snapshots(snapshots, SnapshotPolicy::Always);
+    let repo = Repository::new(store).with_snapshots(snapshots, snapshot::Policy::Always);
 
     let id = "c1".to_string();
     repo.create::<Counter, AddValue>(&id, &AddValue { amount: 5 }, &())
@@ -869,7 +867,7 @@ async fn saves_snapshot_and_exposes_snapshot_store() {
 async fn no_events_does_not_persist_or_snapshot() {
     let store = inmemory::Store::new();
     let snapshots = InMemorySnapshotStore::<u64>::new();
-    let repo = Repository::new(store).with_snapshots(snapshots, SnapshotPolicy::Always);
+    let repo = Repository::new(store).with_snapshots(snapshots, snapshot::Policy::Always);
 
     let id = "c1".to_string();
     repo.create::<Counter, AddValue>(&id, &AddValue { amount: 1 }, &())
@@ -895,7 +893,7 @@ async fn no_events_does_not_persist_or_snapshot() {
 async fn snapshot_load_failure_falls_back_to_full_replay() {
     let store = inmemory::Store::new();
     let repo =
-        Repository::new(store).with_snapshots(FailingLoadSnapshotStore, SnapshotPolicy::Always);
+        Repository::new(store).with_snapshots(FailingLoadSnapshotStore, snapshot::Policy::Always);
 
     let id = "c1".to_string();
     repo.create::<Counter, AddValue>(&id, &AddValue { amount: 10 }, &())
@@ -910,7 +908,8 @@ async fn snapshot_load_failure_falls_back_to_full_replay() {
 #[tokio::test]
 async fn corrupt_snapshot_ignores_error() {
     let store = inmemory::Store::new();
-    let repo = Repository::new(store).with_snapshots(CorruptSnapshotStore, SnapshotPolicy::Always);
+    let repo =
+        Repository::new(store).with_snapshots(CorruptSnapshotStore, snapshot::Policy::Always);
 
     repo.create::<Counter, AddValue>(&"c1".to_string(), &AddValue { amount: 1 }, &())
         .await
@@ -989,7 +988,7 @@ async fn upsert_updates_when_stream_already_exists() {
 async fn load_consults_snapshot_store() {
     let store = inmemory::Store::<String, ()>::new();
     let snapshots = TrackingSnapshotStore::new();
-    let repo = Repository::new(store).with_snapshots(snapshots, SnapshotPolicy::Always);
+    let repo = Repository::new(store).with_snapshots(snapshots, snapshot::Policy::Always);
 
     // No events have been committed, so load returns None.
     let counter: Option<Counter> = repo.load(&"c1".to_string()).await.unwrap();
@@ -1014,7 +1013,7 @@ async fn load_projection_with_snapshot_stores_and_resumes_from_snapshot() {
 
     // First load: no snapshot yet — replays from events and saves a snapshot.
     let total: CounterTotal = repo
-        .load_projection_with_snapshot(&id, &snapshots, SnapshotPolicy::Always)
+        .load_projection_with_snapshot(&id, &snapshots, snapshot::Policy::Always)
         .await
         .unwrap();
     assert_eq!(total.total, 10);
@@ -1035,7 +1034,7 @@ async fn load_projection_with_snapshot_stores_and_resumes_from_snapshot() {
 
     // Second load: resumes from the snapshot and applies only the new event.
     let total2: CounterTotal = repo
-        .load_projection_with_snapshot(&id, &snapshots, SnapshotPolicy::Always)
+        .load_projection_with_snapshot(&id, &snapshots, snapshot::Policy::Always)
         .await
         .unwrap();
     assert_eq!(
@@ -1095,7 +1094,7 @@ async fn tracked_commands_can_be_spawned() {
 #[tokio::test]
 async fn snapshot_store_failure_does_not_fail_a_committed_command() {
     let repo = Repository::new(inmemory::Store::new())
-        .with_snapshots(CorruptSnapshotStore, SnapshotPolicy::Always);
+        .with_snapshots(CorruptSnapshotStore, snapshot::Policy::Always);
     let id = "c1".to_string();
 
     // Both commands commit, so both must report success: an error here would
@@ -1118,7 +1117,7 @@ async fn load_projection_with_snapshot_can_be_spawned() {
     let snapshots = InMemorySnapshotStore::<u64>::new();
 
     let projection: CounterTotal = tokio::spawn(async move {
-        repo.load_projection_with_snapshot(&"c1".to_string(), &snapshots, SnapshotPolicy::Always)
+        repo.load_projection_with_snapshot(&"c1".to_string(), &snapshots, snapshot::Policy::Always)
             .await
     })
     .await
@@ -1181,7 +1180,7 @@ impl HandleCreate<AddAll> for Counter {
 async fn creating_with_several_events_applies_each_once() {
     let store = inmemory::Store::<String, ()>::new();
     let snapshots = InMemorySnapshotStore::<u64>::new();
-    let repo = Repository::new(store.clone()).with_snapshots(snapshots, SnapshotPolicy::Always);
+    let repo = Repository::new(store.clone()).with_snapshots(snapshots, snapshot::Policy::Always);
     let id = "c1".to_string();
 
     repo.create::<Counter, AddAll>(&id, &AddAll(1, vec![100, 1000]), &())

@@ -29,12 +29,12 @@ Use `with_snapshots()` when creating the repository:
 ```rust,ignore
 use sourcery::{
     Repository,
-    snapshot::{SnapshotPolicy, inmemory},
+    snapshot::{self, inmemory},
     store::inmemory as event_store,
 };
 
 let repository = Repository::new(event_store::Store::new())
-    .with_snapshots(inmemory::Store::new(), SnapshotPolicy::Every(100));
+    .with_snapshots(inmemory::Store::new(), snapshot::Policy::Every(100));
 ```
 
 The store decides *how* snapshots are saved, and the policy decides *when*.
@@ -85,7 +85,7 @@ struct LoyaltySummary {
 let snapshots = inmemory::Store::new();
 
 let summary: LoyaltySummary = repo
-    .load_projection_with_snapshot::<LoyaltySummary, _>(&instance_id, &snapshots, SnapshotPolicy::Every(100))
+    .load_projection_with_snapshot::<LoyaltySummary, _>(&instance_id, &snapshots, snapshot::Policy::Every(100))
     .await?;
 ```
 

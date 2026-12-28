@@ -240,18 +240,18 @@ fn generate_event_enum(
             }
         }
 
-        impl ::sourcery::ProjectionEvent for #name {
+        impl ::sourcery::event::ProjectionEvent for #name {
             const EVENT_KINDS: &'static [&'static str] = &[#(<#event_types as ::sourcery::DomainEvent>::KIND),*];
 
             fn from_stored<S: ::sourcery::store::EventStore>(
                 stored: &::sourcery::store::StoredEvent<S::Id, S::Position, S::Data, S::Metadata>,
                 store: &S,
-            ) -> Result<Self, ::sourcery::event::EventDecodeError<S::Error>> {
+            ) -> Result<Self, ::sourcery::event::DecodeError<S::Error>> {
                 match stored.kind() {
                     #(<#event_types as ::sourcery::DomainEvent>::KIND => Ok(Self::#variant_names(
-                        store.decode_event(stored).map_err(::sourcery::event::EventDecodeError::Store)?
+                        store.decode_event(stored).map_err(::sourcery::event::DecodeError::Store)?
                     )),)*
-                    _ => Err(::sourcery::event::EventDecodeError::UnknownKind {
+                    _ => Err(::sourcery::event::DecodeError::UnknownKind {
                         kind: stored.kind().to_string(),
                         expected: Self::EVENT_KINDS,
                     }),

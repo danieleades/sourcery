@@ -6,11 +6,10 @@
 //! together.
 use std::any::TypeId;
 
-use thiserror::Error;
-
 use crate::{
     aggregate::Aggregate,
-    event::{DomainEvent, EventDecodeError, ProjectionEvent},
+    event,
+    event::{DomainEvent, ProjectionEvent},
     key::StorageKey,
     store::{EventFilter, EventStore, StoredEvent},
 };
@@ -120,15 +119,15 @@ pub trait ApplyProjection<E>: Projection {
 // ANCHOR_END: apply_projection_trait
 
 /// Errors that can occur when rebuilding a projection.
-#[derive(Debug, Error)]
-pub enum ProjectionError<StoreError>
+#[derive(Debug, thiserror::Error)]
+pub enum Error<StoreError>
 where
     StoreError: std::error::Error + 'static,
 {
     #[error("failed to load events: {0}")]
     Store(#[source] StoreError),
     #[error("failed to decode event: {0}")]
-    EventDecode(#[source] EventDecodeError<StoreError>),
+    EventDecode(#[source] event::DecodeError<StoreError>),
 }
 
 /// Internal error type for event handler closures.
@@ -138,7 +137,7 @@ where
 #[derive(Debug)]
 pub(crate) enum HandlerError<StoreError> {
     /// Failed to decode the raw stored event into the concrete event type.
-    EventDecode(EventDecodeError<StoreError>),
+    EventDecode(event::DecodeError<StoreError>),
     /// Store returned an error while decoding.
     Store(StoreError),
 }
@@ -150,12 +149,12 @@ impl<StoreError> From<StoreError> for HandlerError<StoreError> {
 }
 
 impl<StoreError> HandlerError<StoreError> {
-    /// Collapse into an [`EventDecodeError`]; a store-level failure here is a
+    /// Collapse into an [`event::DecodeError`]; a store-level failure here is a
     /// decode failure (the store errored while decoding the stored event).
-    pub(crate) fn into_decode_error(self) -> EventDecodeError<StoreError> {
+    pub(crate) fn into_decode_error(self) -> event::DecodeError<StoreError> {
         match self {
             Self::EventDecode(error) => error,
-            Self::Store(error) => EventDecodeError::Store(error),
+            Self::Store(error) => event::DecodeError::Store(error),
         }
     }
 }
@@ -370,14 +369,14 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::{error::Error, io};
+    use std::{error::Error as _, io};
 
     use super::*;
 
     #[test]
     fn error_display_store_mentions_loading() {
-        let error: ProjectionError<io::Error> =
-            ProjectionError::Store(io::Error::new(io::ErrorKind::NotFound, "not found"));
+        let error: Error<io::Error> =
+            Error::Store(io::Error::new(io::ErrorKind::NotFound, "not found"));
         let msg = error.to_string();
         assert!(msg.contains("failed to load events"));
         assert!(error.source().is_some());

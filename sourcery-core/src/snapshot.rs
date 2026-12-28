@@ -6,7 +6,7 @@
 //!
 //! - [`Snapshot`] - Point-in-time aggregate state
 //! - [`SnapshotStore`] - Trait for snapshot persistence: *how* to save
-//! - [`SnapshotPolicy`] - *When* to save
+//! - [`Policy`] - *When* to save
 //! - [`NoSnapshots`] - No-op implementation; this is the default when
 //!   [`Repository::with_snapshots`](crate::repository::Repository::with_snapshots)
 //!   is not called
@@ -45,7 +45,7 @@ pub struct Snapshot<Pos, Data> {
 /// different cadences.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
-pub enum SnapshotPolicy {
+pub enum Policy {
     /// Save whenever there are new events: after every command, or after every
     /// event in a subscription or reactor.
     Always,
@@ -59,7 +59,7 @@ pub enum SnapshotPolicy {
     Never,
 }
 
-impl SnapshotPolicy {
+impl Policy {
     /// Whether to save, given the number of events since the last snapshot.
     ///
     /// Never true without new events, as the snapshot would be unchanged.
@@ -76,7 +76,7 @@ impl SnapshotPolicy {
 /// Trait for snapshot persistence.
 ///
 /// Implementations only load and save. The caller decides when to save, using a
-/// [`SnapshotPolicy`].
+/// [`Policy`].
 // ANCHOR: snapshot_store_trait
 pub trait SnapshotStore<Id: Sync>: Send + Sync {
     /// Position type for tracking snapshot positions.
@@ -190,12 +190,9 @@ mod tests {
 
     #[test]
     fn policy_saves_only_when_due() {
-        let due = |policy: SnapshotPolicy| [0, 1, 2, 3, 100].map(|n| policy.is_due(n));
-        assert_eq!(due(SnapshotPolicy::Always), [false, true, true, true, true]);
-        assert_eq!(
-            due(SnapshotPolicy::Every(3)),
-            [false, false, false, true, true]
-        );
-        assert_eq!(due(SnapshotPolicy::Never), [false; 5]);
+        let due = |policy: Policy| [0, 1, 2, 3, 100].map(|n| policy.is_due(n));
+        assert_eq!(due(Policy::Always), [false, true, true, true, true]);
+        assert_eq!(due(Policy::Every(3)), [false, false, false, true, true]);
+        assert_eq!(due(Policy::Never), [false; 5]);
     }
 }

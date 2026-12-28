@@ -4,22 +4,24 @@
 //! subscription, but performs side effects instead of folding a read model.
 //! With a checkpoint store configured, delivery is at-least-once with resume.
 
-use std::{borrow::Cow, error::Error, future::Future, pin::Pin, time::Duration};
+use std::{borrow::Cow, error::Error as StdError, future::Future, pin::Pin, time::Duration};
 
 use serde::de::DeserializeOwned;
-use thiserror::Error;
 
 use crate::{
     aggregate::Aggregate,
-    event::{DomainEvent, EventDecodeError, ProjectionEvent},
+    event,
+    event::{DomainEvent, ProjectionEvent},
     key::StorageKey,
     projection::{EventContext, Routes},
     repository::Snapshots,
-    snapshot::{Snapshot, SnapshotPolicy, SnapshotStore},
+    snapshot,
+    snapshot::{Snapshot, SnapshotStore},
     store::{EventFilter, EventStore, StoredEvent},
+    subscription,
     subscription::{
-        AwaitError, ConsistencyToken, EventRunner, RunEventOutcome, RunStrategy, RunnerError,
-        SubscribableStore, SubscriptionHandle,
+        ConsistencyToken, EventRunner, RunEventOutcome, RunStrategy, SubscribableStore,
+        SubscriptionHandle,
     },
 };
 
@@ -63,28 +65,28 @@ pub trait React<E>: Reactor {
 }
 
 /// Error returned by a reaction.
-#[derive(Debug, Error)]
+#[derive(Debug, thiserror::Error)]
 pub enum ReactError {
     /// Transient error; the runner retries according to its policy.
     #[error("retryable reaction error: {0}")]
-    Retry(#[source] Box<dyn Error + Send + Sync>),
+    Retry(#[source] Box<dyn StdError + Send + Sync>),
     /// Fatal error; the runner stops.
     #[error("fatal reaction error: {0}")]
-    Fatal(#[source] Box<dyn Error + Send + Sync>),
+    Fatal(#[source] Box<dyn StdError + Send + Sync>),
 }
 
 impl ReactError {
     /// Wrap a retryable infrastructure failure.
-    pub fn retry(error: impl Error + Send + Sync + 'static) -> Self {
+    pub fn retry(error: impl StdError + Send + Sync + 'static) -> Self {
         Self::Retry(Box::new(error))
     }
 
     /// Wrap a fatal infrastructure failure.
-    pub fn fatal(error: impl Error + Send + Sync + 'static) -> Self {
+    pub fn fatal(error: impl StdError + Send + Sync + 'static) -> Self {
         Self::Fatal(Box::new(error))
     }
 
-    fn into_inner(self) -> Box<dyn Error + Send + Sync> {
+    fn into_inner(self) -> Box<dyn StdError + Send + Sync> {
         match self {
             Self::Retry(error) | Self::Fatal(error) => error,
         }
@@ -92,20 +94,20 @@ impl ReactError {
 }
 
 /// Errors that can occur during reactor lifecycle.
-#[derive(Debug, Error)]
-pub enum ReactorError<StoreError>
+#[derive(Debug, thiserror::Error)]
+pub enum Error<StoreError>
 where
-    StoreError: Error + 'static,
+    StoreError: StdError + 'static,
 {
     /// Shared runner failure.
     #[error(transparent)]
-    Runner(#[from] RunnerError<StoreError>),
+    Runner(#[from] subscription::Error<StoreError>),
     /// The checkpoint could not be loaded, or saving it exhausted retries.
     #[error("checkpoint operation failed: {0}")]
-    Checkpoint(#[source] Box<dyn Error + Send + Sync>),
+    Checkpoint(#[source] Box<dyn StdError + Send + Sync>),
     /// A reaction returned a fatal error or exhausted retries.
     #[error("reaction failed: {0}")]
-    Reaction(#[source] Box<dyn Error + Send + Sync>),
+    Reaction(#[source] Box<dyn StdError + Send + Sync>),
 }
 
 /// Retry/backoff policy for [`ReactError::Retry`], and for saving progress.
@@ -171,9 +173,9 @@ impl Default for RetryPolicy {
 
 pub(crate) enum ReactDispatchError<StoreError>
 where
-    StoreError: Error + 'static,
+    StoreError: StdError + 'static,
 {
-    EventDecode(EventDecodeError<StoreError>),
+    EventDecode(event::DecodeError<StoreError>),
     Reaction(ReactError),
 }
 
@@ -242,7 +244,7 @@ where
             Box::new(|reactor, stored, store| {
                 Box::pin(async move {
                     let event: E = store.decode_event(stored).map_err(|error| {
-                        ReactDispatchError::EventDecode(EventDecodeError::Store(error))
+                        ReactDispatchError::EventDecode(event::DecodeError::Store(error))
                     })?;
                     reactor
                         .react(EventContext::from_stored(stored), &event)
@@ -341,7 +343,7 @@ where
 }
 
 /// Builder for configuring and starting a reactor.
-pub struct ReactorBuilder<S, R, CS>
+pub struct Builder<S, R, CS>
 where
     S: EventStore,
     R: Reactor,
@@ -352,7 +354,7 @@ where
     pub(crate) retry_policy: RetryPolicy,
 }
 
-impl<S, R, CS> ReactorBuilder<S, R, CS>
+impl<S, R, CS> Builder<S, R, CS>
 where
     S: EventStore,
     R: Reactor,
@@ -372,15 +374,11 @@ where
     ///
     /// After a restart, events since the last saved checkpoint are delivered
     /// again.
-    pub fn with_checkpoints<CS2>(
-        self,
-        store: CS2,
-        policy: SnapshotPolicy,
-    ) -> ReactorBuilder<S, R, CS2>
+    pub fn with_checkpoints<CS2>(self, store: CS2, policy: snapshot::Policy) -> Builder<S, R, CS2>
     where
         CS2: SnapshotStore<String>,
     {
-        ReactorBuilder {
+        Builder {
             store: self.store,
             reactor: self.reactor,
             checkpoints: Snapshots::new(store, policy),
@@ -397,7 +395,7 @@ where
     }
 }
 
-impl<S, R, CS> ReactorBuilder<S, R, CS>
+impl<S, R, CS> Builder<S, R, CS>
 where
     S: SubscribableStore + Clone + Send + Sync + 'static,
     S::Data: Send,
@@ -411,11 +409,9 @@ where
     ///
     /// # Errors
     ///
-    /// Returns a [`ReactorError`] if checkpoint loading, initial store access,
+    /// Returns a [`Error`] if checkpoint loading, initial store access,
     /// catch-up, or the background task fails before startup is ready.
-    pub async fn start(
-        self,
-    ) -> Result<ReactorHandle<S::Checkpoint, S::Error>, ReactorError<S::Error>> {
+    pub async fn start(self) -> Result<Handle<S::Checkpoint, S::Error>, Error<S::Error>> {
         let Self {
             store,
             reactor,
@@ -437,7 +433,7 @@ where
         let catchup_target = store
             .current_checkpoint(&event_filters)
             .await
-            .map_err(RunnerError::Store)?;
+            .map_err(subscription::Error::Store)?;
 
         let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
         let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
@@ -464,38 +460,38 @@ where
             tokio::spawn(runner.run(store, event_filters, from_checkpoint, stop_rx, ready_tx));
 
         match ready_rx.await {
-            Ok(()) => Ok(ReactorHandle {
+            Ok(()) => Ok(Handle {
                 progress: progress_rx,
                 handle: SubscriptionHandle::new(stop_tx, task),
             }),
             Err(_) => match task.await {
-                Ok(Ok(())) => Err(RunnerError::CatchupInterrupted.into()),
+                Ok(Ok(())) => Err(subscription::Error::CatchupInterrupted.into()),
                 Ok(Err(error)) => Err(error),
-                Err(_) => Err(RunnerError::TaskPanicked.into()),
+                Err(_) => Err(subscription::Error::TaskPanicked.into()),
             },
         }
     }
 }
 
 /// Handle to a running reactor.
-pub struct ReactorHandle<Cp, StoreError>
+pub struct Handle<Cp, StoreError>
 where
-    StoreError: Error + 'static,
+    StoreError: StdError + 'static,
 {
     progress: tokio::sync::watch::Receiver<Option<Cp>>,
-    handle: SubscriptionHandle<StoreError, ReactorError<StoreError>>,
+    handle: SubscriptionHandle<StoreError, Error<StoreError>>,
 }
 
-impl<Cp, StoreError> ReactorHandle<Cp, StoreError>
+impl<Cp, StoreError> Handle<Cp, StoreError>
 where
-    StoreError: Error + 'static,
+    StoreError: StdError + 'static,
 {
     /// Stop the reactor gracefully and wait for it to finish.
     ///
     /// # Errors
     ///
     /// Returns the reactor's error if it failed before being stopped.
-    pub async fn stop(self) -> Result<(), ReactorError<StoreError>>
+    pub async fn stop(self) -> Result<(), Error<StoreError>>
     where
         Cp: Send + Sync,
         StoreError: Send,
@@ -522,9 +518,9 @@ where
     ///
     /// # Errors
     ///
-    /// Returns [`AwaitError::SubscriptionStopped`] if the runtime stops before
-    /// reaching `token`.
-    pub async fn wait_for(&self, token: ConsistencyToken<Cp>) -> Result<(), AwaitError>
+    /// Returns [`subscription::WaitError::SubscriptionStopped`] if the runtime
+    /// stops before reaching `token`.
+    pub async fn wait_for(&self, token: ConsistencyToken<Cp>) -> Result<(), subscription::WaitError>
     where
         Cp: PartialOrd + Send + Sync,
         StoreError: Send,
@@ -535,7 +531,7 @@ where
             .wait_for(|processed| processed.as_ref().is_some_and(|cp| cp >= target))
             .await
             .map(|_| ())
-            .map_err(|_| AwaitError::SubscriptionStopped)
+            .map_err(|_| subscription::WaitError::SubscriptionStopped)
     }
 }
 
@@ -564,7 +560,7 @@ where
     R: Reactor<Id = S::Id, Metadata = S::Metadata> + Send + Sync + 'static,
     CS: SnapshotStore<String, Position = S::Checkpoint> + Send + Sync + 'static,
 {
-    type Error = ReactorError<S::Error>;
+    type Error = Error<S::Error>;
 
     fn on_event<'a>(
         &'a mut self,
@@ -580,16 +576,16 @@ where
                     match handler(&self.reactor, event, store).await {
                         Ok(()) => break,
                         Err(ReactDispatchError::EventDecode(error)) => {
-                            return Err(RunnerError::EventDecode(error).into());
+                            return Err(subscription::Error::EventDecode(error).into());
                         }
                         Err(ReactDispatchError::Reaction(ReactError::Fatal(error))) => {
-                            return Err(ReactorError::Reaction(error));
+                            return Err(Error::Reaction(error));
                         }
                         Err(ReactDispatchError::Reaction(error @ ReactError::Retry(_))) => {
                             match self.retry_policy.wait(&mut retry_index, stop_rx).await {
                                 Some(RunEventOutcome::Processed) => {}
                                 Some(RunEventOutcome::Stop) => return Ok(RunEventOutcome::Stop),
-                                None => return Err(ReactorError::Reaction(error.into_inner())),
+                                None => return Err(Error::Reaction(error.into_inner())),
                             }
                         }
                     }
@@ -635,7 +631,7 @@ where
                 match next {
                     Some(RunEventOutcome::Processed) => {}
                     Some(RunEventOutcome::Stop) => return Ok(RunEventOutcome::Stop),
-                    None => return Err(ReactorError::Checkpoint(Box::new(error))),
+                    None => return Err(Error::Checkpoint(Box::new(error))),
                 }
             }
         }
@@ -646,24 +642,24 @@ async fn load_checkpoint<CS, Cp, SE>(
     store: &CS,
     kind: &str,
     id: &String,
-) -> Result<Option<Cp>, ReactorError<SE>>
+) -> Result<Option<Cp>, Error<SE>>
 where
     CS: SnapshotStore<String, Position = Cp>,
-    SE: Error + 'static,
+    SE: StdError + 'static,
 {
     store
         .load::<()>(kind, id)
         .await
-        .map_err(|error| ReactorError::Checkpoint(Box::new(error)))
+        .map_err(|error| Error::Checkpoint(Box::new(error)))
         .map(|snapshot| snapshot.map(|snapshot| snapshot.position))
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{error::Error, io, time::Duration};
+    use std::{io, time::Duration};
 
     use super::*;
-    use crate::{snapshot::NoSnapshots, subscription::RunnerError};
+    use crate::{snapshot::NoSnapshots, subscription};
 
     // --- RetryPolicy ---
 
@@ -726,28 +722,27 @@ mod tests {
         assert!(err.source().is_some());
     }
 
-    // --- ReactorError ---
+    // --- Error ---
 
     #[test]
     fn reactor_error_checkpoint_has_source() {
-        let err: ReactorError<io::Error> =
-            ReactorError::Checkpoint(Box::new(io::Error::other("db unavailable")));
+        let err: Error<io::Error> = Error::Checkpoint(Box::new(io::Error::other("db unavailable")));
         assert!(err.to_string().contains("checkpoint"));
         assert!(err.source().is_some());
     }
 
     #[test]
     fn reactor_error_reaction_has_source() {
-        let err: ReactorError<io::Error> =
-            ReactorError::Reaction(Box::new(io::Error::other("side-effect failed")));
+        let err: Error<io::Error> =
+            Error::Reaction(Box::new(io::Error::other("side-effect failed")));
         assert!(err.to_string().contains("reaction failed"));
         assert!(err.source().is_some());
     }
 
     #[test]
     fn reactor_error_runner_displays_transparently() {
-        let inner: RunnerError<io::Error> = RunnerError::TaskPanicked;
-        let err: ReactorError<io::Error> = ReactorError::Runner(inner);
+        let inner: subscription::Error<io::Error> = subscription::Error::TaskPanicked;
+        let err: Error<io::Error> = Error::Runner(inner);
         assert!(err.to_string().contains("panicked"));
     }
 

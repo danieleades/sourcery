@@ -4,11 +4,9 @@
 //! implements. It intentionally avoids persistence concerns; serialisation is
 //! handled by the event stores.
 
-use thiserror::Error;
-
 /// Error returned when deserialising a stored event fails.
-#[derive(Debug, Error)]
-pub enum EventDecodeError<StoreError> {
+#[derive(Debug, thiserror::Error)]
+pub enum DecodeError<StoreError> {
     /// The event kind was not recognised by this event enum.
     #[error("unknown event kind `{kind}`, expected one of {expected:?}")]
     UnknownKind {
@@ -77,10 +75,10 @@ pub trait ProjectionEvent: Sized {
     ///
     /// # Errors
     ///
-    /// Returns [`EventDecodeError::UnknownKind`] if the event kind is not
-    /// recognised, or [`EventDecodeError::Store`] if deserialisation fails.
+    /// Returns [`DecodeError::UnknownKind`] if the event kind is not
+    /// recognised, or [`DecodeError::Store`] if deserialisation fails.
     fn from_stored<S: crate::store::EventStore>(
         stored: &crate::store::StoredEvent<S::Id, S::Position, S::Data, S::Metadata>,
         store: &S,
-    ) -> Result<Self, EventDecodeError<S::Error>>;
+    ) -> Result<Self, DecodeError<S::Error>>;
 }

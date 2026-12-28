@@ -21,8 +21,8 @@
 use serde::{Deserialize, Serialize};
 use serde_evolve::Versioned;
 use sourcery::{
-    Aggregate, Apply, Create, Created, DomainEvent, Handle, HandleCreate, ProjectionEvent,
-    Repository,
+    Aggregate, Apply, Create, Created, DomainEvent, Handle, HandleCreate, Repository,
+    event::ProjectionEvent,
     store::{EventFilter, EventStore, inmemory},
 };
 

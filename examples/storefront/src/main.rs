@@ -10,10 +10,7 @@
 
 use std::{error::Error, time::Duration};
 
-use sourcery::{
-    ConsistencyToken, ReactorHandle,
-    snapshot::{SnapshotPolicy, inmemory as snapshot},
-};
+use sourcery::{reactor, snapshot, subscription::ConsistencyToken};
 use storefront::{
     app::{AppError, AppRepo, build_repo},
     coordinator::FulfillmentCoordinator,
@@ -73,10 +70,10 @@ async fn main() -> Result<(), DynError> {
     // Start the coordinator with a persistent checkpoint store so a restart
     // resumes instead of replaying the whole workflow.
     let coordinator = FulfillmentCoordinator::new(repo.clone());
-    let checkpoints = snapshot::Store::<u64>::new();
+    let checkpoints = snapshot::inmemory::Store::<u64>::new();
     let reactor = repo
         .react(coordinator)
-        .with_checkpoints(checkpoints, SnapshotPolicy::Always)
+        .with_checkpoints(checkpoints, snapshot::Policy::Always)
         .start()
         .await?;
 
@@ -146,7 +143,7 @@ async fn seed_catalogue(repo: &AppRepo) -> Result<Catalogue, DynError> {
 /// The happy path: place an order, capture its payment, and ship it.
 async fn happy_path(
     repo: &AppRepo,
-    reactor: &ReactorHandle<u64, AppError>,
+    reactor: &reactor::Handle<u64, AppError>,
     catalogue: &Catalogue,
 ) -> Result<(), DynError> {
     println!("\n== happy path ==");
@@ -192,7 +189,7 @@ async fn happy_path(
 /// The out-of-stock path: the coordinator cannot reserve, so it compensates.
 async fn out_of_stock(
     repo: &AppRepo,
-    reactor: &ReactorHandle<u64, AppError>,
+    reactor: &reactor::Handle<u64, AppError>,
     catalogue: &Catalogue,
 ) -> Result<(), DynError> {
     println!("\n== out of stock ==");
@@ -219,7 +216,7 @@ async fn out_of_stock(
 /// coordinator releases the reservations and cancels.
 async fn payment_failure(
     repo: &AppRepo,
-    reactor: &ReactorHandle<u64, AppError>,
+    reactor: &reactor::Handle<u64, AppError>,
     catalogue: &Catalogue,
 ) -> Result<(), DynError> {
     println!("\n== payment failure ==");
@@ -291,18 +288,18 @@ fn demonstrate_event_versioning() -> Result<(), DynError> {
 /// Print all four read models.
 async fn print_reports(
     repo: &AppRepo,
-    subscription: &sourcery::Subscription<RevenueDashboard, u64, AppError>,
+    subscription: &sourcery::subscription::Subscription<RevenueDashboard, u64, AppError>,
     catalogue: &Catalogue,
 ) -> Result<(), DynError> {
     println!("\n== read models ==");
 
     // Inventory: a snapshot-backed singleton rebuilt on demand.
-    let inventory_snapshots = snapshot::Store::<u64>::new();
+    let inventory_snapshots = snapshot::inmemory::Store::<u64>::new();
     let inventory = repo
         .load_projection_with_snapshot::<InventoryAvailability, _>(
             &(),
             &inventory_snapshots,
-            SnapshotPolicy::Always,
+            snapshot::Policy::Always,
         )
         .await?;
     for (key, level) in inventory.levels() {
@@ -414,7 +411,7 @@ async fn place_order(
 
 /// Wait (with a timeout) for the coordinator to process up to `token`.
 async fn settle<E>(
-    reactor: &ReactorHandle<u64, E>,
+    reactor: &reactor::Handle<u64, E>,
     token: Option<ConsistencyToken<u64>>,
 ) -> Result<(), DynError>
 where

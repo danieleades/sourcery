@@ -15,9 +15,11 @@ use std::{
 use serde::{Deserialize, Serialize};
 use sourcery::{
     Aggregate, Apply, Create, Created, DomainEvent, EventContext, Handle, HandleCreate, React,
-    ReactError, ReactFilters, Reactor, ReactorError, Repository, RetryPolicy,
+    ReactError, ReactFilters, Reactor, Repository, reactor,
+    reactor::RetryPolicy,
     repository::CommandError,
-    snapshot::{Snapshot, SnapshotPolicy, SnapshotStore},
+    snapshot,
+    snapshot::{Snapshot, SnapshotStore},
     store::inmemory,
 };
 
@@ -208,7 +210,7 @@ async fn reactor_with_checkpoints_resumes_after_persisted_checkpoint() {
     let first_seen = Arc::new(Mutex::new(Vec::new()));
     let first = repo
         .react(RecordingReactor::new(Arc::clone(&first_seen)))
-        .with_checkpoints(checkpoints.clone(), SnapshotPolicy::Always)
+        .with_checkpoints(checkpoints.clone(), snapshot::Policy::Always)
         .start()
         .await
         .unwrap();
@@ -219,7 +221,7 @@ async fn reactor_with_checkpoints_resumes_after_persisted_checkpoint() {
     let second_seen = Arc::new(Mutex::new(Vec::new()));
     let second = repo
         .react(RecordingReactor::new(Arc::clone(&second_seen)))
-        .with_checkpoints(checkpoints, SnapshotPolicy::Always)
+        .with_checkpoints(checkpoints, snapshot::Policy::Always)
         .start()
         .await
         .unwrap();
@@ -253,7 +255,7 @@ async fn reactor_with_batched_checkpoints_resumes_from_last_persisted_batch() {
     let first_seen = Arc::new(Mutex::new(Vec::new()));
     let first = repo
         .react(RecordingReactor::new(Arc::clone(&first_seen)))
-        .with_checkpoints(checkpoints.clone(), SnapshotPolicy::Every(2))
+        .with_checkpoints(checkpoints.clone(), snapshot::Policy::Every(2))
         .start()
         .await
         .unwrap();
@@ -264,7 +266,7 @@ async fn reactor_with_batched_checkpoints_resumes_from_last_persisted_batch() {
     let second_seen = Arc::new(Mutex::new(Vec::new()));
     let second = repo
         .react(RecordingReactor::new(Arc::clone(&second_seen)))
-        .with_checkpoints(checkpoints, SnapshotPolicy::Every(2))
+        .with_checkpoints(checkpoints, snapshot::Policy::Every(2))
         .start()
         .await
         .unwrap();
@@ -417,7 +419,7 @@ async fn reactor_fatal_error_surfaces_as_reaction_error() {
     // surfaces the failure directly.
     let result = repo.react(AlwaysFailsReactor { fatal: true }).start().await;
 
-    assert!(matches!(result, Err(ReactorError::Reaction(_))));
+    assert!(matches!(result, Err(reactor::Error::Reaction(_))));
 }
 
 #[tokio::test]
@@ -436,7 +438,7 @@ async fn reactor_exhausting_max_retries_surfaces_as_reaction_error() {
         .start()
         .await;
 
-    assert!(matches!(result, Err(ReactorError::Reaction(_))));
+    assert!(matches!(result, Err(reactor::Error::Reaction(_))));
 }
 
 /// Issues a command in reaction to an event: mirrors each `ItemAdded` from
@@ -579,13 +581,13 @@ async fn reactor_checkpoint_load_failure_surfaces_as_checkpoint_error() {
 
     let result = repo
         .react(RecordingReactor::new(Arc::new(Mutex::new(Vec::new()))))
-        .with_checkpoints(UnreachableCheckpointStore, SnapshotPolicy::Always)
+        .with_checkpoints(UnreachableCheckpointStore, snapshot::Policy::Always)
         .start()
         .await;
 
     assert!(
-        matches!(result, Err(ReactorError::Checkpoint(_))),
-        "a failing checkpoint store should surface as ReactorError::Checkpoint"
+        matches!(result, Err(reactor::Error::Checkpoint(_))),
+        "a failing checkpoint store should surface as reactor::Error::Checkpoint"
     );
 }
 
@@ -651,7 +653,7 @@ async fn reactor_survives_failing_to_save_its_checkpoint() {
 
     let reactor = repo
         .react(RecordingReactor::new(Arc::clone(&seen)))
-        .with_checkpoints(checkpoints.clone(), SnapshotPolicy::Always)
+        .with_checkpoints(checkpoints.clone(), snapshot::Policy::Always)
         .with_retry(quick_retry(None))
         .start()
         .await
@@ -676,13 +678,13 @@ async fn reactor_stops_when_checkpoint_retries_run_out() {
         .react(RecordingReactor::new(Arc::new(Mutex::new(Vec::new()))))
         .with_checkpoints(
             FlakyCheckpointStore::new(usize::MAX),
-            SnapshotPolicy::Always,
+            snapshot::Policy::Always,
         )
         .with_retry(quick_retry(Some(2)))
         .start()
         .await;
 
-    assert!(matches!(result, Err(ReactorError::Checkpoint(_))));
+    assert!(matches!(result, Err(reactor::Error::Checkpoint(_))));
 }
 
 #[tokio::test]
@@ -691,7 +693,7 @@ async fn reactor_can_be_stopped_while_retrying_its_checkpoint() {
     let checkpoints = FlakyCheckpointStore::new(usize::MAX);
     let reactor = repo
         .react(RecordingReactor::new(Arc::new(Mutex::new(Vec::new()))))
-        .with_checkpoints(checkpoints.clone(), SnapshotPolicy::Always)
+        .with_checkpoints(checkpoints.clone(), snapshot::Policy::Always)
         .with_retry(RetryPolicy::exponential(
             Duration::from_secs(60),
             Duration::from_secs(60),
@@ -708,7 +710,7 @@ async fn reactor_can_be_stopped_while_retrying_its_checkpoint() {
     let stopped = tokio::time::timeout(Duration::from_secs(5), reactor.stop()).await;
 
     // Progress is still unsaved, which the caller is told about.
-    assert!(matches!(stopped, Ok(Err(ReactorError::Checkpoint(_)))));
+    assert!(matches!(stopped, Ok(Err(reactor::Error::Checkpoint(_)))));
 }
 
 #[tokio::test]

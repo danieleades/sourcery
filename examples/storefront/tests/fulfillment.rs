@@ -5,10 +5,7 @@
 
 use std::time::Duration;
 
-use sourcery::{
-    ConsistencyToken, ReactorHandle,
-    snapshot::{SnapshotPolicy, inmemory as snapshot},
-};
+use sourcery::{reactor, snapshot, subscription::ConsistencyToken};
 use storefront::{
     app::{AppError, AppRepo, build_repo},
     coordinator::FulfillmentCoordinator,
@@ -23,16 +20,19 @@ use storefront::{
 };
 
 /// Start a coordinator over the repository with an in-memory checkpoint store.
-async fn start_coordinator(repo: &AppRepo) -> ReactorHandle<u64, AppError> {
+async fn start_coordinator(repo: &AppRepo) -> reactor::Handle<u64, AppError> {
     repo.react(FulfillmentCoordinator::new(repo.clone()))
-        .with_checkpoints(snapshot::Store::<u64>::new(), SnapshotPolicy::Always)
+        .with_checkpoints(
+            snapshot::inmemory::Store::<u64>::new(),
+            snapshot::Policy::Always,
+        )
         .start()
         .await
         .expect("coordinator starts")
 }
 
 /// Wait for the coordinator to process up to `token`.
-async fn settle(reactor: &ReactorHandle<u64, AppError>, token: Option<ConsistencyToken<u64>>) {
+async fn settle(reactor: &reactor::Handle<u64, AppError>, token: Option<ConsistencyToken<u64>>) {
     if let Some(token) = token {
         tokio::time::timeout(Duration::from_secs(5), reactor.wait_for(token))
             .await
@@ -118,12 +118,12 @@ async fn happy_path_reserves_authorizes_captures_and_confirms() {
     assert_eq!(order_state.status(), OrderStatus::Confirmed);
 
     // Inventory reflects the committed stock: 100 - 3 sold, nothing reserved.
-    let snapshots = snapshot::Store::<u64>::new();
+    let snapshots = snapshot::inmemory::Store::<u64>::new();
     let inventory = repo
         .load_projection_with_snapshot::<InventoryAvailability, _>(
             &(),
             &snapshots,
-            SnapshotPolicy::Always,
+            snapshot::Policy::Always,
         )
         .await
         .unwrap();
