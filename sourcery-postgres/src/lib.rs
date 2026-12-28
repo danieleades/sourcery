@@ -11,8 +11,9 @@
 
 pub mod snapshot;
 pub mod subscription;
+mod wakeup;
 
-use std::{fmt::Display, marker::PhantomData, str::FromStr};
+use std::{fmt::Display, marker::PhantomData, str::FromStr, sync::Arc};
 
 use nonempty::NonEmpty;
 use serde::{Serialize, de::DeserializeOwned};
@@ -25,6 +26,8 @@ use sourcery_core::{
     },
 };
 use sqlx::{PgPool, Postgres, QueryBuilder, Row};
+
+use crate::wakeup::Wakeups;
 
 /// Error type for `PostgreSQL` event store operations.
 #[derive(Debug, thiserror::Error)]
@@ -72,14 +75,16 @@ pub enum Error {
 #[derive(Clone)]
 pub struct Store<Id, M> {
     pool: PgPool,
+    wakeups: Arc<Wakeups>,
     _phantom: PhantomData<(Id, M)>,
 }
 
 impl<Id, M> Store<Id, M> {
     /// Construct a `PostgreSQL` event store from a connection pool.
     #[must_use]
-    pub const fn new(pool: PgPool) -> Self {
+    pub fn new(pool: PgPool) -> Self {
         Self {
+            wakeups: Arc::new(Wakeups::new(pool.clone())),
             pool,
             _phantom: PhantomData,
         }
@@ -255,7 +260,7 @@ async fn lock_stream(
 }
 
 /// Shared tail of both commit paths: insert the prepared events, advance the
-/// stream's `last_position`, notify subscribers, and commit the transaction.
+/// stream's `last_position`, commit the transaction, and wake subscribers.
 ///
 /// Takes ownership of `tx` and commits it. Returns the position of the last
 /// event written.
@@ -265,6 +270,7 @@ async fn append_events_and_commit<Id, M>(
     aggregate_id: &Id,
     prepared: Vec<(String, serde_json::Value)>,
     metadata: &M,
+    wakeups: &Arc<Wakeups>,
 ) -> Result<i64, Error>
 where
     Id: Display + Sync,
@@ -299,14 +305,8 @@ where
     .execute(&mut *tx)
     .await?;
 
-    // Wake live subscribers on commit (best-effort low-latency signal; the
-    // subscriber's poll fallback covers any missed notification).
-    sqlx::query("SELECT pg_notify($1, '')")
-        .bind(subscription::NOTIFY_CHANNEL)
-        .execute(&mut *tx)
-        .await?;
-
     tx.commit().await?;
+    wakeups.announce();
     Ok(last_position)
 }
 
@@ -381,10 +381,16 @@ where
             .await
             .map_err(CommitError::Store)?;
 
-        let last_position =
-            append_events_and_commit(tx, aggregate_kind, aggregate_id, prepared, metadata)
-                .await
-                .map_err(CommitError::Store)?;
+        let last_position = append_events_and_commit(
+            tx,
+            aggregate_kind,
+            aggregate_id,
+            prepared,
+            metadata,
+            &self.wakeups,
+        )
+        .await
+        .map_err(CommitError::Store)?;
 
         Ok(Committed { last_position })
     }
@@ -430,10 +436,16 @@ where
             }));
         }
 
-        let last_position =
-            append_events_and_commit(tx, aggregate_kind, aggregate_id, prepared, metadata)
-                .await
-                .map_err(OptimisticCommitError::Store)?;
+        let last_position = append_events_and_commit(
+            tx,
+            aggregate_kind,
+            aggregate_id,
+            prepared,
+            metadata,
+            &self.wakeups,
+        )
+        .await
+        .map_err(OptimisticCommitError::Store)?;
 
         Ok(Committed { last_position })
     }
