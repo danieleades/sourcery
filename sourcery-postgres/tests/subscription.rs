@@ -563,6 +563,10 @@ async fn load_checkpointed_honours_filter_position() {
     let filters = event_filters().map(|filter| filter.after(first));
     let loaded = store.load_checkpointed(&filters, None).await.unwrap();
 
-    let positions: Vec<i64> = loaded.events.iter().map(|e| e.event.position).collect();
+    let settled = loaded.settled.into_iter().map(|delivery| delivery.event);
+    let positions: Vec<i64> = settled
+        .chain(loaded.unsettled)
+        .map(|event| event.position)
+        .collect();
     assert_eq!(positions, [second]);
 }

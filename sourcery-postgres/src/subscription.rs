@@ -315,20 +315,20 @@ where
         qb.push(" ORDER BY xid, position");
 
         let rows = qb.build().fetch_all(&self.pool).await?;
-        // Rows are ordered by `xid`, so the settled ones form a prefix.
-        let settled = rows.partition_point(|row| row.get("settled"));
-        let events = rows
-            .iter()
-            .map(|row| {
-                let (xid, event) = row_to_event::<Id, M>(row)?;
+        let (mut settled, mut unsettled) = (Vec::new(), Vec::new());
+        for row in &rows {
+            let (xid, event) = row_to_event::<Id, M>(row)?;
+            if row.get("settled") {
                 let checkpoint = Watermark {
                     xid,
                     position: event.position,
                 };
-                Ok(Checkpointed { checkpoint, event })
-            })
-            .collect::<Result<_, Error>>()?;
-        Ok(CheckpointedEvents { events, settled })
+                settled.push(Checkpointed { checkpoint, event });
+            } else {
+                unsettled.push(event);
+            }
+        }
+        Ok(CheckpointedEvents { settled, unsettled })
     }
 
     async fn current_checkpoint(

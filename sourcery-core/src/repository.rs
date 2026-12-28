@@ -45,9 +45,7 @@ use crate::{
     reactor::{Reactor, ReactorBuilder},
     snapshot::{NoSnapshots, Snapshot, SnapshotPolicy, SnapshotStore},
     store::{EventFilter, EventStore, OptimisticCommitError, StoredEvent, StoredEvents},
-    subscription::{
-        Checkpointed, CheckpointedEvents, ConsistencyToken, SubscribableStore, SubscriptionBuilder,
-    },
+    subscription::{CheckpointedEvents, ConsistencyToken, SubscribableStore, SubscriptionBuilder},
 };
 
 /// Internal alias for aggregate load/replay failures.
@@ -925,19 +923,14 @@ where
         let routes = P::filters::<S>(instance_id).routes;
         let event_filters = routes.event_filters();
 
-        let CheckpointedEvents { events, settled } = self
+        let CheckpointedEvents { settled, unsettled } = self
             .store
             .load_checkpointed(&event_filters, checkpoint.as_ref())
             .await
             .map_err(ProjectionError::Store)?;
-        let (settled, unsettled) = events.split_at(settled);
 
-        let replay = |projection: &mut P, events: &[Checkpointed<S>]| {
-            let events = events.iter().map(|delivery| &delivery.event);
-            replay_projection_events(projection, events, &routes, &self.store)
-        };
-
-        replay(&mut projection, settled)?;
+        let events = settled.iter().map(|delivery| &delivery.event);
+        replay_projection_events(&mut projection, events, &routes, &self.store)?;
         if let Some(last) = settled.last()
             && policy.is_due(settled.len() as u64)
         {
@@ -949,9 +942,9 @@ where
                 tracing::warn!(%error, "failed to store projection snapshot");
             }
         }
-        replay(&mut projection, unsettled)?;
+        replay_projection_events(&mut projection, &unsettled, &routes, &self.store)?;
 
-        let event_count = events.len();
+        let event_count = settled.len() + unsettled.len();
         tracing::info!(events_applied = event_count, "projection loaded");
         Ok(projection)
     }
