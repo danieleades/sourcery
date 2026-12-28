@@ -28,24 +28,18 @@ use thiserror::Error;
 // Domain Events
 // =============================================================================
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, DomainEvent)]
+#[event(kind = "loyalty.points.earned")]
 pub struct PointsEarned {
     pub amount: u64,
     pub reason: String,
 }
 
-impl DomainEvent for PointsEarned {
-    const KIND: &'static str = "loyalty.points.earned";
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, DomainEvent)]
+#[event(kind = "loyalty.points.redeemed")]
 pub struct PointsRedeemed {
     pub amount: u64,
     pub reward: String,
-}
-
-impl DomainEvent for PointsRedeemed {
-    const KIND: &'static str = "loyalty.points.redeemed";
 }
 
 // =============================================================================

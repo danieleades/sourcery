@@ -29,24 +29,18 @@ struct Product {
     quantity: i64,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, DomainEvent)]
+#[event(kind = "inventory.product.restocked")]
 struct ProductRestocked {
     sku: String,
     quantity: i64,
 }
 
-impl DomainEvent for ProductRestocked {
-    const KIND: &'static str = "inventory.product.restocked";
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, DomainEvent)]
+#[event(kind = "inventory.product.adjusted")]
 struct InventoryAdjusted {
     sku: String,
     delta: i64,
-}
-
-impl DomainEvent for InventoryAdjusted {
-    const KIND: &'static str = "inventory.product.adjusted";
 }
 
 impl Apply<ProductRestocked> for Product {
@@ -75,15 +69,12 @@ struct Sale {
     quantity_sold: i64,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, DomainEvent)]
+#[event(kind = "sales.sale.completed")]
 struct SaleCompleted {
     sale_id: String,
     product_sku: String,
     quantity: i64,
-}
-
-impl DomainEvent for SaleCompleted {
-    const KIND: &'static str = "sales.sale.completed";
 }
 
 impl Apply<SaleCompleted> for Sale {
@@ -106,15 +97,12 @@ struct Promotion {
     amount_cents: i64,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, DomainEvent)]
+#[event(kind = "marketing.promotion.applied")]
 struct PromotionApplied {
     promotion_id: String,
     product_sku: String,
     amount_cents: i64,
-}
-
-impl DomainEvent for PromotionApplied {
-    const KIND: &'static str = "marketing.promotion.applied";
 }
 
 impl Apply<PromotionApplied> for Promotion {

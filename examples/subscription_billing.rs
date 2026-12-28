@@ -71,24 +71,18 @@ enum SubscriptionStatus {
     Inactive,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, DomainEvent)]
+#[event(kind = "billing.subscription.started")]
 pub struct SubscriptionStarted {
     pub plan_name: String,
     pub activated_at: String,
 }
 
-impl DomainEvent for SubscriptionStarted {
-    const KIND: &'static str = "billing.subscription.started";
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, DomainEvent)]
+#[event(kind = "billing.subscription.cancelled")]
 pub struct SubscriptionCancelled {
     pub reason: String,
     pub cancelled_at: String,
-}
-
-impl DomainEvent for SubscriptionCancelled {
-    const KIND: &'static str = "billing.subscription.cancelled";
 }
 
 impl Apply<SubscriptionStarted> for Subscription {
@@ -221,34 +215,25 @@ pub struct Invoice {
     due_date: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, DomainEvent)]
+#[event(kind = "billing.invoice.issued")]
 pub struct InvoiceIssued {
     pub customer_id: String,
     pub amount_cents: i64,
     pub due_date: String,
 }
 
-impl DomainEvent for InvoiceIssued {
-    const KIND: &'static str = "billing.invoice.issued";
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, DomainEvent)]
+#[event(kind = "billing.invoice.payment_recorded")]
 pub struct PaymentRecorded {
     pub customer_id: String,
     pub amount_cents: i64,
 }
 
-impl DomainEvent for PaymentRecorded {
-    const KIND: &'static str = "billing.invoice.payment_recorded";
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, DomainEvent)]
+#[event(kind = "billing.invoice.settled")]
 pub struct InvoiceSettled {
     pub customer_id: String,
-}
-
-impl DomainEvent for InvoiceSettled {
-    const KIND: &'static str = "billing.invoice.settled";
 }
 
 impl Apply<InvoiceIssued> for Invoice {

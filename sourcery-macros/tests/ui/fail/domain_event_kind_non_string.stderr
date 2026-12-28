@@ -1,0 +1,5 @@
+error: Unexpected type `path`
+ --> tests/ui/fail/domain_event_kind_non_string.rs:4:16
+  |
+4 | #[event(kind = FundsDeposited)]
+  |                ^^^^^^^^^^^^^^

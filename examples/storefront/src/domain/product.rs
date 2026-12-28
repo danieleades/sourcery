@@ -20,7 +20,8 @@ use super::ids::{OrderId, ProductId};
 // ---------------------------------------------------------------------------
 
 /// A new product was added to the catalogue with its opening stock.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, DomainEvent)]
+#[event(kind = "store.product.listed")]
 pub struct ProductListed {
     pub sku: String,
     pub name: String,
@@ -28,52 +29,36 @@ pub struct ProductListed {
     pub unit_price_cents: u64,
 }
 
-impl DomainEvent for ProductListed {
-    const KIND: &'static str = "store.product.listed";
-}
-
 /// Stock was added to the shelf.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, DomainEvent)]
+#[event(kind = "store.product.replenished")]
 pub struct StockReplenished {
     pub quantity: u32,
 }
 
-impl DomainEvent for StockReplenished {
-    const KIND: &'static str = "store.product.replenished";
-}
-
 /// Stock was reserved against an order (the foreign `order_id` lives in the
 /// payload — it names another aggregate).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, DomainEvent)]
+#[event(kind = "store.product.reserved")]
 pub struct StockReserved {
     pub order_id: OrderId,
     pub quantity: u32,
 }
 
-impl DomainEvent for StockReserved {
-    const KIND: &'static str = "store.product.reserved";
-}
-
 /// A reservation was released without shipping (compensation).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, DomainEvent)]
+#[event(kind = "store.product.reservation-released")]
 pub struct StockReservationReleased {
     pub order_id: OrderId,
     pub quantity: u32,
 }
 
-impl DomainEvent for StockReservationReleased {
-    const KIND: &'static str = "store.product.reservation-released";
-}
-
 /// A reservation was committed: stock leaves the shelf as the order ships.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, DomainEvent)]
+#[event(kind = "store.product.committed")]
 pub struct StockCommitted {
     pub order_id: OrderId,
     pub quantity: u32,
-}
-
-impl DomainEvent for StockCommitted {
-    const KIND: &'static str = "store.product.committed";
 }
 
 // ---------------------------------------------------------------------------

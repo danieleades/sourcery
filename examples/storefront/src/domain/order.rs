@@ -22,43 +22,31 @@ pub struct OrderLine {
 }
 
 /// An order was placed with a non-empty set of lines.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, DomainEvent)]
+#[event(kind = "store.order.placed")]
 pub struct OrderPlaced {
     pub customer_id: CustomerId,
     pub lines: Vec<OrderLine>,
 }
 
-impl DomainEvent for OrderPlaced {
-    const KIND: &'static str = "store.order.placed";
-}
-
 /// The order was confirmed (payment captured, stock reserved).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, DomainEvent)]
+#[event(kind = "store.order.confirmed")]
 pub struct OrderConfirmed {}
 
-impl DomainEvent for OrderConfirmed {
-    const KIND: &'static str = "store.order.confirmed";
-}
-
 /// The order was cancelled before shipping.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, DomainEvent)]
+#[event(kind = "store.order.cancelled")]
 pub struct OrderCancelled {
     pub reason: String,
 }
 
-impl DomainEvent for OrderCancelled {
-    const KIND: &'static str = "store.order.cancelled";
-}
-
 /// The order shipped.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, DomainEvent)]
+#[event(kind = "store.order.shipped")]
 pub struct OrderShipped {
     pub carrier: String,
     pub tracking: String,
-}
-
-impl DomainEvent for OrderShipped {
-    const KIND: &'static str = "store.order.shipped";
 }
 
 // ---------------------------------------------------------------------------

@@ -215,22 +215,16 @@ mod metadata_versions {
 // Other Domain Events (unversioned for simplicity)
 // =============================================================================
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, DomainEvent)]
+#[event(kind = "order.shipped")]
 pub struct OrderShipped {
     pub tracking_number: String,
 }
 
-impl DomainEvent for OrderShipped {
-    const KIND: &'static str = "order.shipped";
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, DomainEvent)]
+#[event(kind = "order.cancelled")]
 pub struct OrderCancelled {
     pub reason: String,
-}
-
-impl DomainEvent for OrderCancelled {
-    const KIND: &'static str = "order.cancelled";
 }
 
 // =============================================================================

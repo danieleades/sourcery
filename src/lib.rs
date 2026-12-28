@@ -27,7 +27,7 @@ pub use sourcery_core::{
     },
 };
 // Re-export proc macro derives so consumers only depend on `sourcery`.
-pub use sourcery_macros::{Aggregate, Projection};
+pub use sourcery_macros::{Aggregate, DomainEvent, Projection};
 
 /// Event-store interfaces and built-in store implementations.
 pub mod store {

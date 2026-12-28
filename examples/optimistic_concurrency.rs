@@ -16,22 +16,16 @@ use sourcery::{
 // Domain Events
 // =============================================================================
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, DomainEvent)]
+#[event(kind = "inventory.item.reserved")]
 pub struct ItemReserved {
     pub quantity: u32,
 }
 
-impl DomainEvent for ItemReserved {
-    const KIND: &'static str = "inventory.item.reserved";
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, DomainEvent)]
+#[event(kind = "inventory.item.restocked")]
 pub struct ItemRestocked {
     pub quantity: u32,
-}
-
-impl DomainEvent for ItemRestocked {
-    const KIND: &'static str = "inventory.item.restocked";
 }
 
 // =============================================================================

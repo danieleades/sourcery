@@ -4,25 +4,22 @@ Events are facts: things that already happened.
 
 ## Basic Usage
 
-Define a plain struct and implement `DomainEvent` with a stable `KIND`.
+Define a plain struct and derive `DomainEvent` with a stable `kind`.
 
 ```rust,ignore
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, DomainEvent)]
+#[event(kind = "order.placed")]
 pub struct OrderPlaced {
     pub product_id: String,
     pub quantity: u32,
     pub unit_price: i64,
-}
-
-impl DomainEvent for OrderPlaced {
-    const KIND: &'static str = "order.placed";
 }
 ```
 
 ## Rules of Thumb
 
 - Use past tense names (`OrderPlaced`, not `PlaceOrder`)
-- Keep `KIND` stable forever once persisted
+- Keep `kind` stable forever once persisted. It has no default, so renaming the struct can't change it
 - Keep payload focused on a single fact
 
 ## Why First-Class Structs?
@@ -35,12 +32,12 @@ This crate keeps events as standalone structs rather than forcing enum variants:
 
 The aggregate derive still generates an internal event enum for replay and storage routing.
 
-## `KIND` Naming Guidance
+## Naming the `kind`
 
 ```rust,ignore
-const KIND: &'static str = "order.placed"; // Good
-const KIND: &'static str = "OrderPlaced";  // Acceptable
-const KIND: &'static str = "placed";       // Too generic
+#[event(kind = "order.placed")] // Good
+#[event(kind = "OrderPlaced")]  // Acceptable
+#[event(kind = "placed")]       // Too generic
 ```
 
 ## Event Design Guidelines

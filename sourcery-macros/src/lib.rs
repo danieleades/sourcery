@@ -106,6 +106,14 @@ struct ProjectionArgs {
     events: PathList,
 }
 
+/// Configuration for the `#[event(...)]` attribute.
+#[derive(Debug, FromDeriveInput)]
+#[darling(attributes(event), supports(any))]
+struct EventArgs {
+    ident: Ident,
+    kind: String,
+}
+
 /// Captures the event type path and its generated enum variant identifier.
 struct EventSpec<'a> {
     path: &'a Path,
@@ -413,6 +421,39 @@ fn generate_projection_impl(args: ProjectionArgs, input: &DeriveInput) -> TokenS
             }
         }
     }
+}
+
+/// Derives `DomainEvent`, which names an event.
+///
+/// The `kind` is required. It is saved with every event, so it must never
+/// change, whereas a struct may be renamed.
+///
+/// # Example
+///
+/// ```ignore
+/// #[derive(Serialize, Deserialize, DomainEvent)]
+/// #[event(kind = "account.deposited")]
+/// pub struct FundsDeposited {
+///     amount: i64,
+/// }
+/// ```
+#[proc_macro_derive(DomainEvent, attributes(event))]
+pub fn derive_domain_event(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+
+    derive_domain_event_impl(&input).into()
+}
+
+/// Internal entry point that returns tokens for the event derive.
+fn derive_domain_event_impl(input: &DeriveInput) -> TokenStream2 {
+    parse_or_error::<EventArgs, _>(input, |EventArgs { ident, kind }| {
+        let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
+        quote! {
+            impl #impl_generics ::sourcery::DomainEvent for #ident #ty_generics #where_clause {
+                const KIND: &'static str = #kind;
+            }
+        }
+    })
 }
 
 #[cfg(test)]
