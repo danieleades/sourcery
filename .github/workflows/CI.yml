@@ -9,6 +9,10 @@ permissions:
   contents: read
   id-token: write
 
+env:
+  # renovate: datasource=rust-version depName=rust-nightly
+  NIGHTLY_VERSION: nightly-2026-12-24
+
 jobs:
   test:
     runs-on: ${{ matrix.os }}
@@ -26,7 +30,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: ${{ matrix.rust }}
+          toolchain: ${{ matrix.rust == 'nightly' && env.NIGHTLY_VERSION || matrix.rust }}
       - name: Run tests
         # Exclude sourcery-postgres integration tests (require Docker)
         run: cargo test --workspace --exclude sourcery-postgres --all-features -- ${{ matrix.skip_tests }}
@@ -43,8 +47,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@nightly
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ env.NIGHTLY_VERSION }}
           components: rustfmt
       - run: cargo fmt --all --check
 
@@ -52,10 +57,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@nightly
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ env.NIGHTLY_VERSION }}
           components: clippy
-      - uses: actions-rs-plus/clippy-check@v2.7.1
+      - uses: actions-rs-plus/clippy-check@v2.8.0
         with:
           args: --all --all-features --all-targets
 
@@ -94,8 +100,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@nightly
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ env.NIGHTLY_VERSION }}
           components: llvm-tools-preview
       - uses: taiki-e/install-action@cargo-llvm-cov
       - run: cargo llvm-cov --all-features --doctests --workspace --lcov --output-path lcov.info -- --skip ui
@@ -104,29 +111,4 @@ jobs:
         with:
           files: lcov.info
           use_oidc: true
-          fail_ci_if_error: true      
-
-  dependabot:
-    needs:
-      [
-        test,
-        integration-tests,
-        format,
-        lint,
-        msrv,
-        docs,
-        mdbook-test,
-        cargo-deny,
-        coverage,
-      ]
-    permissions:
-      contents: write
-      pull-requests: write
-    runs-on: ubuntu-latest
-    if: github.actor == 'dependabot[bot]'
-    steps:
-      - name: Enable auto-merge for Dependabot PRs
-        run: gh pr merge --auto --squash "$PR_URL"
-        env:
-          PR_URL: ${{ github.event.pull_request.html_url }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          fail_ci_if_error: true
