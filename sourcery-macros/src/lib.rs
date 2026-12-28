@@ -155,8 +155,11 @@ where
 /// - `events(Type1, Type2, ...)` - Event types
 ///
 /// ## Optional
-/// - `kind = "name"` - Aggregate type identifier (default: lowercase struct
+/// - `kind = "name"` - Aggregate type identifier (default: kebab-case struct
 ///   name)
+/// - `create(Type1, Type2, ...)` - Events that may start a stream, dispatched
+///   to `Create<E>`. Without it, new aggregates start from `Default` and apply
+///   the first event
 /// - `event_enum = "Name"` - Override generated event enum name (default:
 ///   `{Struct}Event`)
 /// - `derives(Trait1, Trait2, ...)` - Additional derives for the generated
@@ -265,7 +268,7 @@ fn generate_aggregate_impl(args: AggregateArgs, input: &DeriveInput) -> TokenStr
         impl ::sourcery::event::EventKind for #event_enum_name {
             fn kind(&self) -> &'static str {
                 match self {
-                    #(Self::#variant_names(_) => #event_types::KIND),*
+                    #(Self::#variant_names(_) => <#event_types as ::sourcery::DomainEvent>::KIND),*
                 }
             }
         }
@@ -282,14 +285,14 @@ fn generate_aggregate_impl(args: AggregateArgs, input: &DeriveInput) -> TokenStr
         }
 
         impl ::sourcery::ProjectionEvent for #event_enum_name {
-            const EVENT_KINDS: &'static [&'static str] = &[#(#event_types::KIND),*];
+            const EVENT_KINDS: &'static [&'static str] = &[#(<#event_types as ::sourcery::DomainEvent>::KIND),*];
 
             fn from_stored<S: ::sourcery::store::EventStore>(
                 stored: &::sourcery::store::StoredEvent<S::Id, S::Position, S::Data, S::Metadata>,
                 store: &S,
             ) -> Result<Self, ::sourcery::event::EventDecodeError<S::Error>> {
                 match stored.kind() {
-                    #(#event_types::KIND => Ok(Self::#variant_names(
+                    #(<#event_types as ::sourcery::DomainEvent>::KIND => Ok(Self::#variant_names(
                         store.decode_event(stored).map_err(::sourcery::event::EventDecodeError::Store)?
                     )),)*
                     _ => Err(::sourcery::event::EventDecodeError::UnknownKind {
@@ -385,23 +388,13 @@ fn generate_projection_impl(args: ProjectionArgs, input: &DeriveInput) -> TokenS
         quote! { ::sourcery::Filters::new() #(.event::<#subscribed_events>())* }
     };
 
-    let projection_where = if let Some(where_clause) = where_clause {
-        let predicates = &where_clause.predicates;
-        quote! {
-            where
-                #predicates,
-                #struct_name #ty_generics: ::core::default::Default
-        }
-    } else {
-        quote! {
-            where
-                #struct_name #ty_generics: ::core::default::Default
-        }
-    };
+    let predicates = where_clause.iter().flat_map(|clause| &clause.predicates);
 
     quote! {
         impl #impl_generics ::sourcery::Projection for #struct_name #ty_generics
-        #projection_where
+        where
+            #(#predicates,)*
+            #struct_name #ty_generics: ::core::default::Default
         {
             const KIND: &'static str = #kind;
             type Id = #id_ty;
