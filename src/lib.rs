@@ -32,10 +32,7 @@ pub mod store {
     #[cfg(feature = "postgres")]
     #[cfg_attr(docsrs, doc(cfg(feature = "postgres")))]
     pub mod postgres {
-        pub use sourcery_postgres::{
-            Error, Store,
-            subscription::{CheckpointStore, Watermark},
-        };
+        pub use sourcery_postgres::{Error, Store, subscription::Watermark};
     }
 
     pub use sourcery_core::store::inmemory;
@@ -49,6 +46,6 @@ pub mod snapshot {
     #[cfg(feature = "postgres")]
     #[cfg_attr(docsrs, doc(cfg(feature = "postgres")))]
     pub mod postgres {
-        pub use sourcery_postgres::snapshot::{Error, Store};
+        pub use sourcery_postgres::snapshot::{Error, Store, migrate};
     }
 }

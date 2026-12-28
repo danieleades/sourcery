@@ -110,7 +110,6 @@ where
     /// ```sql
     /// ALTER TABLE es_streams   ALTER COLUMN aggregate_id TYPE TEXT USING aggregate_id::text;
     /// ALTER TABLE es_events    ALTER COLUMN aggregate_id TYPE TEXT USING aggregate_id::text;
-    /// ALTER TABLE es_snapshots ALTER COLUMN aggregate_id TYPE TEXT USING aggregate_id::text;
     /// ```
     ///
     /// # Errors

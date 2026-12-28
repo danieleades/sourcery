@@ -43,7 +43,7 @@ type SharedSnapshots<Pos> = Arc<RwLock<SnapshotMap<Pos>>>;
 /// Keys are the serde-serialised form of `(kind, id)`, so this single store
 /// type serves *any* `Id: Serialize` — including `()` for singleton projections
 /// — and one instance can hold snapshots keyed by several different id types at
-/// once. This matches the Postgres snapshot/checkpoint stores, whose `TEXT` key
+/// once. This matches the Postgres snapshot store, whose `TEXT` key
 /// column is likewise written from a serialised id.
 ///
 /// Id types used as keys must serialise **deterministically and injectively**:

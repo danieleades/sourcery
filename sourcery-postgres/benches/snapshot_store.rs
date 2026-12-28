@@ -9,7 +9,7 @@ use std::sync::OnceLock;
 
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use sourcery_core::snapshot::{Snapshot, SnapshotStore};
-use sourcery_postgres::snapshot::Store;
+use sourcery_postgres::snapshot::{Store, migrate};
 use sqlx::PgPool;
 use testcontainers::{ContainerAsync, runners::AsyncRunner};
 use testcontainers_modules::postgres::Postgres;
@@ -41,8 +41,7 @@ fn get_bench_db() -> &'static BenchDb {
             let pool = PgPool::connect(&connection_string).await.unwrap();
 
             // Run migrations once
-            let store = Store::new(pool.clone());
-            store.migrate().await.unwrap();
+            migrate(&pool).await.unwrap();
 
             BenchDb {
                 _container: container,

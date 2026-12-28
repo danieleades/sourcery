@@ -10,16 +10,13 @@ use serde::{Deserialize, Serialize};
 use sourcery_core::{
     event::DomainEvent,
     projection::{ApplyProjection, EventContext, Filters, Projection},
+    reactor::{React, ReactError, ReactFilters, Reactor},
     repository::Repository,
-    snapshot,
-    snapshot::{Snapshot, SnapshotStore},
+    snapshot::{Policy, Snapshot, SnapshotStore},
     store::{EventFilter, EventStore},
     subscription::{Checkpointed, Delivery, SubscribableStore},
 };
-use sourcery_postgres::{
-    Store,
-    subscription::{CheckpointStore, Watermark},
-};
+use sourcery_postgres::{Store, snapshot, subscription::Watermark};
 use sqlx::PgPool;
 use testcontainers::{ContainerAsync, ImageExt, runners::AsyncRunner};
 use testcontainers_modules::postgres::Postgres;
@@ -329,8 +326,8 @@ async fn commits_return_the_checkpoint_of_their_last_event() {
 #[tokio::test]
 async fn checkpoint_store_round_trip_and_staleness() {
     let db = TestDb::new().await;
-    let store = CheckpointStore::new(db.pool.clone());
-    store.migrate().await.unwrap();
+    let store = snapshot::Store::new(db.pool.clone());
+    snapshot::migrate(&db.pool).await.unwrap();
 
     let instance = "dashboard".to_string();
 
@@ -518,8 +515,8 @@ async fn projection_snapshot_does_not_skip_in_flight_event() {
     let db = TestDb::new().await;
     let store: Store<Uuid, TestMetadata> = Store::new(db.pool.clone());
     store.migrate().await.unwrap();
-    let snapshots = CheckpointStore::new(db.pool.clone());
-    snapshots.migrate().await.unwrap();
+    let snapshots = snapshot::Store::new(db.pool.clone());
+    snapshot::migrate(&db.pool).await.unwrap();
     let repo = Repository::new(store);
 
     raw_insert(&db.pool, Uuid::new_v4(), "settled").await;
@@ -529,7 +526,7 @@ async fn projection_snapshot_does_not_skip_in_flight_event() {
 
     // The committed write is visible even though it is not settled yet...
     let seen: Seen = repo
-        .load_projection_with_snapshot(&(), &snapshots, snapshot::Policy::Always)
+        .load_projection_with_snapshot(&(), &snapshots, Policy::Always)
         .await
         .unwrap();
     assert_eq!(seen.0, ["settled", "fast"]);
@@ -541,7 +538,7 @@ async fn projection_snapshot_does_not_skip_in_flight_event() {
 
     slow.commit().await.unwrap();
     let seen: Seen = repo
-        .load_projection_with_snapshot(&(), &snapshots, snapshot::Policy::Always)
+        .load_projection_with_snapshot(&(), &snapshots, Policy::Always)
         .await
         .unwrap();
     assert_eq!(seen.0, ["settled", "slow", "fast"]);
@@ -564,4 +561,71 @@ async fn load_checkpointed_honours_filter_position() {
         .map(|event| event.position)
         .collect();
     assert_eq!(positions, [second]);
+}
+
+struct Ignore;
+
+impl Reactor for Ignore {
+    type Id = Uuid;
+    type Metadata = TestMetadata;
+
+    const KIND: &'static str = Seen::KIND;
+
+    fn filters<S>(&self) -> ReactFilters<S, Self>
+    where
+        S: EventStore<Id = Uuid, Metadata = TestMetadata>,
+    {
+        ReactFilters::new().event::<TestEvent>()
+    }
+}
+
+impl React<TestEvent> for Ignore {
+    fn react(
+        &self,
+        _: EventContext<'_, Uuid, TestMetadata>,
+        _: &TestEvent,
+    ) -> impl Future<Output = Result<(), ReactError>> + Send {
+        std::future::ready(Ok(()))
+    }
+}
+
+/// One store type serves every use, with the position type inferred.
+#[tokio::test]
+async fn one_snapshot_store_type_serves_every_use() {
+    let db = TestDb::new().await;
+    let store: Store<Uuid, TestMetadata> = Store::new(db.pool.clone());
+    store.migrate().await.unwrap();
+    let snapshots = snapshot::Store::new(db.pool.clone());
+    snapshot::migrate(&db.pool).await.unwrap();
+    let checkpoints = snapshot::Store::new(db.pool.clone());
+    let (position, xid) = raw_insert(&db.pool, Uuid::new_v4(), "event").await;
+
+    let repo = Repository::new(store).with_snapshots(snapshots.clone(), Policy::Always);
+    repo.subscribe::<Seen>(())
+        .with_snapshots(checkpoints.clone(), Policy::Always)
+        .start()
+        .await
+        .unwrap()
+        .stop()
+        .await
+        .unwrap();
+    repo.react(Ignore)
+        .with_checkpoints(snapshot::Store::new(db.pool.clone()), Policy::Always)
+        .start()
+        .await
+        .unwrap()
+        .stop()
+        .await
+        .unwrap();
+
+    // An aggregate may share its kind and id with a projection.
+    let aggregate = Snapshot {
+        position,
+        data: "aggregate",
+    };
+    snapshots.save(Seen::KIND, &(), aggregate).await.unwrap();
+
+    let saved: Snapshot<_, Seen> = checkpoints.load(Seen::KIND, &()).await.unwrap().unwrap();
+    assert_eq!(saved.position, Watermark { xid, position });
+    assert_eq!(saved.data.0, ["event"]);
 }
