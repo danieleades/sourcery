@@ -40,8 +40,8 @@ use std::{collections::HashMap, future::Future, marker::PhantomData, pin::Pin};
 use futures_core::Stream;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use thiserror::Error;
-use tokio::{sync::broadcast, task::JoinHandle};
-use tokio_stream::{StreamExt, wrappers::BroadcastStream};
+use tokio::{sync::watch, task::JoinHandle};
+use tokio_stream::{StreamExt, wrappers::WatchStream};
 
 use crate::{
     event::EventDecodeError,
@@ -49,12 +49,6 @@ use crate::{
     snapshot::{Snapshot, SnapshotStore},
     store::{EventFilter, EventStore, StoredEvent},
 };
-
-/// Capacity of the per-subscription broadcast channel backing
-/// [`Subscription::updates`]. A consumer that falls this far behind skips the
-/// intervening states (and can resync via [`Subscription::current`]) rather
-/// than stalling the runtime.
-const UPDATES_CHANNEL_CAPACITY: usize = 1024;
 
 /// A stored event paired with the [`Checkpoint`](SubscribableStore::Checkpoint)
 /// that marks its place in the commit-ordered delivery stream.
@@ -376,41 +370,23 @@ where
 /// Read the materialised state at any time with [`current`](Self::current), or
 /// await a write with [`wait_for`](Self::wait_for) /
 /// [`read_after`](Self::read_after). For reactive consumers,
-/// [`updates`](Self::updates) hands back the current snapshot together with a
-/// [`Stream`] of every subsequent state, taken atomically so no update is lost
-/// or duplicated across the boundary. Call [`stop()`] for graceful shutdown.
+/// [`updates`](Self::updates) hands back the current state together with a
+/// [`Stream`] that yields the latest state whenever it changes. Call [`stop()`]
+/// for graceful shutdown.
 ///
 /// [`stop()`]: Self::stop
 pub struct Subscription<P, Cp, StoreError>
 where
     StoreError: std::error::Error + 'static,
 {
-    /// Broadcasts each applied projection state to live [`updates`] streams.
-    /// The runtime only sends when there is at least one receiver, so a
-    /// subscription used purely for [`current`]/[`wait_for`] never queues
-    /// anything.
-    ///
-    /// [`updates`]: Self::updates
-    /// [`current`]: Self::current
-    /// [`wait_for`]: Self::wait_for
-    ///
-    /// Weak, so the runtime owns the channel and [`updates`] streams end when
-    /// it stops.
-    updates_tx: broadcast::WeakSender<P>,
     /// Latest checkpoint the runtime has processed (`None` until the first
     /// event). Drives [`processed`](Self::processed) and
     /// [`wait_for`](Self::wait_for); closes when the runtime task ends.
-    progress: tokio::sync::watch::Receiver<Option<Cp>>,
-    /// Latest projection state the runtime has applied. Seeded with the resume
-    /// baseline and republished after every event, so
-    /// [`current`](Self::current) reads the live read model without
-    /// subscribing to the update stream.
-    ///
-    /// A plain `Arc<Mutex<P>>` rather than a `watch` channel: the latter's
-    /// `Receiver<P>` would require `P: Sync` for the subscription to stay
-    /// `Sync`, tightening the bound on [`wait_for`](Self::wait_for). The
-    /// mutex is only ever held to clone in/out, never across an `.await`.
-    current: std::sync::Arc<std::sync::Mutex<P>>,
+    progress: watch::Receiver<Option<Cp>>,
+    /// Latest projection state the runtime has applied, seeded with the resume
+    /// baseline. Closes when the runtime task ends, which ends every
+    /// [`updates`](Self::updates) stream.
+    state: watch::Receiver<P>,
     handle: SubscriptionHandle<StoreError>,
 }
 
@@ -425,7 +401,7 @@ where
     /// Returns the subscription's error if it failed before being stopped.
     pub async fn stop(self) -> Result<(), RunnerError<StoreError>>
     where
-        P: Send,
+        P: Send + Sync,
         Cp: Send + Sync,
         StoreError: Send,
     {
@@ -457,67 +433,35 @@ where
     /// update stream, so it composes with [`wait_for`](Self::wait_for): await a
     /// write's [`ConsistencyToken`], then call `current()` to observe a read
     /// model guaranteed to reflect that write.
-    ///
-    /// # Panics
-    ///
-    /// Panics only if the background task panicked while updating the
-    /// projection (poisoning the internal mutex); a healthy subscription
-    /// never panics here.
     #[must_use]
     pub fn current(&self) -> P
     where
         P: Clone,
     {
-        self.current
-            .lock()
-            .expect("projection mutex poisoned")
-            .clone()
+        self.state.borrow().clone()
     }
 
-    /// Subscribe to live projection updates, returning the current state and a
-    /// [`Stream`] of every state that follows.
+    /// The current state, plus a [`Stream`] that yields the latest state
+    /// whenever it changes.
     ///
-    /// The snapshot and the stream are taken atomically: every event is on
-    /// exactly one side of the boundary — folded into the returned snapshot, or
-    /// yielded by the stream — so none is lost or duplicated. This avoids the
-    /// snapshot-then-subscribe race of reading [`current`](Self::current) and
-    /// subscribing separately. Events processed before this call (including the
-    /// catch-up phase) are reflected in the snapshot, not replayed through the
-    /// stream.
+    /// Events processed before this call, including the catch-up phase, are
+    /// already in the returned state. The stream carries everything after it.
     ///
-    /// Each stream item is the projection state after one event. A consumer
-    /// that falls behind the channel's capacity skips the intervening states
-    /// rather than blocking the runtime; call [`current`](Self::current) to
-    /// resynchronise. Ignore the snapshot (`let (_, stream) = sub.updates();`)
-    /// for a pure live-delta stream.
+    /// Items are *states*, not individual events: if several events are applied
+    /// before the consumer polls again, it sees only the newest state. A slow
+    /// consumer therefore never holds up the subscription or builds up a queue.
+    /// To act on every event, use a [`Reactor`](crate::reactor::Reactor).
     ///
     /// The stream ends when the subscription stops, whether through
     /// [`stop`](Self::stop) or a failure. Call [`stop`](Self::stop) to surface
     /// the underlying error.
-    ///
-    /// # Panics
-    ///
-    /// Panics only if the background task panicked while updating the
-    /// projection (poisoning the internal mutex); a healthy subscription never
-    /// panics here.
     pub fn updates(&self) -> (P, impl Stream<Item = P> + Send + 'static)
     where
-        P: Clone + Send + 'static,
+        P: Clone + Send + Sync + 'static,
     {
-        // Subscribe and snapshot under the same lock the runtime holds when it
-        // republishes state and broadcasts (see `handle_delivery`), so the
-        // snapshot/stream boundary is exact: an event folded into `snapshot`
-        // was broadcast before this `subscribe`, and any later event is
-        // delivered by the returned stream.
-        let guard = self.current.lock().expect("projection mutex poisoned");
-        let receiver = self.updates_tx.upgrade().map_or_else(
-            // Already stopped: a receiver with no sender yields nothing and
-            // ends.
-            || broadcast::channel(1).1,
-            |updates_tx| updates_tx.subscribe(),
-        );
-        let stream = BroadcastStream::new(receiver).filter_map(Result::ok);
-        (guard.clone(), stream)
+        let mut state = self.state.clone();
+        let current = state.borrow_and_update().clone();
+        (current, WatchStream::from_changes(state))
     }
 
     /// Wait for `token`, then return the latest projection state.
@@ -536,15 +480,9 @@ where
     ///
     /// Returns [`AwaitError::SubscriptionStopped`] if the runtime stops before
     /// reaching the requested token.
-    ///
-    /// # Panics
-    ///
-    /// Panics only if the background task panicked while updating the
-    /// projection (poisoning the internal mutex); a healthy subscription
-    /// never panics here.
     pub async fn read_after(&self, token: Option<ConsistencyToken<Cp>>) -> Result<P, AwaitError>
     where
-        P: Clone + Send,
+        P: Clone + Send + Sync,
         Cp: PartialOrd + Send + Sync,
         StoreError: Send,
     {
@@ -576,7 +514,7 @@ where
     /// underlying failure, if any.
     pub async fn wait_for(&self, token: ConsistencyToken<Cp>) -> Result<(), AwaitError>
     where
-        P: Send,
+        P: Send + Sync,
         Cp: PartialOrd + Send + Sync,
         StoreError: Send,
     {
@@ -663,26 +601,16 @@ where
             instance_id,
         } = self;
 
-        // Opt-in live update channel. The initial receiver is dropped: the
-        // runtime only broadcasts when a consumer has subscribed via
-        // `Subscription::updates`, so a subscription used purely for
-        // `current()`/`wait_for()` never clones or queues a single state.
-        let (updates_tx, _) = broadcast::channel(UPDATES_CHANNEL_CAPACITY);
-        let weak_updates_tx = updates_tx.downgrade();
-
         // Resume from the persisted checkpoint, if any.
         let (projection, from_checkpoint) = load_snapshot::<P, SS>(&snapshots, &instance_id).await;
 
-        // Live read model: seeded with the resume baseline and republished
-        // after each event so `current()` reads state without draining the
-        // update stream. Shared with the background task via `Arc<Mutex<_>>`.
-        let current = std::sync::Arc::new(std::sync::Mutex::new(projection.clone()));
+        let (state_tx, state) = watch::channel(projection.clone());
 
         // Read-your-writes progress channel. Seeded with the resume checkpoint
         // so `processed()`/`wait_for()` account for the snapshot baseline. The
         // background task advances it as it processes events; when the task
         // ends the sender drops, waking any waiters with `SubscriptionStopped`.
-        let (progress_tx, progress_rx) = tokio::sync::watch::channel(from_checkpoint.clone());
+        let (progress_tx, progress_rx) = watch::channel(from_checkpoint.clone());
 
         // Filters are position-free: the subscription cursor is the checkpoint,
         // passed to `subscribe` directly rather than baked into the filters.
@@ -707,8 +635,7 @@ where
             instance_id,
             handlers,
             projection,
-            updates_tx,
-            current: std::sync::Arc::clone(&current),
+            state_tx,
             events_since_snapshot: 0,
         };
 
@@ -731,9 +658,8 @@ where
 
         match ready_rx.await {
             Ok(()) => Ok(Subscription {
-                updates_tx: weak_updates_tx,
                 progress: progress_rx,
-                current,
+                state,
                 handle: SubscriptionHandle {
                     stop_tx: Some(stop_tx),
                     task: Some(task),
@@ -795,7 +721,7 @@ where
     Strategy: RunStrategy<S>,
 {
     pub(crate) strategy: Strategy,
-    pub(crate) progress_tx: tokio::sync::watch::Sender<Option<S::Checkpoint>>,
+    pub(crate) progress_tx: watch::Sender<Option<S::Checkpoint>>,
     pub(crate) catchup_target: Option<S::Checkpoint>,
     pub(crate) last_checkpoint: Option<S::Checkpoint>,
     pub(crate) observed: Option<S::Checkpoint>,
@@ -916,8 +842,7 @@ where
     instance_id: P::InstanceId,
     handlers: HashMap<&'static str, crate::projection::EventHandler<P, S>>,
     projection: P,
-    updates_tx: broadcast::Sender<P>,
-    current: std::sync::Arc<std::sync::Mutex<P>>,
+    state_tx: watch::Sender<P>,
     events_since_snapshot: u64,
 }
 
@@ -953,23 +878,9 @@ where
 
             self.events_since_snapshot += 1;
 
-            // Publish the new state and broadcast it under one lock. Holding
-            // the lock across both makes `updates()` (which subscribes and
-            // snapshots under the same lock) see an exact boundary. The shared
-            // runner only advances `wait_for` progress after `on_event` returns
-            // (and after `persist`), so a waiter that wakes on a checkpoint
-            // always observes a `current()` that already includes it. The
-            // broadcast is skipped when no consumer is subscribed, so a
-            // `current()`-only subscription never clones state for the stream.
-            {
-                let mut current = self.current.lock().expect("projection mutex poisoned");
-                *current = self.projection.clone();
-                if self.updates_tx.receiver_count() > 0 {
-                    // Clone through the guard so the broadcast provably
-                    // happens under the same lock `updates()` holds.
-                    let _ = self.updates_tx.send(current.clone());
-                }
-            }
+            // Published before the runner advances `wait_for` progress, so a
+            // waiter that wakes always observes this state.
+            self.state_tx.send_replace(self.projection.clone());
 
             Ok(RunEventOutcome::Processed)
         }
@@ -1023,7 +934,7 @@ fn signal(ready_tx: &mut Option<tokio::sync::oneshot::Sender<()>>) {
 /// ignores a dropped receiver.
 fn advance_observed<Cp>(
     observed: &mut Option<Cp>,
-    progress_tx: &tokio::sync::watch::Sender<Option<Cp>>,
+    progress_tx: &watch::Sender<Option<Cp>>,
     candidate: Cp,
 ) where
     Cp: Ord + Clone,
