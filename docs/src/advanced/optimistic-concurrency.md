@@ -79,7 +79,7 @@ retries for the contention you expect.
 3. The store checks if the actual version matches the expected version
 4. If they differ, the store returns a `ConcurrencyConflict` error
 
-The `inmemory::Store` supports this via its `stream_version()` method and the `expected_version` parameter on `commit_events_optimistic()`.
+Stores do this in `EventStore::append`, using its `expected` argument.
 
 ## Example
 

@@ -7,7 +7,7 @@ use sourcery::{
     Aggregate, Apply, ApplyProjection, Create, DomainEvent, EventContext, Handle, HandleCreate,
     Projection, Repository, RunnerError,
     repository::CommandError,
-    store::{EventStore, NonEmpty, inmemory},
+    store::{EventStore, ExpectedVersion, NonEmpty, inmemory},
 };
 use tokio_stream::StreamExt;
 
@@ -542,9 +542,10 @@ async fn updates_stream_ends_when_subscription_fails() {
     let (_, mut updates) = subscription.updates();
 
     store
-        .commit_events(
+        .append(
             Inventory::KIND,
             &"inv".to_string(),
+            ExpectedVersion::Any,
             NonEmpty::singleton(MalformedItem {}),
             &(),
         )

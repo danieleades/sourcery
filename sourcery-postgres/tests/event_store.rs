@@ -7,7 +7,7 @@ use nonempty::NonEmpty;
 use serde::{Deserialize, Serialize};
 use sourcery_core::{
     event::DomainEvent,
-    store::{EventFilter, EventStore},
+    store::{CommitError, EventFilter, EventStore, ExpectedVersion},
 };
 use sourcery_postgres::Store;
 use sqlx::PgPool;
@@ -120,19 +120,7 @@ async fn migrate_is_idempotent() {
 }
 
 #[tokio::test]
-async fn stream_version_returns_none_for_new_stream() {
-    let db = TestDb::new().await;
-    let store: Store<Uuid, TestMetadata> = Store::new(db.pool.clone());
-    store.migrate().await.unwrap();
-
-    let id = Uuid::new_v4();
-    let version = store.stream_version("test.aggregate", &id).await.unwrap();
-
-    assert!(version.is_none());
-}
-
-#[tokio::test]
-async fn commit_events_optimistic_new_creates_stream() {
+async fn append_creates_a_new_stream() {
     let db = TestDb::new().await;
     let store: Store<Uuid, TestMetadata> = Store::new(db.pool.clone());
     store.migrate().await.unwrap();
@@ -142,19 +130,21 @@ async fn commit_events_optimistic_new_creates_stream() {
     let metadata = test_metadata("user1");
 
     let result = store
-        .commit_events_optimistic("test.aggregate", &id, None, events, &metadata)
+        .append(
+            "test.aggregate",
+            &id,
+            ExpectedVersion::NoStream,
+            events,
+            &metadata,
+        )
         .await
         .unwrap();
 
     assert!(result.last_position > 0);
-
-    // Stream version should now be set
-    let version = store.stream_version("test.aggregate", &id).await.unwrap();
-    assert_eq!(version, Some(result.last_position));
 }
 
 #[tokio::test]
-async fn commit_events_optimistic_new_fails_for_existing_stream() {
+async fn append_expecting_no_stream_conflicts_with_an_existing_one() {
     let db = TestDb::new().await;
     let store: Store<Uuid, TestMetadata> = Store::new(db.pool.clone());
     store.migrate().await.unwrap();
@@ -164,10 +154,10 @@ async fn commit_events_optimistic_new_fails_for_existing_stream() {
 
     // First commit succeeds
     store
-        .commit_events_optimistic(
+        .append(
             "test.aggregate",
             &id,
-            None,
+            ExpectedVersion::NoStream,
             NonEmpty::singleton(test_event("data")),
             &metadata,
         )
@@ -176,20 +166,20 @@ async fn commit_events_optimistic_new_fails_for_existing_stream() {
 
     // Second commit expecting new stream should fail
     let result = store
-        .commit_events_optimistic(
+        .append(
             "test.aggregate",
             &id,
-            None,
+            ExpectedVersion::NoStream,
             NonEmpty::singleton(test_event("data")),
             &metadata,
         )
         .await;
 
-    assert!(result.is_err());
+    assert!(matches!(result, Err(CommitError::Conflict(_))));
 }
 
 #[tokio::test]
-async fn commit_events_optimistic_with_expected_version_succeeds() {
+async fn append_at_the_expected_version_succeeds() {
     let db = TestDb::new().await;
     let store: Store<Uuid, TestMetadata> = Store::new(db.pool.clone());
     store.migrate().await.unwrap();
@@ -199,10 +189,10 @@ async fn commit_events_optimistic_with_expected_version_succeeds() {
 
     // Create stream
     let first = store
-        .commit_events_optimistic(
+        .append(
             "test.aggregate",
             &id,
-            None,
+            ExpectedVersion::NoStream,
             NonEmpty::singleton(test_event("first")),
             &metadata,
         )
@@ -211,10 +201,10 @@ async fn commit_events_optimistic_with_expected_version_succeeds() {
 
     // Commit with correct expected version
     let second = store
-        .commit_events_optimistic(
+        .append(
             "test.aggregate",
             &id,
-            Some(first.last_position),
+            ExpectedVersion::Exact(first.last_position),
             NonEmpty::singleton(test_event("second")),
             &metadata,
         )
@@ -225,7 +215,7 @@ async fn commit_events_optimistic_with_expected_version_succeeds() {
 }
 
 #[tokio::test]
-async fn commit_events_optimistic_with_wrong_expected_version_fails() {
+async fn append_at_the_wrong_version_conflicts() {
     let db = TestDb::new().await;
     let store: Store<Uuid, TestMetadata> = Store::new(db.pool.clone());
     store.migrate().await.unwrap();
@@ -235,10 +225,10 @@ async fn commit_events_optimistic_with_wrong_expected_version_fails() {
 
     // Create stream
     store
-        .commit_events_optimistic(
+        .append(
             "test.aggregate",
             &id,
-            None,
+            ExpectedVersion::NoStream,
             NonEmpty::singleton(test_event("first")),
             &metadata,
         )
@@ -247,16 +237,16 @@ async fn commit_events_optimistic_with_wrong_expected_version_fails() {
 
     // Commit with wrong expected version
     let result = store
-        .commit_events_optimistic(
+        .append(
             "test.aggregate",
             &id,
-            Some(999), // Wrong version
+            ExpectedVersion::Exact(999), // Wrong version
             NonEmpty::singleton(test_event("second")),
             &metadata,
         )
         .await;
 
-    assert!(result.is_err());
+    assert!(matches!(result, Err(CommitError::Conflict(_))));
 }
 
 #[tokio::test]
@@ -269,10 +259,10 @@ async fn load_events_returns_stored_events() {
     let metadata = test_metadata("user1");
 
     store
-        .commit_events_optimistic(
+        .append(
             "test.aggregate",
             &id,
-            None,
+            ExpectedVersion::NoStream,
             NonEmpty::singleton(test_event("created data")),
             &metadata,
         )
@@ -302,10 +292,10 @@ async fn load_events_deduplicates_events_matched_by_multiple_filters() {
     let metadata = test_metadata("user1");
 
     store
-        .commit_events_optimistic(
+        .append(
             "test.aggregate",
             &id,
-            None,
+            ExpectedVersion::NoStream,
             NonEmpty::singleton(test_event("created data")),
             &metadata,
         )
@@ -338,10 +328,10 @@ async fn load_events_with_after_position_filter() {
 
     // Commit first event
     let first = store
-        .commit_events_optimistic(
+        .append(
             "test.aggregate",
             &id,
-            None,
+            ExpectedVersion::NoStream,
             NonEmpty::singleton(test_event("first")),
             &metadata,
         )
@@ -350,10 +340,10 @@ async fn load_events_with_after_position_filter() {
 
     // Commit second event
     store
-        .commit_events_optimistic(
+        .append(
             "test.aggregate",
             &id,
-            Some(first.last_position),
+            ExpectedVersion::Exact(first.last_position),
             NonEmpty::singleton(test_event("second")),
             &metadata,
         )
@@ -371,7 +361,7 @@ async fn load_events_with_after_position_filter() {
 }
 
 #[tokio::test]
-async fn commit_multiple_events_atomically() {
+async fn append_saves_every_event_in_order() {
     let db = TestDb::new().await;
     let store: Store<Uuid, TestMetadata> = Store::new(db.pool.clone());
     store.migrate().await.unwrap();
@@ -387,7 +377,13 @@ async fn commit_multiple_events_atomically() {
     .unwrap();
 
     let result = store
-        .commit_events_optimistic("test.aggregate", &id, None, events, &metadata)
+        .append(
+            "test.aggregate",
+            &id,
+            ExpectedVersion::NoStream,
+            events,
+            &metadata,
+        )
         .await
         .unwrap();
 
@@ -419,10 +415,10 @@ async fn events_are_ordered_by_position() {
 
     // Create events in different streams
     store
-        .commit_events_optimistic(
+        .append(
             "test.aggregate",
             &id1,
-            None,
+            ExpectedVersion::NoStream,
             NonEmpty::singleton(test_event("stream1-first")),
             &metadata,
         )
@@ -430,10 +426,10 @@ async fn events_are_ordered_by_position() {
         .unwrap();
 
     store
-        .commit_events_optimistic(
+        .append(
             "test.aggregate",
             &id2,
-            None,
+            ExpectedVersion::NoStream,
             NonEmpty::singleton(test_event("stream2-first")),
             &test_metadata("user2"),
         )
@@ -465,10 +461,10 @@ async fn metadata_is_preserved() {
     let metadata = test_metadata("special-user-123");
 
     store
-        .commit_events_optimistic(
+        .append(
             "test.aggregate",
             &id,
-            None,
+            ExpectedVersion::NoStream,
             NonEmpty::singleton(test_event("data")),
             &metadata,
         )
@@ -486,11 +482,11 @@ async fn metadata_is_preserved() {
 }
 
 // =============================================================================
-// Tests for commit_events (unchecked / last-writer-wins)
+// Tests for appending at any version
 // =============================================================================
 
 #[tokio::test]
-async fn commit_events_creates_stream() {
+async fn append_at_any_version_creates_a_stream() {
     let db = TestDb::new().await;
     let store: Store<Uuid, TestMetadata> = Store::new(db.pool.clone());
     store.migrate().await.unwrap();
@@ -500,19 +496,21 @@ async fn commit_events_creates_stream() {
     let metadata = test_metadata("user1");
 
     let result = store
-        .commit_events("test.aggregate", &id, events, &metadata)
+        .append(
+            "test.aggregate",
+            &id,
+            ExpectedVersion::Any,
+            events,
+            &metadata,
+        )
         .await
         .unwrap();
 
     assert!(result.last_position > 0);
-
-    // Stream version should now be set
-    let version = store.stream_version("test.aggregate", &id).await.unwrap();
-    assert_eq!(version, Some(result.last_position));
 }
 
 #[tokio::test]
-async fn commit_events_appends_to_existing_stream() {
+async fn append_at_any_version_adds_to_an_existing_stream() {
     let db = TestDb::new().await;
     let store: Store<Uuid, TestMetadata> = Store::new(db.pool.clone());
     store.migrate().await.unwrap();
@@ -522,9 +520,10 @@ async fn commit_events_appends_to_existing_stream() {
 
     // First commit
     let first = store
-        .commit_events(
+        .append(
             "test.aggregate",
             &id,
+            ExpectedVersion::Any,
             NonEmpty::singleton(test_event("first")),
             &metadata,
         )
@@ -533,9 +532,10 @@ async fn commit_events_appends_to_existing_stream() {
 
     // Second commit (no version check - should succeed)
     let second = store
-        .commit_events(
+        .append(
             "test.aggregate",
             &id,
+            ExpectedVersion::Any,
             NonEmpty::singleton(test_event("second")),
             &metadata,
         )
@@ -554,39 +554,6 @@ async fn commit_events_appends_to_existing_stream() {
     assert_eq!(events.len(), 2);
 }
 
-#[tokio::test]
-async fn commit_events_multiple_events_atomically() {
-    let db = TestDb::new().await;
-    let store: Store<Uuid, TestMetadata> = Store::new(db.pool.clone());
-    store.migrate().await.unwrap();
-
-    let id = Uuid::new_v4();
-    let metadata = test_metadata("user1");
-
-    let events = NonEmpty::from_vec(vec![
-        test_event("first"),
-        test_event("second"),
-        test_event("third"),
-    ])
-    .unwrap();
-
-    let result = store
-        .commit_events("test.aggregate", &id, events, &metadata)
-        .await
-        .unwrap();
-
-    // Load all events
-    let filters = vec![EventFilter::for_aggregate(
-        "test-event",
-        "test.aggregate",
-        id,
-    )];
-    let loaded = store.load_events(&filters).await.unwrap();
-
-    assert_eq!(loaded.len(), 3);
-    assert_eq!(loaded[2].position(), result.last_position);
-}
-
 // =============================================================================
 // Tests for decode_event
 // =============================================================================
@@ -602,9 +569,10 @@ async fn decode_event_deserializes_stored_event() {
     let metadata = test_metadata("user1");
 
     store
-        .commit_events(
+        .append(
             "test.aggregate",
             &id,
+            ExpectedVersion::Any,
             NonEmpty::singleton(original_event.clone()),
             &metadata,
         )
@@ -632,20 +600,16 @@ async fn non_uuid_newtype_id_round_trips() {
     let id = Sku("WIDGET-001".to_string());
     let metadata = test_metadata("user1");
 
-    let committed = store
-        .commit_events_optimistic(
+    store
+        .append(
             "catalog.product",
             &id,
-            None,
+            ExpectedVersion::NoStream,
             NonEmpty::singleton(test_event("listed")),
             &metadata,
         )
         .await
         .unwrap();
-
-    // The stream is keyed by the newtype id.
-    let version = store.stream_version("catalog.product", &id).await.unwrap();
-    assert_eq!(version, Some(committed.last_position));
 
     // And the id decodes back out of the TEXT column unchanged.
     let filters = vec![EventFilter::for_aggregate(
@@ -672,7 +636,7 @@ async fn unchecked_commit_draws_positions_after_locking_the_stream() {
     let metadata = test_metadata("user1");
     let event = || NonEmpty::singleton(test_event("data"));
     store
-        .commit_events(KIND, &id, event(), &metadata)
+        .append(KIND, &id, ExpectedVersion::Any, event(), &metadata)
         .await
         .unwrap();
 
@@ -686,7 +650,11 @@ async fn unchecked_commit_draws_positions_after_locking_the_stream() {
     // ...while an unchecked commit queues behind it...
     let second = tokio::spawn({
         let (store, metadata) = (store.clone(), metadata.clone());
-        async move { store.commit_events(KIND, &id, event(), &metadata).await }
+        async move {
+            store
+                .append(KIND, &id, ExpectedVersion::Any, event(), &metadata)
+                .await
+        }
     });
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         while sqlx::query_scalar::<_, i64>("SELECT count(*) FROM pg_locks WHERE NOT granted")
@@ -716,7 +684,13 @@ async fn unchecked_commit_draws_positions_after_locking_the_stream() {
     let second_position = second.await.unwrap().unwrap().last_position;
     assert!(second_position > first_position);
     store
-        .commit_events_optimistic(KIND, &id, Some(second_position), event(), &metadata)
+        .append(
+            KIND,
+            &id,
+            ExpectedVersion::Exact(second_position),
+            event(),
+            &metadata,
+        )
         .await
         .unwrap();
 }

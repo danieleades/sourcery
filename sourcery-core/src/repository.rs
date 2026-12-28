@@ -44,7 +44,7 @@ use crate::{
     projection::{EventHandler, Projection, ProjectionError, Routes},
     reactor::{Reactor, ReactorBuilder},
     snapshot::{NoSnapshots, Snapshot, SnapshotPolicy, SnapshotStore},
-    store::{EventFilter, EventStore, OptimisticCommitError, StoredEvent, StoredEvents},
+    store::{CommitError, EventFilter, EventStore, ExpectedVersion, StoredEvent, StoredEvents},
     subscription::{CheckpointedEvents, ConsistencyToken, SubscribableStore, SubscriptionBuilder},
 };
 
@@ -629,19 +629,19 @@ where
                 )
             });
 
+        let expected = version.map_or(ExpectedVersion::NoStream, ExpectedVersion::Exact);
         let committed = self
             .store
-            .commit_events_optimistic::<A::Event>(A::KIND, id, version, events, metadata)
+            .append(A::KIND, id, expected, events, metadata)
             .await
             .map_err(|error| match error {
                 // The commit expected a new stream, so a conflict means it
                 // exists.
-                OptimisticCommitError::Conflict(_) if is_new => {
+                CommitError::Conflict(_) if is_new => {
                     CommandError::Lifecycle(LifecycleError::AggregateAlreadyExists)
                 }
-                OptimisticCommitError::Conflict(conflict) => CommandError::Concurrency(conflict),
-                OptimisticCommitError::Store(err)
-                | OptimisticCommitError::Serialization { source: err, .. } => {
+                CommitError::Conflict(conflict) => CommandError::Concurrency(conflict),
+                CommitError::Store(err) | CommitError::Serialization { source: err, .. } => {
                     CommandError::Store(err)
                 }
             })?;

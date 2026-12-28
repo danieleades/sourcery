@@ -37,15 +37,15 @@ use nonempty::NonEmpty;
 let events = NonEmpty::singleton(my_event);
 
 // Append without a version check (the repository never does this)
-store.commit_events("account", &account_id, events.clone(), &metadata).await?;
+store.append("account", &account_id, ExpectedVersion::Any, events.clone(), &metadata).await?;
 
 // Append only if the stream is still at the expected version
 store
-    .commit_events_optimistic("account", &account_id, Some(expected_version), events, &metadata)
+    .append("account", &account_id, ExpectedVersion::Exact(expected_version), events, &metadata)
     .await?;
 ```
 
-`commit_events_optimistic` fails with `ConcurrencyConflict` when the expected and actual stream versions differ.
+`append` fails with `CommitError::Conflict` when the stream isn't as expected. Use `ExpectedVersion::NoStream` to require a new one.
 
 ## Loading Events with Filters
 

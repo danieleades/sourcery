@@ -62,7 +62,7 @@ use thiserror::Error;
 use crate::{
     aggregate::{Aggregate, Handle, HandleCreate},
     repository::Repository,
-    store::{CommitError, EventStore},
+    store::{CommitError, EventStore, ExpectedVersion},
 };
 
 // =============================================================================
@@ -157,13 +157,14 @@ pub trait RepositoryTestExt: StoreAccess + Send {
 
             let metadata = <Self::Store as EventStore>::Metadata::default();
             self.store()
-                .commit_events(A::KIND, &id, events, &metadata)
+                .append(A::KIND, &id, ExpectedVersion::Any, events, &metadata)
                 .await
                 .map(|_| ())
                 .map_err(|e| match e {
                     CommitError::Store(err) | CommitError::Serialization { source: err, .. } => {
                         SeedError::Store(err)
                     }
+                    CommitError::Conflict(_) => unreachable!("any version is accepted"),
                 })
         }
     }
@@ -226,11 +227,18 @@ pub trait RepositoryTestExt: StoreAccess + Send {
     {
         async move {
             self.store()
-                .commit_events(aggregate_kind, id, NonEmpty::singleton(event), &metadata)
+                .append(
+                    aggregate_kind,
+                    id,
+                    ExpectedVersion::Any,
+                    NonEmpty::singleton(event),
+                    &metadata,
+                )
                 .await
                 .map(|_| ())
                 .map_err(|e| match e {
                     CommitError::Store(err) | CommitError::Serialization { source: err, .. } => err,
+                    CommitError::Conflict(_) => unreachable!("any version is accepted"),
                 })
         }
     }
@@ -817,11 +825,6 @@ mod repository_test_ext_tests {
         .await
         .unwrap();
 
-        assert_eq!(
-            repo.store().stream_version(Score::KIND, &id).await.unwrap(),
-            Some(1)
-        );
-
         // Verify events are loadable
         let loaded: Score = repo.load(&id).await.unwrap().expect("score should exist");
         assert_eq!(loaded.total, 30);
@@ -842,11 +845,6 @@ mod repository_test_ext_tests {
         repo.inject_concurrent_event::<Score>(&id, PointsAdded { points: 50 }.into())
             .await
             .unwrap();
-
-        assert_eq!(
-            repo.store().stream_version(Score::KIND, &id).await.unwrap(),
-            Some(1)
-        );
 
         // Verify both events are reflected
         let loaded: Score = repo.load(&id).await.unwrap().expect("score should exist");

@@ -21,9 +21,8 @@ use nonempty::NonEmpty;
 use tokio::sync::broadcast;
 
 use crate::{
-    concurrency::ConcurrencyConflict,
     store::{
-        CommitError, Committed, EventFilter, EventStore, LoadEventsResult, OptimisticCommitError,
+        CommitError, Committed, EventFilter, EventStore, ExpectedVersion, LoadEventsResult,
         StoredEvent, StreamKey,
     },
     subscription::{Checkpointed, CheckpointedEvents, Delivery, SubscribableStore},
@@ -122,32 +121,15 @@ where
             .map_err(|e| InMemoryError::Deserialization(Box::new(e)))
     }
 
-    #[tracing::instrument(skip(self, aggregate_id))]
-    fn stream_version<'a>(
-        &'a self,
-        aggregate_kind: &'a str,
-        aggregate_id: &'a Self::Id,
-    ) -> impl Future<Output = Result<Option<u64>, Self::Error>> + Send + 'a {
-        let stream_key = StreamKey::new(aggregate_kind, aggregate_id.clone());
-        let version = {
-            let inner = self.inner.read().expect("in-memory store lock poisoned");
-            inner
-                .streams
-                .get(&stream_key)
-                .and_then(|s| s.last().map(|e| e.position))
-        };
-        tracing::trace!(?version, "retrieved stream version");
-        std::future::ready(Ok(version))
-    }
-
     #[tracing::instrument(skip(self, aggregate_id, events, metadata), fields(event_count = events.len()))]
-    fn commit_events<'a, E>(
+    fn append<'a, E>(
         &'a self,
         aggregate_kind: &'a str,
         aggregate_id: &'a Self::Id,
+        expected: ExpectedVersion<Self::Position>,
         events: NonEmpty<E>,
         metadata: &'a Self::Metadata,
-    ) -> impl Future<Output = Result<Committed<u64, u64>, CommitError<Self::Error>>> + Send + 'a
+    ) -> impl Future<Output = Result<Committed<u64, u64>, CommitError<u64, Self::Error>>> + Send + 'a
     where
         E: crate::event::EventKind + serde::Serialize + Send + Sync + 'a,
         Self::Metadata: Clone,
@@ -157,43 +139,6 @@ where
                 .map_err(|(index, source)| CommitError::Serialization { index, source })?;
 
             let mut inner = self.inner.write().expect("in-memory store lock poisoned");
-            let (last_position, notify_tx) =
-                commit_staged(&mut inner, aggregate_kind, aggregate_id, staged, metadata);
-            drop(inner);
-            // Notify subscribers of the new position (ignore send errors -- no
-            // receivers is fine)
-            let _ = notify_tx.send(last_position);
-            tracing::debug!(events_appended = events.len(), "events committed to stream");
-            Ok(Committed {
-                last_position,
-                checkpoint: last_position,
-            })
-        })();
-
-        std::future::ready(result)
-    }
-
-    #[tracing::instrument(skip(self, aggregate_id, events, metadata), fields(event_count = events.len()))]
-    fn commit_events_optimistic<'a, E>(
-        &'a self,
-        aggregate_kind: &'a str,
-        aggregate_id: &'a Self::Id,
-        expected_version: Option<Self::Position>,
-        events: NonEmpty<E>,
-        metadata: &'a Self::Metadata,
-    ) -> impl Future<Output = Result<Committed<u64, u64>, OptimisticCommitError<u64, Self::Error>>>
-    + Send
-    + 'a
-    where
-        E: crate::event::EventKind + serde::Serialize + Send + Sync + 'a,
-        Self::Metadata: Clone,
-    {
-        let result = (|| {
-            let staged = stage_events(&events).map_err(|(index, source)| {
-                OptimisticCommitError::Serialization { index, source }
-            })?;
-
-            let mut inner = self.inner.write().expect("in-memory store lock poisoned");
             let stream_key = StreamKey::new(aggregate_kind, aggregate_id.clone());
 
             let current = inner
@@ -201,23 +146,13 @@ where
                 .get(&stream_key)
                 .and_then(|s| s.last().map(|e| e.position));
 
-            if current != expected_version {
-                tracing::debug!(?expected_version, ?current, "version mismatch");
-                return Err(ConcurrencyConflict {
-                    expected: expected_version,
-                    actual: current,
-                }
-                .into());
-            }
+            expected.check(current.as_ref())?;
 
             let (last_position, notify_tx) =
                 commit_staged(&mut inner, aggregate_kind, aggregate_id, staged, metadata);
             drop(inner);
             let _ = notify_tx.send(last_position);
-            tracing::debug!(
-                events_appended = events.len(),
-                "events committed to stream (optimistic)"
-            );
+            tracing::debug!(events_appended = events.len(), "events committed to stream");
             Ok(Committed {
                 last_position,
                 checkpoint: last_position,
@@ -532,31 +467,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn version_returns_none_for_new_stream() {
-        let store = Store::<String, ()>::new();
-        let version = store
-            .stream_version("test-agg", &"id".to_string())
-            .await
-            .unwrap();
-        assert!(version.is_none());
-    }
-
-    #[tokio::test]
-    async fn version_returns_position_after_commit() {
-        let store = Store::<String, ()>::new();
-        let id = "id".to_string();
-        let events = NonEmpty::singleton(TestEvent { value: 1 });
-
-        store
-            .commit_events("test-agg", &id, events, &())
-            .await
-            .unwrap();
-
-        let version = store.stream_version("test-agg", &id).await.unwrap();
-        assert_eq!(version, Some(0));
-    }
-
-    #[tokio::test]
     async fn commit_with_wrong_version_returns_conflict() {
         let store = Store::<String, ()>::new();
         let id = "id".to_string();
@@ -564,17 +474,17 @@ mod tests {
 
         // First, create the stream
         store
-            .commit_events("test-agg", &id, events1, &())
+            .append("test-agg", &id, ExpectedVersion::Any, events1, &())
             .await
             .unwrap();
 
         // Try to commit with wrong expected version
         let events2 = NonEmpty::singleton(TestEvent { value: 2 });
         let result = store
-            .commit_events_optimistic("test-agg", &id, Some(99), events2, &())
+            .append("test-agg", &id, ExpectedVersion::Exact(99), events2, &())
             .await;
 
-        assert!(matches!(result, Err(OptimisticCommitError::Conflict(_))));
+        assert!(matches!(result, Err(CommitError::Conflict(_))));
     }
 
     #[tokio::test]
@@ -585,16 +495,16 @@ mod tests {
 
         // First, create the stream
         store
-            .commit_events("test-agg", &id, events, &())
+            .append("test-agg", &id, ExpectedVersion::Any, events, &())
             .await
             .unwrap();
 
         // Try to commit expecting new stream
         let events2 = NonEmpty::singleton(TestEvent { value: 2 });
         let result = store
-            .commit_events_optimistic("test-agg", &id, None, events2, &())
+            .append("test-agg", &id, ExpectedVersion::NoStream, events2, &())
             .await;
 
-        assert!(matches!(result, Err(OptimisticCommitError::Conflict(_))));
+        assert!(matches!(result, Err(CommitError::Conflict(_))));
     }
 }

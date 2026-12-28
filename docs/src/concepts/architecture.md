@@ -60,7 +60,7 @@ Store -> Repo: "Vec<StoredEvent>" {style.stroke-dash: 3}
 Repo -> Agg: "replay events (apply)"
 Repo -> Agg: "handle(command)"
 Agg -> Repo: "Vec<Event>" {style.stroke-dash: 3}
-Repo -> Store: "commit_events()"
+Repo -> Store: "append()"
 Repo -> Snap: "save(), if the policy says so"
 Repo -> App: "Ok(())" {style.stroke-dash: 3}
 ```

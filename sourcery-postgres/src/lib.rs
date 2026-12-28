@@ -18,10 +18,9 @@ use std::{fmt::Display, marker::PhantomData, str::FromStr, sync::Arc};
 use nonempty::NonEmpty;
 use serde::{Serialize, de::DeserializeOwned};
 use sourcery_core::{
-    concurrency::ConcurrencyConflict,
     event::DomainEvent,
     store::{
-        CommitError, Committed, EventFilter, EventStore, LoadEventsResult, OptimisticCommitError,
+        CommitError, Committed, EventFilter, EventStore, ExpectedVersion, LoadEventsResult,
         StoredEvent,
     },
 };
@@ -259,7 +258,7 @@ async fn lock_stream(
     .await?)
 }
 
-/// Shared tail of both commit paths: insert the prepared events, advance the
+/// Insert the prepared events, advance the
 /// stream's `last_position`, commit the transaction, and wake subscribers.
 ///
 /// Takes ownership of `tx` and commits it. Returns the position and checkpoint
@@ -339,38 +338,23 @@ where
         E::deserialize(&stored.data).map_err(|e| Error::Deserialization(Box::new(e)))
     }
 
-    async fn stream_version<'a>(
-        &'a self,
-        aggregate_kind: &'a str,
-        aggregate_id: &'a Self::Id,
-    ) -> Result<Option<Self::Position>, Self::Error> {
-        let result: Option<i64> = sqlx::query_scalar(
-            r"SELECT last_position FROM es_streams WHERE aggregate_kind = $1 AND aggregate_id = $2",
-        )
-        .bind(aggregate_kind)
-        .bind(aggregate_id.to_string())
-        .fetch_optional(&self.pool)
-        .await?
-        .flatten();
-
-        Ok(result)
-    }
-
     #[tracing::instrument(
         skip(self, events, metadata),
         fields(
             aggregate_kind,
             aggregate_id = %aggregate_id,
+            ?expected,
             events_len = events.len()
         )
     )]
-    async fn commit_events<'a, E>(
+    async fn append<'a, E>(
         &'a self,
         aggregate_kind: &'a str,
         aggregate_id: &'a Self::Id,
+        expected: ExpectedVersion<Self::Position>,
         events: NonEmpty<E>,
         metadata: &'a Self::Metadata,
-    ) -> Result<Committed<i64, Watermark>, CommitError<Self::Error>>
+    ) -> Result<Committed<i64, Watermark>, CommitError<i64, Self::Error>>
     where
         E: sourcery_core::event::EventKind + serde::Serialize + Send + Sync + 'a,
         Self::Metadata: Clone,
@@ -384,9 +368,11 @@ where
             .await
             .map_err(|e| CommitError::Store(Error::Database(e)))?;
 
-        lock_stream(&mut tx, aggregate_kind, &aggregate_id.to_string())
+        let current = lock_stream(&mut tx, aggregate_kind, &aggregate_id.to_string())
             .await
             .map_err(CommitError::Store)?;
+
+        expected.check(current.as_ref())?;
 
         let committed = append_events_and_commit(
             tx,
@@ -398,61 +384,6 @@ where
         )
         .await
         .map_err(CommitError::Store)?;
-
-        Ok(committed)
-    }
-
-    #[tracing::instrument(
-        skip(self, events, metadata),
-        fields(
-            aggregate_kind,
-            aggregate_id = %aggregate_id,
-            expected_version,
-            events_len = events.len()
-        )
-    )]
-    async fn commit_events_optimistic<'a, E>(
-        &'a self,
-        aggregate_kind: &'a str,
-        aggregate_id: &'a Self::Id,
-        expected_version: Option<Self::Position>,
-        events: NonEmpty<E>,
-        metadata: &'a Self::Metadata,
-    ) -> Result<Committed<i64, Watermark>, OptimisticCommitError<i64, Self::Error>>
-    where
-        E: sourcery_core::event::EventKind + serde::Serialize + Send + Sync + 'a,
-        Self::Metadata: Clone,
-    {
-        let prepared = serialize_events(&events)
-            .map_err(|(index, source)| OptimisticCommitError::Serialization { index, source })?;
-
-        let mut tx = self
-            .pool
-            .begin()
-            .await
-            .map_err(|e| OptimisticCommitError::Store(Error::Database(e)))?;
-
-        let current = lock_stream(&mut tx, aggregate_kind, &aggregate_id.to_string())
-            .await
-            .map_err(OptimisticCommitError::Store)?;
-
-        if current != expected_version {
-            return Err(OptimisticCommitError::Conflict(ConcurrencyConflict {
-                expected: expected_version,
-                actual: current,
-            }));
-        }
-
-        let committed = append_events_and_commit(
-            tx,
-            aggregate_kind,
-            aggregate_id,
-            prepared,
-            metadata,
-            &self.wakeups,
-        )
-        .await
-        .map_err(OptimisticCommitError::Store)?;
 
         Ok(committed)
     }

@@ -5,15 +5,15 @@
 //! state and succeeds.
 
 use sourcery::{
-    Aggregate, Repository, StorageKey,
-    store::{EventStore, NonEmpty, OptimisticCommitError},
+    Aggregate, DomainEvent, Repository, StorageKey,
+    store::{CommitError, EventFilter, EventStore, ExpectedVersion, NonEmpty},
     test::RepositoryTestExt,
 };
 use storefront::{
     app::AppStore,
     domain::{
         ids::{OrderId, ProductId},
-        product::{ListProduct, Product, Reserve, StockReserved},
+        product::{ListProduct, Product, ProductListed, Reserve, StockReserved},
     },
     metadata::RequestContext,
 };
@@ -39,11 +39,9 @@ async fn optimistic_conflict_is_detected_then_resolved_by_retry() {
     .unwrap();
 
     // Capture the version a writer would have loaded.
-    let stale_version = repo
-        .event_store()
-        .stream_version(Product::KIND, &key)
-        .await
-        .unwrap();
+    let listed = EventFilter::for_aggregate(ProductListed::KIND, Product::KIND, key.clone());
+    let events = repo.event_store().load_events(&[listed]).await.unwrap();
+    let stale_version = ExpectedVersion::Exact(events[0].position);
 
     // A concurrent writer reserves stock, advancing the stream version. The
     // `inject_event` helper takes the raw stream kind and key, so it works with
@@ -66,7 +64,7 @@ async fn optimistic_conflict_is_detected_then_resolved_by_retry() {
     let order_b = OrderId::new();
     let conflict = repo
         .event_store()
-        .commit_events_optimistic(
+        .append(
             Product::KIND,
             &key,
             stale_version,
@@ -78,7 +76,7 @@ async fn optimistic_conflict_is_detected_then_resolved_by_retry() {
         )
         .await;
     assert!(
-        matches!(conflict, Err(OptimisticCommitError::Conflict(_))),
+        matches!(conflict, Err(CommitError::Conflict(_))),
         "stale commit must be rejected"
     );
 

@@ -9,7 +9,7 @@
 //! Events flow through a simple lifecycle during persistence:
 //!
 //! ```text
-//! DomainEvent ──commit_events()──▶ Database
+//! DomainEvent ─────append()──────▶ Database
 //!                                      │
 //! DomainEvent ◀──decode_event()── StoredEvent ◀──load_events()─┘
 //! ```
@@ -153,27 +153,45 @@ impl<Id, Pos> EventFilter<Id, Pos> {
     }
 }
 
-/// Error from commit operations without version checking.
-#[derive(Debug, Error)]
-pub enum CommitError<StoreError>
-where
-    StoreError: std::error::Error,
-{
-    /// Failed to serialise an event.
-    #[error("failed to serialize event at index {index}")]
-    Serialization {
-        index: usize,
-        #[source]
-        source: StoreError,
-    },
-    /// Underlying store error.
-    #[error("store error: {0}")]
-    Store(#[source] StoreError),
+/// What a stream must look like for [`EventStore::append`] to add to it.
+///
+/// A stream's version is the position of its last event.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ExpectedVersion<Position> {
+    /// Append whatever the version. Never conflicts.
+    Any,
+    /// The stream must not have any events yet.
+    NoStream,
+    /// The stream must be at exactly this version.
+    Exact(Position),
 }
 
-/// Error from commit operations with optimistic concurrency checking.
+impl<Position: Clone + PartialEq + std::fmt::Debug> ExpectedVersion<Position> {
+    /// Compare with the stream's current version, or `None` if it has no
+    /// events. Stores must do this and the write as one atomic step.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ConcurrencyConflict`] if the stream isn't as expected.
+    pub fn check(&self, actual: Option<&Position>) -> Result<(), ConcurrencyConflict<Position>> {
+        let expected = match self {
+            Self::Any => return Ok(()),
+            Self::NoStream => None,
+            Self::Exact(version) => Some(version),
+        };
+        if expected == actual {
+            return Ok(());
+        }
+        Err(ConcurrencyConflict {
+            expected: expected.cloned(),
+            actual: actual.cloned(),
+        })
+    }
+}
+
+/// Error from [`EventStore::append`].
 #[derive(Debug, Error)]
-pub enum OptimisticCommitError<Pos, StoreError>
+pub enum CommitError<Pos, StoreError>
 where
     Pos: std::fmt::Debug,
     StoreError: std::error::Error,
@@ -274,69 +292,28 @@ pub trait EventStore: Send + Sync {
     where
         E: crate::event::DomainEvent + serde::de::DeserializeOwned;
 
-    /// Get the current version (latest position) for an aggregate stream.
+    /// Append events to an aggregate's stream, if it is as `expected`.
     ///
-    /// Returns `None` for streams with no events.
-    ///
-    /// # Errors
-    ///
-    /// Returns a store-specific error when the operation fails.
-    fn stream_version<'a>(
-        &'a self,
-        aggregate_kind: &'a str,
-        aggregate_id: &'a Self::Id,
-    ) -> impl Future<Output = Result<Option<Self::Position>, Self::Error>> + Send + 'a;
-
-    /// Commit events to an aggregate stream without version checking.
-    ///
-    /// Events are serialised and persisted atomically. No conflict detection
-    /// is performed (last-writer-wins).
+    /// Either all of the events are saved or none are. Use
+    /// [`ExpectedVersion::check`] to compare versions.
     ///
     /// # Errors
     ///
     /// Returns [`CommitError::Serialization`] if an event fails to serialise,
-    /// or [`CommitError::Store`] if persistence fails.
+    /// [`CommitError::Conflict`] if the stream isn't as `expected`, or
+    /// [`CommitError::Store`] if persistence fails.
     #[allow(clippy::type_complexity)]
-    fn commit_events<'a, E>(
+    fn append<'a, E>(
         &'a self,
         aggregate_kind: &'a str,
         aggregate_id: &'a Self::Id,
-        events: NonEmpty<E>,
-        metadata: &'a Self::Metadata,
-    ) -> impl Future<
-        Output = Result<Committed<Self::Position, Self::Checkpoint>, CommitError<Self::Error>>,
-    > + Send
-    + 'a
-    where
-        E: crate::event::EventKind + serde::Serialize + Send + Sync + 'a,
-        Self::Metadata: Clone;
-
-    /// Commit events to an aggregate stream with optimistic concurrency
-    /// control.
-    ///
-    /// Events are serialised and persisted atomically. The commit fails if:
-    /// - `expected_version` is `Some(v)` and the current version differs from
-    ///   `v`
-    /// - `expected_version` is `None` and the stream already has events (new
-    ///   aggregate expected)
-    ///
-    /// # Errors
-    ///
-    /// Returns [`OptimisticCommitError::Serialization`] if an event fails to
-    /// serialise, [`OptimisticCommitError::Conflict`] if the version check
-    /// fails, or [`OptimisticCommitError::Store`] if persistence fails.
-    #[allow(clippy::type_complexity)]
-    fn commit_events_optimistic<'a, E>(
-        &'a self,
-        aggregate_kind: &'a str,
-        aggregate_id: &'a Self::Id,
-        expected_version: Option<Self::Position>,
+        expected: ExpectedVersion<Self::Position>,
         events: NonEmpty<E>,
         metadata: &'a Self::Metadata,
     ) -> impl Future<
         Output = Result<
             Committed<Self::Position, Self::Checkpoint>,
-            OptimisticCommitError<Self::Position, Self::Error>,
+            CommitError<Self::Position, Self::Error>,
         >,
     > + Send
     + 'a

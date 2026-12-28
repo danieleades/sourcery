@@ -47,7 +47,7 @@ use nonempty::NonEmpty;
 use sourcery::event::{DomainEvent, EventKind};
 use sourcery::store::{
     CommitError, Committed, EventFilter, EventStore,
-    OptimisticCommitError, StoredEvent,
+    ExpectedVersion, StoredEvent,
 };
 use sourcery::ConcurrencyConflict;
 
@@ -75,50 +75,24 @@ impl EventStore for PostgresEventStore {
             .map_err(Into::into)
     }
 
-    fn stream_version<'a>(
+    fn append<'a, E>(
         &'a self,
         aggregate_kind: &'a str,
         aggregate_id: &'a Self::Id,
-    ) -> impl Future<Output = Result<Option<Self::Position>, Self::Error>> + Send + 'a
-    {
-        async move {
-            todo!("SELECT MAX(position) WHERE aggregate_kind = $1 AND aggregate_id = $2")
-        }
-    }
-
-    fn commit_events<'a, E>(
-        &'a self,
-        aggregate_kind: &'a str,
-        aggregate_id: &'a Self::Id,
+        expected: ExpectedVersion<Self::Position>,
         events: NonEmpty<E>,
         metadata: &'a Self::Metadata,
-    ) -> impl Future<Output = Result<Committed<Self::Position, Self::Checkpoint>, CommitError<Self::Error>>> + Send + 'a
+    ) -> impl Future<Output = Result<Committed<Self::Position, Self::Checkpoint>, CommitError<Self::Position, Self::Error>>> + Send + 'a
     where
         E: EventKind + serde::Serialize + Send + Sync + 'a,
         Self::Metadata: Clone,
     {
         async move {
-            // Serialize each event with e.kind() and serde_json::to_value(e)
-            // INSERT atomically, return Committed { last_position, checkpoint }
-            todo!()
-        }
-    }
-
-    fn commit_events_optimistic<'a, E>(
-        &'a self,
-        aggregate_kind: &'a str,
-        aggregate_id: &'a Self::Id,
-        expected_version: Option<Self::Position>,
-        events: NonEmpty<E>,
-        metadata: &'a Self::Metadata,
-    ) -> impl Future<Output = Result<Committed<Self::Position, Self::Checkpoint>, OptimisticCommitError<Self::Position, Self::Error>>> + Send + 'a
-    where
-        E: EventKind + serde::Serialize + Send + Sync + 'a,
-        Self::Metadata: Clone,
-    {
-        async move {
-            // Check version, return Conflict on mismatch
-            // Serialize and INSERT atomically
+            // In one transaction:
+            // 1. Lock the stream and get its latest position
+            // 2. expected.check(latest.as_ref())?
+            // 3. INSERT each event, using e.kind() and serde_json::to_value(e)
+            // Then return Committed { last_position, checkpoint }
             todo!()
         }
     }
@@ -160,10 +134,10 @@ CREATE UNIQUE INDEX idx_events_stream_version
 ```
 
 ```rust,ignore
-// In commit_events_optimistic:
+// In append:
 // 1. Get current max version for stream
-// 2. Compare against expected_version
-// 3. If mismatch, return OptimisticCommitError::Conflict(ConcurrencyConflict { expected, actual })
+// 2. Compare with expected.check(max.as_ref()), which returns a conflict if they differ
+// 3. Handle ExpectedVersion::Any, which accepts whatever is there
 // 4. Insert with version + 1
 // 5. Handle unique constraint violation as concurrency conflict
 ```
@@ -211,7 +185,7 @@ async fn test_commit_and_load() {
 
     // Commit events
     let events = NonEmpty::singleton(MyEvent { data: "test".into() });
-    store.commit_events("account", &"ACC-001".into(), events, &metadata).await?;
+    store.append("account", &"ACC-001".into(), ExpectedVersion::Any, events, &metadata).await?;
 
     // Load and verify
     let loaded = store
@@ -229,15 +203,15 @@ async fn test_optimistic_concurrency() {
 
     // Create initial event
     let events = NonEmpty::singleton(MyEvent { data: "first".into() });
-    store.commit_events_optimistic("account", &id, None, events, &metadata).await?;
+    store.append("account", &id, ExpectedVersion::NoStream, events, &metadata).await?;
 
     // Concurrent write with wrong version should fail
     let events = NonEmpty::singleton(MyEvent { data: "second".into() });
     let result = store
-        .commit_events_optimistic("account", &id, Some(999), events, &metadata)
+        .append("account", &id, ExpectedVersion::Exact(999), events, &metadata)
         .await;
 
-    assert!(matches!(result, Err(OptimisticCommitError::Conflict(_))));
+    assert!(matches!(result, Err(CommitError::Conflict(_))));
 }
 ```
 

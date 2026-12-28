@@ -12,7 +12,7 @@ use sourcery_core::{
     projection::{ApplyProjection, EventContext, Filters, Projection},
     repository::Repository,
     snapshot::{Snapshot, SnapshotPolicy, SnapshotStore},
-    store::{EventFilter, EventStore},
+    store::{EventFilter, EventStore, ExpectedVersion},
     subscription::{Checkpointed, Delivery, SubscribableStore},
 };
 use sourcery_postgres::{
@@ -112,7 +112,7 @@ where
 }
 
 /// Insert one event directly, returning `(position, xid)`. Used to construct
-/// precise concurrency scenarios that `commit_events` (which commits
+/// precise concurrency scenarios that `append` (which commits
 /// immediately) cannot express.
 async fn raw_insert<'c>(
     executor: impl sqlx::PgExecutor<'c>,
@@ -144,9 +144,10 @@ async fn subscription_catches_up_then_streams_live() {
     // Two events committed before subscribing (the catch-up set).
     for data in ["a", "b"] {
         store
-            .commit_events(
+            .append(
                 "test.agg",
                 &id,
+                ExpectedVersion::Any,
                 NonEmpty::singleton(TestEvent {
                     data: data.to_string(),
                 }),
@@ -165,9 +166,10 @@ async fn subscription_catches_up_then_streams_live() {
 
     // A live commit is delivered (NOTIFY wakes the subscriber).
     store
-        .commit_events(
+        .append(
             "test.agg",
             &id,
+            ExpectedVersion::Any,
             NonEmpty::singleton(TestEvent {
                 data: "c".to_string(),
             }),
@@ -241,9 +243,10 @@ async fn subscription_resumes_from_checkpoint() {
     let id = Uuid::new_v4();
     for data in ["a", "b", "c"] {
         store
-            .commit_events(
+            .append(
                 "test.agg",
                 &id,
+                ExpectedVersion::Any,
                 NonEmpty::singleton(TestEvent {
                     data: data.to_string(),
                 }),
@@ -278,9 +281,10 @@ async fn current_checkpoint_reports_latest() {
 
     let id = Uuid::new_v4();
     store
-        .commit_events(
+        .append(
             "test.agg",
             &id,
+            ExpectedVersion::Any,
             NonEmpty::singleton(TestEvent {
                 data: "a".to_string(),
             }),
@@ -304,14 +308,14 @@ async fn commits_return_the_checkpoint_of_their_last_event() {
 
     let batch = NonEmpty::from_vec(vec![event("a"), event("b")]).unwrap();
     let first = store
-        .commit_events("test.agg", &id, batch, &metadata())
+        .append("test.agg", &id, ExpectedVersion::Any, batch, &metadata())
         .await
         .unwrap();
     let second = store
-        .commit_events_optimistic(
+        .append(
             "test.agg",
             &id,
-            Some(first.last_position),
+            ExpectedVersion::Exact(first.last_position),
             NonEmpty::singleton(event("c")),
             &metadata(),
         )
@@ -402,7 +406,13 @@ async fn racing_writers_keep_each_stream_in_order() {
                     data: String::new(),
                 };
                 store
-                    .commit_events("test.agg", &id, NonEmpty::singleton(event), &metadata())
+                    .append(
+                        "test.agg",
+                        &id,
+                        ExpectedVersion::Any,
+                        NonEmpty::singleton(event),
+                        &metadata(),
+                    )
                     .await
                     .unwrap();
             });

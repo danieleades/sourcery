@@ -18,8 +18,8 @@ use sourcery::{
     repository::CommandError,
     snapshot::{Snapshot, SnapshotPolicy, SnapshotStore, inmemory::Store as InMemorySnapshotStore},
     store::{
-        CommitError, Committed, EventFilter, EventStore, NonEmpty, OptimisticCommitError,
-        StoredEvent, inmemory,
+        CommitError, Committed, EventFilter, EventStore, ExpectedVersion, NonEmpty, StoredEvent,
+        inmemory,
     },
 };
 use thiserror::Error;
@@ -545,41 +545,15 @@ impl EventStore for SabotageStore {
         self.inner.decode_event(stored)
     }
 
-    fn stream_version<'a>(
+    fn append<'a, E>(
         &'a self,
         aggregate_kind: &'a str,
         aggregate_id: &'a String,
-    ) -> impl Future<Output = Result<Option<u64>, inmemory::InMemoryError>> + Send + 'a {
-        self.inner.stream_version(aggregate_kind, aggregate_id)
-    }
-
-    fn commit_events<'a, E>(
-        &'a self,
-        aggregate_kind: &'a str,
-        aggregate_id: &'a String,
+        expected: ExpectedVersion<u64>,
         events: NonEmpty<E>,
         _metadata: &'a (),
-    ) -> impl Future<Output = Result<Committed<u64, u64>, CommitError<inmemory::InMemoryError>>>
+    ) -> impl Future<Output = Result<Committed<u64, u64>, CommitError<u64, inmemory::InMemoryError>>>
     + Send
-    + 'a
-    where
-        E: EventKind + Serialize + Send + Sync + 'a,
-        (): Clone,
-    {
-        self.inner
-            .commit_events(aggregate_kind, aggregate_id, events, &())
-    }
-
-    fn commit_events_optimistic<'a, E>(
-        &'a self,
-        aggregate_kind: &'a str,
-        aggregate_id: &'a String,
-        expected_version: Option<u64>,
-        events: NonEmpty<E>,
-        _metadata: &'a (),
-    ) -> impl Future<
-        Output = Result<Committed<u64, u64>, OptimisticCommitError<u64, inmemory::InMemoryError>>,
-    > + Send
     + 'a
     where
         E: EventKind + Serialize + Send + Sync + 'a,
@@ -588,26 +562,27 @@ impl EventStore for SabotageStore {
         let kind = aggregate_kind.to_string();
         let id = aggregate_id.clone();
         let inner = self.inner.clone();
-        // Only sabotage the first update (expected_version is Some for updates,
-        // None for creates). Compare-exchange atomically claims the sabotage
-        // slot.
-        let inject = expected_version.is_some()
-            && self
-                .conflicted
-                .compare_exchange(false, true, Ordering::Relaxed, Ordering::Relaxed)
-                .is_ok();
-        async move {
-            if inject {
-                Err(ConcurrencyConflict {
-                    expected: expected_version,
-                    actual: expected_version.map(|v| v + 1),
-                }
-                .into())
-            } else {
-                inner
-                    .commit_events_optimistic(&kind, &id, expected_version, events, &())
-                    .await
+        // Only sabotage the first update, not creates. Compare-exchange
+        // atomically claims the sabotage slot.
+        let conflict = match expected {
+            ExpectedVersion::Exact(version)
+                if self
+                    .conflicted
+                    .compare_exchange(false, true, Ordering::Relaxed, Ordering::Relaxed)
+                    .is_ok() =>
+            {
+                Some(ConcurrencyConflict {
+                    expected: Some(version),
+                    actual: Some(version + 1),
+                })
             }
+            _ => None,
+        };
+        async move {
+            if let Some(conflict) = conflict {
+                return Err(conflict.into());
+            }
+            inner.append(&kind, &id, expected, events, &()).await
         }
     }
 
@@ -685,20 +660,12 @@ async fn per_aggregate_ids_share_one_string_store() {
     let product_key: String = product_id.to_key();
     let order_key: String = order_id.to_key();
     assert_ne!(product_key, order_key);
-    assert!(
-        repo.event_store()
-            .stream_version(Product::KIND, &product_key)
-            .await
-            .unwrap()
-            .is_some()
-    );
-    assert!(
-        repo.event_store()
-            .stream_version(Order::KIND, &order_key)
-            .await
-            .unwrap()
-            .is_some()
-    );
+    let filters = [
+        EventFilter::for_aggregate(ProductCreated::KIND, Product::KIND, product_key),
+        EventFilter::for_aggregate(OrderPlaced::KIND, Order::KIND, order_key),
+    ];
+    let events = repo.event_store().load_events(&filters).await.unwrap();
+    assert_eq!(events.len(), 2);
 }
 
 /// A per-order read model scoped to one `Order` instance. The store is keyed on
@@ -891,13 +858,7 @@ async fn no_events_does_not_persist_or_snapshot() {
     let id = "c1".to_string();
     repo.create::<Counter, NoOp>(&id, &NoOp, &()).await.unwrap();
 
-    assert!(
-        repo.event_store()
-            .stream_version(Counter::KIND, &id)
-            .await
-            .unwrap()
-            .is_none()
-    );
+    assert!(repo.load::<Counter>(&id).await.unwrap().is_none());
     assert!(
         repo.snapshot_store()
             .load::<Counter>(Counter::KIND, &id)
