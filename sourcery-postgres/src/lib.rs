@@ -220,12 +220,17 @@ where
     Ok(prepared)
 }
 
-/// Lock the stream's row, creating it if absent, and return its current
-/// version.
+/// Lock the stream, creating its row if absent, and return its current version.
 ///
-/// Every commit takes this lock *before* its events draw positions, so
-/// positions within a stream follow commit order and `last_position` only ever
-/// moves forward.
+/// Every commit takes this lock before anything else, so within a stream both
+/// orders events are read in follow commit order: positions, and the
+/// `(xid, position)` order of subscriptions.
+///
+/// The row lock alone is not enough. When several writers race to create a
+/// stream, Postgres can assign one its `xid` *before* it waits for the winner,
+/// and its events would then sort before the winner's. An advisory lock never
+/// assigns an `xid`, so taking it first closes that window. A hash collision
+/// only makes two streams wait for each other.
 async fn lock_stream(
     tx: &mut sqlx::Transaction<'_, Postgres>,
     aggregate_kind: &str,
@@ -236,7 +241,8 @@ async fn lock_stream(
     Ok(sqlx::query_scalar(
         r"
         INSERT INTO es_streams (aggregate_kind, aggregate_id, last_position)
-        VALUES ($1, $2, NULL)
+        SELECT $1, $2, NULL
+        FROM pg_advisory_xact_lock(hashtextextended($2, hashtext($1)))
         ON CONFLICT (aggregate_kind, aggregate_id)
         DO UPDATE SET last_position = es_streams.last_position
         RETURNING last_position
