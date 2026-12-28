@@ -47,8 +47,8 @@ use crate::{
     reactor::{Reactor, ReactorBuilder},
     snapshot::{OfferSnapshotError, Snapshot, SnapshotOffer, SnapshotStore},
     store::{
-        CommitError, EventFilter, EventStore, GloballyOrderedStore, OptimisticCommitError,
-        StoredEvents,
+        CommitError, Committed, EventFilter, EventStore, GloballyOrderedStore,
+        OptimisticCommitError, StoredEvents,
     },
     subscription::{ConsistencyToken, SubscribableStore, SubscriptionBuilder},
 };
@@ -117,7 +117,10 @@ pub trait CommitPolicy<S: EventStore>: private::Sealed {
         events: NonEmpty<E>,
         metadata: &S::Metadata,
     ) -> impl std::future::Future<
-        Output = Result<S::Position, CommitPolicyError<Self::ConcurrencyError, S::Error>>,
+        Output = Result<
+            Committed<S::Position>,
+            CommitPolicyError<Self::ConcurrencyError, S::Error>,
+        >,
     > + Send
     where
         E: EventKind + Serialize + Send + Sync,
@@ -370,21 +373,19 @@ where
         _expected: Option<S::Position>,
         events: NonEmpty<E>,
         metadata: &S::Metadata,
-    ) -> Result<S::Position, CommitPolicyError<Self::ConcurrencyError, S::Error>>
+    ) -> Result<Committed<S::Position>, CommitPolicyError<Self::ConcurrencyError, S::Error>>
     where
         E: EventKind + Serialize + Send + Sync,
         S::Metadata: Clone,
     {
-        let committed = store
+        store
             .commit_events(kind, id, events, metadata)
             .await
             .map_err(|e| match e {
                 CommitError::Store(err) | CommitError::Serialization { source: err, .. } => {
                     CommitPolicyError::Store(err)
                 }
-            })?;
-
-        Ok(committed.last_position)
+            })
     }
 }
 
@@ -401,12 +402,12 @@ where
         expected: Option<S::Position>,
         events: NonEmpty<E>,
         metadata: &S::Metadata,
-    ) -> Result<S::Position, CommitPolicyError<Self::ConcurrencyError, S::Error>>
+    ) -> Result<Committed<S::Position>, CommitPolicyError<Self::ConcurrencyError, S::Error>>
     where
         E: EventKind + Serialize + Send + Sync,
         S::Metadata: Clone,
     {
-        let committed = store
+        store
             .commit_events_optimistic(kind, id, expected, events, metadata)
             .await
             .map_err(|e| match e {
@@ -417,9 +418,7 @@ where
                 | OptimisticCommitError::Serialization { source: err, .. } => {
                     CommitPolicyError::Store(err)
                 }
-            })?;
-
-        Ok(committed.last_position)
+            })
     }
 }
 
@@ -873,13 +872,29 @@ where
         C: CommitPolicy<S>,
         M: SnapshotPolicy<S, A> + Sync,
     {
-        let new_position =
-            C::commit::<A::Event>(&self.store, A::KIND, id, expected_version, events, metadata)
-                .await
-                .map_err(|error| match error {
-                    CommitPolicyError::Concurrency(conflict) => CommandError::Concurrency(conflict),
-                    CommitPolicyError::Store(store_error) => CommandError::Store(store_error),
-                })?;
+        let Committed {
+            previous_version,
+            last_position: new_position,
+        } = C::commit::<A::Event>(
+            &self.store,
+            A::KIND,
+            id,
+            expected_version.clone(),
+            events,
+            metadata,
+        )
+        .await
+        .map_err(|error| match error {
+            CommitPolicyError::Concurrency(conflict) => CommandError::Concurrency(conflict),
+            CommitPolicyError::Store(store_error) => CommandError::Store(store_error),
+        })?;
+
+        // Under `Unchecked`, another writer may have appended events since the
+        // aggregate was loaded. The prepared state lacks them, so saving it at
+        // `new_position` would hide them from every later load.
+        if previous_version != expected_version {
+            return Ok(new_position);
+        }
 
         self.snapshots
             .offer_snapshot(

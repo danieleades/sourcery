@@ -98,7 +98,7 @@ impl EventStore for PostgresEventStore {
     {
         async move {
             // Serialize each event with e.kind() and serde_json::to_value(e)
-            // INSERT atomically, return Committed { last_position }
+            // INSERT atomically, return Committed { previous_version, last_position }
             todo!()
         }
     }

@@ -1117,3 +1117,56 @@ async fn update_with_retry_retries_on_concurrency_conflict() {
         "both the create and the retried update are applied"
     );
 }
+
+/// Appends 100 behind the repository's back while handling the command, as a
+/// concurrent writer would between load and commit.
+struct AddDuringConcurrentWrite {
+    amount: i32,
+    store: inmemory::Store<String, ()>,
+}
+
+impl Handle<AddDuringConcurrentWrite> for Counter {
+    type HandleError = Self::Error;
+
+    fn handle(&self, command: &AddDuringConcurrentWrite) -> Result<Vec<Self::Event>, Self::Error> {
+        let id = "c1".to_string();
+        let commit = std::pin::pin!(command.store.commit_events(
+            Self::KIND,
+            &id,
+            NonEmpty::singleton(ValueAdded { amount: 100 }),
+            &(),
+        ));
+        // The in-memory store completes on first poll.
+        assert!(
+            commit
+                .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+                .is_ready()
+        );
+        Ok(vec![
+            ValueAdded {
+                amount: command.amount,
+            }
+            .into(),
+        ])
+    }
+}
+
+#[tokio::test]
+async fn unchecked_snapshot_does_not_hide_concurrent_events() {
+    let store = inmemory::Store::<String, ()>::new();
+    let repo = Repository::new(store.clone())
+        .without_concurrency_checking()
+        .with_snapshots(sourcery::snapshot::inmemory::Store::always());
+    let id = "c1".to_string();
+
+    repo.create::<Counter, AddValue>(&id, &AddValue { amount: 1 }, &())
+        .await
+        .unwrap();
+    let command = AddDuringConcurrentWrite { amount: 10, store };
+    repo.update::<Counter, AddDuringConcurrentWrite>(&id, &command, &())
+        .await
+        .unwrap();
+
+    let counter = repo.load::<Counter>(&id).await.unwrap().unwrap();
+    assert_eq!(counter.value, 111);
+}

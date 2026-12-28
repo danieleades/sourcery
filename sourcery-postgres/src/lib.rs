@@ -371,7 +371,7 @@ where
             .await
             .map_err(|e| CommitError::Store(Error::Database(e)))?;
 
-        lock_stream(&mut tx, aggregate_kind, &aggregate_id.to_string())
+        let previous_version = lock_stream(&mut tx, aggregate_kind, &aggregate_id.to_string())
             .await
             .map_err(CommitError::Store)?;
 
@@ -380,7 +380,10 @@ where
                 .await
                 .map_err(CommitError::Store)?;
 
-        Ok(Committed { last_position })
+        Ok(Committed {
+            previous_version,
+            last_position,
+        })
     }
 
     #[tracing::instrument(
@@ -429,7 +432,10 @@ where
                 .await
                 .map_err(OptimisticCommitError::Store)?;
 
-        Ok(Committed { last_position })
+        Ok(Committed {
+            previous_version: current,
+            last_position,
+        })
     }
 
     #[allow(clippy::type_complexity)]

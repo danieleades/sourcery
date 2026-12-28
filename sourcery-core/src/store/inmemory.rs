@@ -154,14 +154,14 @@ where
                 .map_err(|(index, source)| CommitError::Serialization { index, source })?;
 
             let mut inner = self.inner.write().expect("in-memory store lock poisoned");
-            let (last_position, notify_tx) =
+            let (committed, notify_tx) =
                 commit_staged(&mut inner, aggregate_kind, aggregate_id, staged, metadata);
             drop(inner);
             // Notify subscribers of the new position (ignore send errors -- no
             // receivers is fine)
-            let _ = notify_tx.send(last_position);
+            let _ = notify_tx.send(committed.last_position);
             tracing::debug!(events_appended = events.len(), "events committed to stream");
-            Ok(Committed { last_position })
+            Ok(committed)
         })();
 
         std::future::ready(result)
@@ -202,15 +202,15 @@ where
                 .into());
             }
 
-            let (last_position, notify_tx) =
+            let (committed, notify_tx) =
                 commit_staged(&mut inner, aggregate_kind, aggregate_id, staged, metadata);
             drop(inner);
-            let _ = notify_tx.send(last_position);
+            let _ = notify_tx.send(committed.last_position);
             tracing::debug!(
                 events_appended = events.len(),
                 "events committed to stream (optimistic)"
             );
-            Ok(Committed { last_position })
+            Ok(committed)
         })();
 
         std::future::ready(result)
@@ -388,7 +388,7 @@ fn commit_staged<Id, M>(
     aggregate_id: &Id,
     staged: Vec<(String, serde_json::Value)>,
     metadata: &M,
-) -> (u64, broadcast::Sender<u64>)
+) -> (Committed<u64>, broadcast::Sender<u64>)
 where
     Id: Clone + Eq + std::hash::Hash,
     M: Clone,
@@ -411,9 +411,13 @@ where
         });
     }
 
-    inner.streams.entry(stream_key).or_default().extend(stored);
-    let notify_tx = inner.notify_tx.clone();
-    (last_position, notify_tx)
+    let stream = inner.streams.entry(stream_key).or_default();
+    let committed = Committed {
+        previous_version: stream.last().map(|event| event.position),
+        last_position,
+    };
+    stream.extend(stored);
+    (committed, inner.notify_tx.clone())
 }
 
 /// Load all events matching the given filters, sorted by position.

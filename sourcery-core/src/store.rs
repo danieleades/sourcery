@@ -175,6 +175,10 @@ where
 /// Successful commit of events to a stream.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Committed<Pos> {
+    /// Stream version immediately before this commit, or `None` for a new
+    /// stream. An unchecked commit may find it newer than the version the
+    /// caller loaded.
+    pub previous_version: Option<Pos>,
     /// Position of the last event written in the batch.
     pub last_position: Pos,
 }
