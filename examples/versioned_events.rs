@@ -1,6 +1,6 @@
 //! Versioned Events Example
 //!
-//! Demonstrates using the `versioned` crate with event sourcing to handle
+//! Demonstrates using the `serde-evolve` crate with event sourcing to handle
 //! evolving event schemas and metadata over time.
 //!
 //! This example shows:
@@ -30,15 +30,16 @@ use sourcery::{
 // Versioned Domain Event - OrderPlaced
 // =============================================================================
 
+// ANCHOR: versioned_event
 /// Current domain event for order placement.
 ///
-/// This is what the application code works with. The versioned crate handles
+/// This is what the application code works with. `serde-evolve` handles
 /// deserialising historical versions and migrating them to this structure.
 #[derive(Clone, Debug, PartialEq, Eq, Versioned)]
 #[versioned(
-    mode = "infallible",
-    chain(order_placed_versions::V1, order_placed_versions::V2, order_placed_versions::V3),
-    transparent = true  // Enable direct serde support
+    1 = order_placed_versions::V1,
+    2 = order_placed_versions::V2,
+    3 = order_placed_versions::V3,
 )]
 pub struct OrderPlaced {
     pub product_sku: String,
@@ -46,11 +47,13 @@ pub struct OrderPlaced {
     pub customer_id: String,
     pub delivery_address: String,
 }
+// ANCHOR_END: versioned_event
 
+// ANCHOR: event_versions
 /// Historical versions of the [`OrderPlaced`] event.
 ///
-/// This module contains the wire format DTOs for each version. The versioned
-/// crate automatically migrates from V1 → V2 → V3 → `OrderPlaced`.
+/// This module contains the saved form of each version. `serde-evolve` migrates
+/// from V1 → V2 → V3 → `OrderPlaced`.
 mod order_placed_versions {
     use serde::{Deserialize, Serialize};
 
@@ -127,6 +130,7 @@ mod order_placed_versions {
         }
     }
 }
+// ANCHOR_END: event_versions
 
 // Implement DomainEvent for the current version
 impl DomainEvent for OrderPlaced {
@@ -143,9 +147,8 @@ impl DomainEvent for OrderPlaced {
 /// infrastructure metadata alongside domain events.
 #[derive(Clone, Debug, Default, Versioned)]
 #[versioned(
-    mode = "infallible",
-    chain(metadata_versions::V1, metadata_versions::V2),
-    transparent = true
+    1 = metadata_versions::V1,
+    2 = metadata_versions::V2,
 )]
 pub struct OrderMetadata {
     pub timestamp: Option<std::time::SystemTime>,
@@ -398,10 +401,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // ========================================
     println!("1. Simulating historical V1 event from the past...");
 
-    let v1_json = r#"{"_version":"1","product_sku":"WIDGET-001","quantity":5}"#;
+    let v1_json = r#"{"v1":{"product_sku":"WIDGET-001","quantity":5}}"#;
     println!("   V1 JSON: {v1_json}\n");
 
-    // With transparent mode, versioned events deserialize directly
+    // Old versions are migrated as they are deserialized
     let v1_event: OrderPlaced = serde_json::from_str(v1_json)?;
     println!("   Migrated to current schema:");
     println!("     Product: {}", v1_event.product_sku);
@@ -414,8 +417,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // ========================================
     println!("2. Simulating historical V2 event...");
 
-    let v2_json =
-        r#"{"_version":"2","product_sku":"GADGET-002","quantity":3,"customer_id":"CUST-123"}"#;
+    let v2_json = r#"{"v2":{"product_sku":"GADGET-002","quantity":3,"customer_id":"CUST-123"}}"#;
     println!("   V2 JSON: {v2_json}\n");
 
     let v2_event: OrderPlaced = serde_json::from_str(v2_json)?;
@@ -524,7 +526,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // ========================================
     println!("\n6. Versioned metadata example...");
 
-    let v1_metadata_json = r#"{"_version":"1","timestamp":null,"user_id":"user-123"}"#;
+    let v1_metadata_json = r#"{"v1":{"timestamp":null,"user_id":"user-123"}}"#;
     let metadata_v1: OrderMetadata = serde_json::from_str(v1_metadata_json)?;
 
     println!("   V1 metadata migrated:");
