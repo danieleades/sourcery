@@ -974,14 +974,12 @@ async fn load_projection_with_snapshot_stores_and_resumes_from_snapshot() {
         .unwrap();
     assert_eq!(total.total, 10);
 
-    assert!(
-        snapshots
-            .load::<CounterTotal>(CounterTotal::KIND, &id)
-            .await
-            .unwrap()
-            .is_some(),
-        "snapshot must be stored after first projection load"
-    );
+    // With no events to replay, the state can only come from the snapshot.
+    let saved: CounterTotal = Repository::new(inmemory::Store::<String, ()>::new())
+        .load_projection_with_snapshot(&id, &snapshots, snapshot::Policy::Never)
+        .await
+        .unwrap();
+    assert_eq!(saved.total, 10);
 
     // Add a new event after the snapshot was taken.
     repo.update::<Counter>(&id, &())

@@ -89,9 +89,13 @@ pub trait Store<Id: Sync>: Send + Sync {
     /// Error type for snapshot operations.
     type Error: std::error::Error + Send + Sync + 'static;
 
-    /// Load the most recent snapshot for an aggregate.
+    /// Load the most recent snapshot saved under this kind and id.
     ///
     /// Returns `Ok(None)` if no snapshot exists.
+    ///
+    /// Treat `kind` as opaque text. For an aggregate or a reactor, it's the
+    /// `KIND`. For a projection, it also has a hash of the events that the
+    /// projection receives, so that changing them starts a new snapshot.
     ///
     /// # Errors
     ///

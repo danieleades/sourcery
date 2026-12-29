@@ -1232,3 +1232,82 @@ async fn redelivered_events_keep_their_id() {
     assert_ne!(seen[0], seen[1]);
     assert_eq!(seen[..2], seen[2..]);
 }
+
+/// A later version of [`RecordingReactor`], which also handles [`ItemRemoved`].
+struct RecordingReactorV2(Arc<Mutex<Vec<String>>>);
+
+impl Reactor for RecordingReactorV2 {
+    type AggregateId = String;
+    type Metadata = ();
+
+    const KIND: &'static str = RecordingReactor::KIND;
+
+    fn filters<S>(&self) -> reactor::Filters<S, Self>
+    where
+        S: event::Store<Id = String, Metadata = ()>,
+    {
+        reactor::Filters::new()
+            .event::<ItemAdded>()
+            .event::<ItemRemoved>()
+    }
+}
+
+impl React<ItemAdded> for RecordingReactorV2 {
+    fn react(
+        &self,
+        _: EventContext<'_, String, ()>,
+        event: &ItemAdded,
+    ) -> impl Future<Output = Result<(), reactor::Failure>> + Send {
+        self.0.lock().unwrap().push(event.name.clone());
+        std::future::ready(Ok(()))
+    }
+}
+
+impl React<ItemRemoved> for RecordingReactorV2 {
+    fn react(
+        &self,
+        _: EventContext<'_, String, ()>,
+        _: &ItemRemoved,
+    ) -> impl Future<Output = Result<(), reactor::Failure>> + Send {
+        self.0.lock().unwrap().push("removed".to_string());
+        std::future::ready(Ok(()))
+    }
+}
+
+/// Starting again would repeat every side effect, so unlike a projection, a
+/// reactor carries on from its checkpoint.
+#[tokio::test]
+async fn changing_a_reactors_events_keeps_its_checkpoint() {
+    let repo = Repository::new(inmemory::Store::new());
+    let checkpoints = snapshot::inmemory::Store::<u64>::new();
+    let id = "bin1".to_string();
+
+    repo.inject_event("bin", &id, ItemRemoved, ())
+        .await
+        .unwrap();
+    add_item(&repo, "inv1", "old").await;
+    repo.react(RecordingReactor::new(Arc::default()))
+        .with_checkpoints(checkpoints.clone(), snapshot::Policy::Always)
+        .start()
+        .await
+        .unwrap()
+        .stop()
+        .await
+        .unwrap();
+
+    add_item(&repo, "inv1", "new").await;
+    repo.inject_event("bin", &id, ItemRemoved, ())
+        .await
+        .unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    repo.react(RecordingReactorV2(Arc::clone(&seen)))
+        .with_checkpoints(checkpoints, snapshot::Policy::Always)
+        .start()
+        .await
+        .unwrap()
+        .stop()
+        .await
+        .unwrap();
+
+    assert_eq!(*seen.lock().unwrap(), ["new", "removed"]);
+}

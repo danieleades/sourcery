@@ -744,6 +744,11 @@ where
     /// differing instance-id types. The store is borrowed, so the caller
     /// retains it across calls.
     ///
+    /// A snapshot is only used if it was saved with the same filters. After you
+    /// change which events the projection receives, the next load replays them
+    /// all. A change to how events are applied isn't detected: change
+    /// [`Projection::KIND`] for that.
+    ///
     /// # Errors
     ///
     /// Returns [`projection::Error`] when the store fails to load events or
@@ -766,16 +771,18 @@ where
             + DeserializeOwned
             + Sync,
         P::InstanceId: Send + Sync,
+        S::Id: Serialize,
         PS: snapshot::Store<P::InstanceId, Position = S::Checkpoint> + Sync,
         M: Sync,
     {
         tracing::debug!("loading projection with snapshot");
 
-        let (mut projection, checkpoint) =
-            crate::subscription::load_snapshot::<P, PS>(snapshots, instance_id).await;
-
         let routes = P::filters::<S>(instance_id).routes;
         let event_filters = routes.event_filters();
+        let kind = projection::snapshot_kind::<P, S>(&event_filters);
+
+        let (mut projection, checkpoint) =
+            subscription::load_snapshot::<P, PS>(snapshots, kind.as_deref(), instance_id).await;
 
         let CheckpointedEvents { settled, unsettled } = self
             .store
@@ -785,14 +792,15 @@ where
 
         let events = settled.iter().map(|delivery| &delivery.event);
         replay_projection_events(&mut projection, events, &routes, &self.store)?;
-        if let Some(last) = settled.last()
+        if let Some(kind) = &kind
+            && let Some(last) = settled.last()
             && policy.is_due(settled.len() as u64)
         {
             let snapshot = Snapshot {
                 position: last.checkpoint.clone(),
                 data: &projection,
             };
-            if let Err(error) = snapshots.save(P::KIND, instance_id, snapshot).await {
+            if let Err(error) = snapshots.save(kind, instance_id, snapshot).await {
                 tracing::warn!(%error, "failed to store projection snapshot");
             }
         }

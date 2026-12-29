@@ -118,6 +118,14 @@ while let Some(dashboard) = updates.next().await {
 
 The subscription loads the most recent snapshot on startup and saves new ones as events are processed, following the policy. The snapshot's stored checkpoint becomes the resume point. For PostgreSQL, use `snapshot::postgres::Store` to persist the cursor and projection state across restarts.
 
+If you change which events a projection receives, it [starts again from the first event](snapshots.md#changing-a-projection).
+
+## Changing a Reactor's Events
+
+A reactor with checkpoints always carries on from its last one, even if you change which events it receives. Starting again would repeat its side effects, such as sending every email a second time.
+
+So when you add an event to a reactor, it only receives those committed after its checkpoint. If you want it to handle the older ones as well, write a separate reactor for that event, with its own `KIND`. It starts from the first event, and the existing reactor isn't affected.
+
 ## Read-Your-Writes Consistency
 
 Subscription-fed read models are **eventually consistent**: after a command commits, the background subscription needs a moment to observe and apply the new event, so a read immediately after a write may not yet reflect it. Consistency tokens bridge that gap into an on-demand **read-your-writes** guarantee.

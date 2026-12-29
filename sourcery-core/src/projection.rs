@@ -4,7 +4,9 @@
 //! provides the projection trait, event application hooks via
 //! [`ApplyProjection`], and the [`Filters`] builder that wires everything
 //! together.
-use std::any::TypeId;
+use std::{any::TypeId, collections::BTreeSet};
+
+use serde::Serialize;
 
 use crate::{
     aggregate::Aggregate,
@@ -28,7 +30,13 @@ use crate::{
 /// construction time rather than inferring it from the first event.
 // ANCHOR: projection_trait
 pub trait Projection: Sized {
-    /// Stable identifier for this projection type, used for snapshot storage.
+    /// Identifies this projection's snapshots, together with its
+    /// [`filters`](Self::filters).
+    ///
+    /// Changing the filters rebuilds the projection from the first event. If
+    /// you change how events are applied, or what [`init`](Self::init) returns,
+    /// change this too. Otherwise the projection resumes from state that the
+    /// old code built.
     const KIND: &'static str;
 
     /// Aggregate identifier type this subscriber is compatible with.
@@ -236,6 +244,45 @@ impl<S: event::Store, H> Routes<S, H> {
     }
 }
 
+/// The kind to save a projection's snapshots under: its `KIND`, plus a hash of
+/// the events it selects.
+///
+/// A snapshot only holds the events that its filters selected, so it is of no
+/// use to a version of the projection with other filters. Keeping them apart
+/// also lets both versions run side by side during a deployment.
+///
+/// The order of the filters and any duplicates make no difference. Returns
+/// `None`, meaning don't use snapshots, if an aggregate id can't be serialised.
+pub(crate) fn snapshot_kind<P, S>(filters: &[event::Filter<S::Id, S::Position>]) -> Option<String>
+where
+    P: Projection,
+    S: event::Store,
+    S::Id: Serialize,
+{
+    let selected: BTreeSet<String> = filters
+        .iter()
+        .map(|filter| {
+            let event::Filter {
+                event_kind,
+                aggregate_kind,
+                aggregate_id,
+                after_position: _,
+            } = filter;
+            serde_json::to_string(&(event_kind, aggregate_kind, aggregate_id))
+        })
+        .collect::<Result<_, _>>()
+        .inspect_err(|error| {
+            tracing::error!(%error, "failed to serialise filters, not using snapshots");
+        })
+        .ok()?;
+
+    // JSON escapes newlines, so they can't occur within an item.
+    let selected = selected.into_iter().collect::<Vec<_>>().join("\n");
+    // This is persisted, so it needs a hash that never changes.
+    let hash = Uuid::new_v5(&Uuid::nil(), selected.as_bytes());
+    Some(format!("{}#{hash}", P::KIND))
+}
+
 /// Combined filter configuration and handler map for a subscriber.
 ///
 /// `Filters` captures both the event filters (which events to load) and the
@@ -386,6 +433,72 @@ mod tests {
     use std::{error::Error as _, io};
 
     use super::*;
+
+    struct Report;
+
+    impl Projection for Report {
+        type AggregateId = String;
+        type InstanceId = ();
+        type Metadata = ();
+
+        const KIND: &'static str = "report";
+
+        fn init((): &()) -> Self {
+            Self
+        }
+
+        fn filters<S>((): &()) -> Filters<S, Self>
+        where
+            S: event::Store<Id = String, Metadata = ()>,
+        {
+            Filters::new()
+        }
+    }
+
+    fn kind(filters: &[event::Filter<String, u64>]) -> String {
+        snapshot_kind::<Report, event::inmemory::Store<String, ()>>(filters).unwrap()
+    }
+
+    /// If this fails, upgrading the library would discard every projection
+    /// snapshot.
+    #[test]
+    fn snapshot_kind_is_stable() {
+        let filters = [
+            event::Filter::for_event("added"),
+            event::Filter::for_aggregate("removed", "counter", "c1"),
+            event::Filter::for_stream("order", "o1"),
+        ];
+        assert_eq!(
+            kind(&filters),
+            "report#819c4be6-7d63-5c83-badf-eed59428bb89"
+        );
+    }
+
+    #[test]
+    fn snapshot_kind_ignores_order_and_duplicates() {
+        let (a, b) = (event::Filter::for_event("a"), event::Filter::for_event("b"));
+        assert_eq!(
+            kind(&[a.clone(), b.clone()]),
+            kind(&[b.clone(), a, b.clone()])
+        );
+    }
+
+    #[test]
+    fn snapshot_kind_depends_on_every_part_of_a_filter() {
+        let filters = [
+            vec![],
+            vec![event::Filter::for_event("a")],
+            vec![event::Filter::for_event("b")],
+            vec![event::Filter::for_event("a"), event::Filter::for_event("b")],
+            vec![event::Filter::for_event("a\nb")],
+            vec![event::Filter::for_stream("a", "1")],
+            vec![event::Filter::for_aggregate("a", "a", "1")],
+            vec![event::Filter::for_aggregate("a", "b", "1")],
+            vec![event::Filter::for_aggregate("a", "a", "2")],
+        ];
+        let kinds: BTreeSet<_> = filters.iter().map(|filters| kind(filters)).collect();
+        assert_eq!(kinds.len(), filters.len());
+    }
 
     #[test]
     fn error_display_store_mentions_loading() {

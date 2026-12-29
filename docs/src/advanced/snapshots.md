@@ -66,7 +66,7 @@ The `position` indicates which event this snapshot was taken after. When loading
 
 ## Projection Snapshots
 
-Projection snapshots use the same store and are keyed by `(P::KIND, instance_id)`.
+Projection snapshots use the same store. Each instance of a projection has its own.
 Pass a snapshot store to `load_projection_with_snapshot`:
 
 ```rust,ignore
@@ -116,6 +116,30 @@ let subscription = repo
     .start()
     .await?;
 ```
+
+### Changing a Projection
+
+A snapshot only includes the events that the projection received when it was saved. If you then list another event, the snapshot is missing the older ones of that kind. So snapshots are saved under the projection's `KIND` plus a hash of its filters, and a projection with different filters doesn't find the old one:
+
+| Change | What happens |
+|--------|--------------|
+| Add or remove an event, or change which aggregates it comes from | The projection is rebuilt from the first event |
+| Reorder or repeat the same filters | The snapshot is still used |
+| Change how an event is applied, or what `init` returns | **Not detected.** Change the projection's `KIND` to rebuild it |
+
+This applies to `load_projection_with_snapshot` and to [subscriptions](subscriptions.md#subscription-snapshots). During a rolling deployment, the old and new versions each use their own snapshot, and you can roll back without rebuilding.
+
+Snapshots of versions you no longer run stay in the store until you delete them. In PostgreSQL, this deletes every snapshot of one projection that hasn't been saved to for 30 days:
+
+```sql
+DELETE FROM es_checkpoints
+WHERE starts_with(kind, 'loyalty.summary#')
+  AND created_at < now() - interval '30 days';
+```
+
+Deleting one that is still in use only means that it's rebuilt. The table also holds reactor checkpoints, which must not be deleted, so keep the condition on `kind`.
+
+[Reactors](subscriptions.md#changing-a-reactors-events) keep their checkpoint when their events change. Aggregates aren't affected, because loading one fails if it has [an event that the aggregate doesn't list](event-versioning.md#removing-an-event).
 
 ## When to Snapshot
 
