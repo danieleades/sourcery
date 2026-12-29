@@ -13,17 +13,11 @@ use serde_json::Value as JsonValue;
 use sourcery::{
     Aggregate, Apply, ApplyProjection, Create, Created, DomainEvent, EventContext, Handle,
     HandleCreate, Projection, Repository, StorageKey,
-    command::{CommandFor, Update},
-    event::{self, EventKind},
+    command::{self, CommandFor, Update},
+    event::{self, NonEmpty, Store as _, inmemory},
     projection,
-    repository::CommandError,
-    snapshot,
-    snapshot::{Snapshot, SnapshotStore, inmemory::Store as InMemorySnapshotStore},
-    store::{
-        CommitError, Committed, ConcurrencyConflict, EventFilter, EventStore, NonEmpty,
-        OptimisticCommitError, StoredEvent, inmemory,
-    },
-    test::RepositoryTestExt,
+    snapshot::{self, Snapshot, Store as _, inmemory::Store as InMemorySnapshotStore},
+    test::RepositoryExt,
 };
 use thiserror::Error;
 
@@ -329,7 +323,7 @@ struct SnapshotLoadError;
 #[derive(Debug)]
 struct FailingLoadSnapshotStore;
 
-impl SnapshotStore<String> for FailingLoadSnapshotStore {
+impl snapshot::Store<String> for FailingLoadSnapshotStore {
     type Error = SnapshotLoadError;
     type Position = u64;
 
@@ -365,7 +359,7 @@ impl SnapshotStore<String> for FailingLoadSnapshotStore {
 #[derive(Debug, Default)]
 struct CorruptSnapshotStore;
 
-impl SnapshotStore<String> for CorruptSnapshotStore {
+impl snapshot::Store<String> for CorruptSnapshotStore {
     type Error = SnapshotLoadError;
     type Position = u64;
 
@@ -415,7 +409,7 @@ impl TrackingSnapshotStore {
     }
 }
 
-impl SnapshotStore<String> for TrackingSnapshotStore {
+impl snapshot::Store<String> for TrackingSnapshotStore {
     type Error = !;
     type Position = u64;
 
@@ -473,7 +467,7 @@ impl ApplyProjection<CounterEvent> for CounterTotal {
 // ============================================================================
 
 /// Wraps an in-memory store and injects a single artificial
-/// `ConcurrencyConflict` on the first commit that `sabotages` selects.
+/// `event::ConcurrencyConflict` on the first commit that `sabotages` selects.
 ///
 /// This lets us deterministically exercise the retry path of
 /// `retry_conflicts` without relying on real concurrent writes.
@@ -493,7 +487,7 @@ impl SabotageStore {
     }
 }
 
-impl EventStore for SabotageStore {
+impl event::Store for SabotageStore {
     type Checkpoint = u64;
     type Data = JsonValue;
     type Error = inmemory::Error;
@@ -503,7 +497,7 @@ impl EventStore for SabotageStore {
 
     fn decode_event<E>(
         &self,
-        stored: &StoredEvent<String, u64, JsonValue, ()>,
+        stored: &event::Envelope<String, u64, JsonValue, ()>,
     ) -> Result<E, inmemory::Error>
     where
         E: DomainEvent + DeserializeOwned,
@@ -525,9 +519,12 @@ impl EventStore for SabotageStore {
         aggregate_id: &'a String,
         events: NonEmpty<E>,
         _metadata: &'a (),
-    ) -> impl Future<Output = Result<Committed<u64, u64>, CommitError<inmemory::Error>>> + Send + 'a
+    ) -> impl Future<
+        Output = Result<event::Committed<u64, u64>, event::CommitError<inmemory::Error>>,
+    > + Send
+    + 'a
     where
-        E: EventKind + Serialize + Send + Sync + 'a,
+        E: event::Kind + Serialize + Send + Sync + 'a,
         (): Clone,
     {
         self.inner
@@ -542,11 +539,14 @@ impl EventStore for SabotageStore {
         events: NonEmpty<E>,
         _metadata: &'a (),
     ) -> impl Future<
-        Output = Result<Committed<u64, u64>, OptimisticCommitError<u64, inmemory::Error>>,
+        Output = Result<
+            event::Committed<u64, u64>,
+            event::OptimisticCommitError<u64, inmemory::Error>,
+        >,
     > + Send
     + 'a
     where
-        E: EventKind + Serialize + Send + Sync + 'a,
+        E: event::Kind + Serialize + Send + Sync + 'a,
         (): Clone,
     {
         let kind = aggregate_kind.to_string();
@@ -556,7 +556,7 @@ impl EventStore for SabotageStore {
             (self.sabotages)(expected_version) && !self.conflicted.swap(true, Ordering::Relaxed);
         async move {
             if inject {
-                Err(ConcurrencyConflict {
+                Err(event::ConcurrencyConflict {
                     expected: expected_version,
                     actual: Some(expected_version.map_or(0, |version| version + 1)),
                 }
@@ -571,9 +571,10 @@ impl EventStore for SabotageStore {
 
     fn load_events<'a>(
         &'a self,
-        filters: &'a [EventFilter<String, u64>],
-    ) -> impl Future<Output = Result<Vec<StoredEvent<String, u64, JsonValue, ()>>, inmemory::Error>>
-    + Send
+        filters: &'a [event::Filter<String, u64>],
+    ) -> impl Future<
+        Output = Result<Vec<event::Envelope<String, u64, JsonValue, ()>>, inmemory::Error>,
+    > + Send
     + 'a {
         self.inner.load_events(filters)
     }
@@ -897,7 +898,7 @@ async fn retry_surfaces_non_concurrency_errors() {
         .await
         .unwrap_err();
 
-    assert!(matches!(err, CommandError::Aggregate(_)));
+    assert!(matches!(err, command::Error::Rejected(_)));
 }
 
 #[tokio::test]
@@ -1035,7 +1036,7 @@ async fn retry_conflicts_reruns_an_upsert_that_lost_the_race_to_create() {
         .execute(&add)
         .await
         .unwrap_err();
-    assert!(matches!(error, CommandError::Lifecycle(_)));
+    assert!(matches!(error, command::Error::AlreadyExists));
 
     Repository::new(new_store())
         .upsert::<Counter>(&id, &())
@@ -1049,7 +1050,7 @@ async fn retry_conflicts_reruns_an_upsert_that_lost_the_race_to_create() {
 /// doesn't repeat them.
 async fn run<S, A, C>(repo: &Repository<S>, id: &A::Id, command: &C) -> Result<(), String>
 where
-    S: EventStore<Metadata = ()>,
+    S: event::Store<Metadata = ()>,
     A: Aggregate + Send,
     A::Id: StorageKey<S::Id> + Sync,
     C: CommandFor<A, Update, Error: Display>,
@@ -1135,7 +1136,7 @@ async fn callers_get_the_error_of_the_command_they_ran() {
         .execute(&RemoveValue { amount: 5 })
         .await
         .unwrap_err();
-    let CommandError::Aggregate(InsufficientValue {
+    let command::Error::Rejected(InsufficientValue {
         requested,
         available,
     }) = error
@@ -1144,13 +1145,14 @@ async fn callers_get_the_error_of_the_command_they_ran() {
     };
     assert_eq!((requested, available), (5, 1));
 
-    // There is no `Aggregate` arm, because this command can't be rejected.
+    // There is no `Rejected` arm, because this command can't be rejected.
     match repo.update::<Counter>(&id, &()).execute(&DoubleValue).await {
         Ok(()) => {}
-        Err(CommandError::Lifecycle(error)) => panic!("{error}"),
-        Err(CommandError::Concurrency(error)) => panic!("{error}"),
-        Err(CommandError::Projection(error)) => panic!("{error}"),
-        Err(CommandError::Store(error)) => panic!("{error}"),
+        Err(command::Error::NotFound) => panic!("not found"),
+        Err(command::Error::AlreadyExists) => panic!("already exists"),
+        Err(command::Error::Conflict(error)) => panic!("{error}"),
+        Err(command::Error::Load(error)) => panic!("{error}"),
+        Err(command::Error::Store(error)) => panic!("{error}"),
     }
     assert_eq!(repo.load::<Counter>(&id).await.unwrap().unwrap().value, 2);
 }
@@ -1366,7 +1368,7 @@ async fn command_reports_an_unlisted_event_instead_of_a_conflict() {
         .unwrap_err();
 
     assert!(
-        matches!(&error, CommandError::Projection(error) if is_unknown_kind(error)),
+        matches!(&error, command::Error::Load(error) if is_unknown_kind(error)),
         "{error}"
     );
 }
@@ -1403,7 +1405,7 @@ async fn stream_with_only_an_unlisted_event_is_not_treated_as_missing() {
         .await
         .unwrap_err();
     assert!(
-        matches!(&error, CommandError::Projection(error) if is_unknown_kind(error)),
+        matches!(&error, command::Error::Load(error) if is_unknown_kind(error)),
         "{error}"
     );
 }

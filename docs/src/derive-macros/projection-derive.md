@@ -19,7 +19,7 @@ pub struct AccountSummary {
 impl ApplyProjection<FundsDeposited> for AccountSummary {
     fn apply_projection(
         &mut self,
-        ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         event: &FundsDeposited,
     ) {
         *self.totals.entry(ctx.aggregate_id.clone()).or_default() += event.amount;
@@ -29,7 +29,7 @@ impl ApplyProjection<FundsDeposited> for AccountSummary {
 impl ApplyProjection<FundsWithdrawn> for AccountSummary {
     fn apply_projection(
         &mut self,
-        ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         event: &FundsWithdrawn,
     ) {
         *self.totals.entry(ctx.aggregate_id.clone()).or_default() -= event.amount;
@@ -46,7 +46,7 @@ That is the recommended default path.
 | `kind = "name"` | kebab-case struct name | Projection identifier for snapshots |
 | `events(E1, E2, ...)` | none | Auto-generate `Projection::filters()` with `.event::<E>()` calls |
 | `aggregate = Type` | none | One instance per aggregate, reading only that aggregate's events |
-| `id = Type` | `String` | Sets `Projection::Id` |
+| `aggregate_id = Type` | `String` | Sets `Projection::AggregateId` |
 | `metadata = Type` | `()` | Sets `Projection::Metadata` |
 
 ## What Is Generated
@@ -56,7 +56,7 @@ Always:
 ```rust,ignore
 impl Projection for MyProjection {
     const KIND: &'static str = "my-projection";
-    type Id = String;
+    type AggregateId = String;
     type InstanceId = ();
     type Metadata = ();
 
@@ -64,18 +64,18 @@ impl Projection for MyProjection {
         Self::default()
     }
 
-    fn filters<S>((): &()) -> Filters<S, Self>
+    fn filters<S>((): &()) -> projection::Filters<S, Self>
     where
-        S: EventStore<Id = Self::Id, Metadata = Self::Metadata>,
+        S: event::Store<Id = Self::AggregateId, Metadata = Self::Metadata>,
     {
-        Filters::new()
+        projection::Filters::new()
     }
 }
 ```
 
 When `events(...)` is present, the generated `filters(...)` body becomes:
 
-- `Filters::new().event::<Event1>()...`
+- `projection::Filters::new().event::<Event1>()...`
 - one `.event::<...>()` call per listed event type
 
 ## One Instance per Aggregate
@@ -109,7 +109,7 @@ Manually implement `Projection` when you need:
 - Full control over filter construction
 
 ```rust,ignore
-use sourcery::{ApplyProjection, Filters, Projection, store::EventStore};
+use sourcery::{ApplyProjection, Projection, event, projection};
 
 #[derive(Debug, Default)]
 pub struct AccountSummary {
@@ -118,7 +118,7 @@ pub struct AccountSummary {
 
 impl Projection for AccountSummary {
     const KIND: &'static str = "account-summary";
-    type Id = String;
+    type AggregateId = String;
     type InstanceId = ();
     type Metadata = ();
 
@@ -126,11 +126,11 @@ impl Projection for AccountSummary {
         Self::default()
     }
 
-    fn filters<S>((): &()) -> Filters<S, Self>
+    fn filters<S>((): &()) -> projection::Filters<S, Self>
     where
-        S: EventStore<Id = String, Metadata = ()>,
+        S: event::Store<Id = String, Metadata = ()>,
     {
-        Filters::new()
+        projection::Filters::new()
             .event::<FundsDeposited>()
             .event::<FundsWithdrawn>()
     }

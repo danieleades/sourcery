@@ -7,7 +7,7 @@ mod support;
 use serde::{Deserialize, Serialize};
 use sourcery_macros::Aggregate;
 pub use support::{
-    Aggregate, Apply, Create, Created, DomainEvent, ProjectionEvent, codec, event, store,
+    Aggregate, Apply, Create, Created, DomainEvent, Decode, event, 
 };
 
 #[derive(Clone, Serialize, Deserialize)]

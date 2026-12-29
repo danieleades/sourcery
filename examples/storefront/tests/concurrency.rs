@@ -5,9 +5,9 @@
 //! state and succeeds.
 
 use sourcery::{
-    Aggregate, Repository, StorageKey,
-    store::{EventStore, NonEmpty, OptimisticCommitError},
-    test::RepositoryTestExt,
+    Aggregate, Repository, StorageKey, event,
+    event::{NonEmpty, Store as _},
+    test::RepositoryExt,
 };
 use storefront::{
     app::AppStore,
@@ -74,7 +74,7 @@ async fn optimistic_conflict_is_detected_then_resolved_by_retry() {
         )
         .await;
     assert!(
-        matches!(conflict, Err(OptimisticCommitError::Conflict(_))),
+        matches!(conflict, Err(event::OptimisticCommitError::Conflict(_))),
         "stale commit must be rejected"
     );
 

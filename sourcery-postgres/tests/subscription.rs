@@ -8,13 +8,12 @@ use std::time::Duration;
 use nonempty::NonEmpty;
 use serde::{Deserialize, Serialize};
 use sourcery_core::{
-    event::DomainEvent,
+    event::{self, DomainEvent, Store as _},
     projection::{ApplyProjection, EventContext, Filters, Projection},
-    reactor::{React, ReactError, ReactFilters, Reactor},
+    reactor::{self, React, Reactor},
     repository::Repository,
-    snapshot::{Policy, Snapshot, SnapshotStore},
-    store::{EventFilter, EventStore},
-    subscription::{Checkpointed, Delivery, SubscribableStore},
+    snapshot::{Policy, Snapshot, Store as _},
+    subscription::{Checkpointed, Delivery, Store as _},
 };
 use sourcery_postgres::{Store, snapshot, subscription::Watermark};
 use sqlx::PgPool;
@@ -64,8 +63,8 @@ fn metadata() -> TestMetadata {
     }
 }
 
-fn event_filters() -> [EventFilter<Uuid, i64>; 1] {
-    [EventFilter::for_event(TestEvent::KIND)]
+fn event_filters() -> [event::Filter<Uuid, i64>; 1] {
+    [event::Filter::for_event(TestEvent::KIND)]
 }
 
 /// Await the next matching event within 5s, skipping [`Delivery::Frontier`]
@@ -266,13 +265,19 @@ async fn subscription_resumes_from_checkpoint() {
 }
 
 #[tokio::test]
-async fn current_checkpoint_reports_latest() {
+async fn latest_matching_checkpoint_reports_latest() {
     let db = TestDb::new().await;
     let store: Store<Uuid, TestMetadata> = Store::new(db.pool.clone());
     store.migrate().await.unwrap();
 
     let filters = event_filters();
-    assert!(store.current_checkpoint(&filters).await.unwrap().is_none());
+    assert!(
+        store
+            .latest_matching_checkpoint(&filters)
+            .await
+            .unwrap()
+            .is_none()
+    );
 
     let id = Uuid::new_v4();
     store
@@ -287,7 +292,13 @@ async fn current_checkpoint_reports_latest() {
         .await
         .unwrap();
 
-    assert!(store.current_checkpoint(&filters).await.unwrap().is_some());
+    assert!(
+        store
+            .latest_matching_checkpoint(&filters)
+            .await
+            .unwrap()
+            .is_some()
+    );
 }
 
 #[tokio::test]
@@ -412,9 +423,9 @@ async fn racing_writers_keep_each_stream_in_order() {
     let mut stream = store.subscribe(&event_filters(), None);
     for _ in 0..STREAMS * WRITERS {
         let event = next_event(&mut stream).await.event;
-        let previous = positions.insert(*event.aggregate_id(), event.position());
+        let previous = positions.insert(event.aggregate_id, event.position);
         assert!(
-            previous < Some(event.position()),
+            previous < Some(event.position),
             "stream delivered out of order"
         );
     }
@@ -446,7 +457,7 @@ async fn subscriptions_survive_a_full_pool_and_lost_connections() {
                 timeout(Duration::from_secs(30), async {
                     loop {
                         if let Delivery::Event(event) = stream.next().await.unwrap().unwrap() {
-                            return event.event.position();
+                            return event.event.position;
                         }
                     }
                 })
@@ -484,7 +495,7 @@ async fn subscriptions_survive_a_full_pool_and_lost_connections() {
 struct Seen(Vec<String>);
 
 impl Projection for Seen {
-    type Id = Uuid;
+    type AggregateId = Uuid;
     type InstanceId = ();
     type Metadata = TestMetadata;
 
@@ -496,7 +507,7 @@ impl Projection for Seen {
 
     fn filters<S>((): &()) -> Filters<S, Self>
     where
-        S: EventStore<Id = Uuid, Metadata = TestMetadata>,
+        S: event::Store<Id = Uuid, Metadata = TestMetadata>,
     {
         Filters::new().event::<TestEvent>()
     }
@@ -566,16 +577,16 @@ async fn load_checkpointed_honours_filter_position() {
 struct Ignore;
 
 impl Reactor for Ignore {
-    type Id = Uuid;
+    type AggregateId = Uuid;
     type Metadata = TestMetadata;
 
     const KIND: &'static str = Seen::KIND;
 
-    fn filters<S>(&self) -> ReactFilters<S, Self>
+    fn filters<S>(&self) -> reactor::Filters<S, Self>
     where
-        S: EventStore<Id = Uuid, Metadata = TestMetadata>,
+        S: event::Store<Id = Uuid, Metadata = TestMetadata>,
     {
-        ReactFilters::new().event::<TestEvent>()
+        reactor::Filters::new().event::<TestEvent>()
     }
 }
 
@@ -584,7 +595,7 @@ impl React<TestEvent> for Ignore {
         &self,
         _: EventContext<'_, Uuid, TestMetadata>,
         _: &TestEvent,
-    ) -> impl Future<Output = Result<(), ReactError>> + Send {
+    ) -> impl Future<Output = Result<(), reactor::Failure>> + Send {
         std::future::ready(Ok(()))
     }
 }

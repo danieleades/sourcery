@@ -8,8 +8,8 @@
 
 use serde::{Deserialize, Serialize};
 use sourcery::{
-    Apply, Create, Created, DomainEvent, Handle, HandleCreate, Repository,
-    repository::CommandError, store::inmemory, test::RepositoryTestExt,
+    Apply, Create, Created, DomainEvent, Handle, HandleCreate, Repository, command,
+    event::inmemory, test::RepositoryExt,
 };
 
 // =============================================================================
@@ -227,7 +227,7 @@ async fn part3_retry_pattern() -> Result<(OptimisticRepo, String), Box<dyn std::
     println!("   Injected concurrent reservation of 5 units (simulating race condition)");
 
     // Ask for conflicts to be retried.
-    // This automatically reloads and retries on ConcurrencyConflict errors.
+    // This automatically reloads and retries on conflicts.
     println!("\n6. Attempting to reserve 10 units with retry_conflicts...");
     repo.update::<InventoryItem>(&item_id, &())
         .retry_conflicts(3)
@@ -257,7 +257,7 @@ async fn part4_business_rules(repo: &OptimisticRepo, item_id: &String) {
         .await;
 
     match result {
-        Err(CommandError::Aggregate(InventoryError::InsufficientStock {
+        Err(command::Error::Rejected(InventoryError::InsufficientStock {
             requested,
             available,
         })) => {
@@ -278,7 +278,7 @@ fn print_summary() {
     println!("\nKey takeaways:");
     println!("  1. Every write is checked for conflicts");
     println!("  2. Conflicts are detected when the stream version changes between load and commit");
-    println!("  3. Use retry_conflicts() for automatic retry on ConcurrencyConflict");
+    println!("  3. Use retry_conflicts() for automatic retry on conflicts");
     println!(
         "  4. Business rules are always evaluated against fresh state after conflict resolution"
     );

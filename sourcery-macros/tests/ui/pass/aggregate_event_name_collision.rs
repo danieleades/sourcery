@@ -4,7 +4,7 @@ extern crate serde_json;
 #[path = "../common.rs"]
 mod support;
 
-pub use support::{codec, event, store, Aggregate, Apply, Create, ProjectionEvent, Projection};
+pub use support::{event, Aggregate, Apply, Create, Decode, Projection, projection};
 
 use event::DomainEvent;
 use serde::{Deserialize, Serialize};

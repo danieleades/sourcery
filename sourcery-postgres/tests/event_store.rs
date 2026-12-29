@@ -6,9 +6,8 @@
 use nonempty::NonEmpty;
 use serde::{Deserialize, Serialize};
 use sourcery_core::{
-    event::DomainEvent,
-    store::{EventFilter, EventStore},
-    subscription::{Delivery, SubscribableStore},
+    event::{self, DomainEvent, Store as _},
+    subscription::{Delivery, Store as _},
 };
 use sourcery_postgres::Store;
 use sqlx::PgPool;
@@ -281,7 +280,7 @@ async fn load_events_returns_stored_events() {
         .await
         .unwrap();
 
-    let filters = vec![EventFilter::for_aggregate(
+    let filters = vec![event::Filter::for_aggregate(
         "test-event",
         "test.aggregate",
         id,
@@ -290,8 +289,8 @@ async fn load_events_returns_stored_events() {
     let events = store.load_events(&filters).await.unwrap();
 
     assert_eq!(events.len(), 1);
-    assert_eq!(events[0].kind(), "test-event");
-    assert_eq!(events[0].aggregate_id(), &id);
+    assert_eq!(events[0].kind, "test-event");
+    assert_eq!(events[0].aggregate_id, id);
 }
 
 #[tokio::test]
@@ -319,14 +318,14 @@ async fn load_events_deduplicates_events_matched_by_multiple_filters() {
     // event must be returned exactly once (matching in-memory store semantics),
     // otherwise a projection would apply it twice.
     let filters = vec![
-        EventFilter::for_event("test-event"),
-        EventFilter::for_aggregate("test-event", "test.aggregate", id),
+        event::Filter::for_event("test-event"),
+        event::Filter::for_aggregate("test-event", "test.aggregate", id),
     ];
 
     let events = store.load_events(&filters).await.unwrap();
 
     assert_eq!(events.len(), 1);
-    assert_eq!(events[0].aggregate_id(), &id);
+    assert_eq!(events[0].aggregate_id, id);
 }
 
 #[tokio::test]
@@ -364,7 +363,7 @@ async fn load_events_with_after_position_filter() {
 
     // Load only events after the first position
     let filters = vec![
-        EventFilter::for_aggregate("test-event", "test.aggregate", id).after(first.last_position),
+        event::Filter::for_aggregate("test-event", "test.aggregate", id).after(first.last_position),
     ];
 
     let events = store.load_events(&filters).await.unwrap();
@@ -427,7 +426,7 @@ async fn stream_filter_loads_every_kind_from_one_stream() {
         .await
         .unwrap();
 
-    let filter = EventFilter::for_stream("test.aggregate", id);
+    let filter = event::Filter::for_stream("test.aggregate", id);
     let expected = [first.last_position, last.last_position];
 
     let loaded = store
@@ -480,7 +479,7 @@ async fn commit_multiple_events_atomically() {
         .unwrap();
 
     // Load all events
-    let filters = vec![EventFilter::for_aggregate(
+    let filters = vec![event::Filter::for_aggregate(
         "test-event",
         "test.aggregate",
         id,
@@ -490,9 +489,9 @@ async fn commit_multiple_events_atomically() {
     assert_eq!(loaded.len(), 3);
 
     // Positions should be monotonically increasing
-    assert!(loaded[0].position() < loaded[1].position());
-    assert!(loaded[1].position() < loaded[2].position());
-    assert_eq!(loaded[2].position(), result.last_position);
+    assert!(loaded[0].position < loaded[1].position);
+    assert!(loaded[1].position < loaded[2].position);
+    assert_eq!(loaded[2].position, result.last_position);
 }
 
 #[tokio::test]
@@ -511,13 +510,10 @@ async fn every_event_has_its_own_lasting_id() {
         .await
         .unwrap();
 
-    let filters = [EventFilter::for_event(TestEvent::KIND)];
+    let filters = [event::Filter::for_event(TestEvent::KIND)];
     let ids = async || {
         let events = store.load_events(&filters).await.unwrap();
-        events
-            .iter()
-            .map(|event| event.event_id)
-            .collect::<Vec<_>>()
+        events.iter().map(|event| event.id).collect::<Vec<_>>()
     };
     let first = ids().await;
     assert_eq!(first.len(), 2);
@@ -528,7 +524,7 @@ async fn every_event_has_its_own_lasting_id() {
     let delivered: Vec<_> = store
         .subscribe(&filters, None)
         .filter_map(|item| match item.unwrap() {
-            Delivery::Event(delivery) => Some(delivery.event.event_id),
+            Delivery::Event(delivery) => Some(delivery.event.id),
             Delivery::Frontier(_) => None,
         })
         .take(2)
@@ -571,7 +567,7 @@ async fn events_are_ordered_by_position() {
         .unwrap();
 
     // Load all events (across both streams)
-    let filters = vec![EventFilter {
+    let filters = vec![event::Filter {
         event_kind: Some("test-event".to_string()),
         aggregate_kind: Some("test.aggregate".to_string()),
         aggregate_id: None,
@@ -582,7 +578,7 @@ async fn events_are_ordered_by_position() {
 
     assert_eq!(events.len(), 2);
     // Events should be ordered by position
-    assert!(events[0].position() < events[1].position());
+    assert!(events[0].position < events[1].position);
 }
 
 #[tokio::test]
@@ -605,14 +601,14 @@ async fn metadata_is_preserved() {
         .await
         .unwrap();
 
-    let filters = vec![EventFilter::for_aggregate(
+    let filters = vec![event::Filter::for_aggregate(
         "test-event",
         "test.aggregate",
         id,
     )];
     let events = store.load_events(&filters).await.unwrap();
 
-    assert_eq!(events[0].metadata().user_id, "special-user-123");
+    assert_eq!(events[0].metadata.user_id, "special-user-123");
 }
 
 // =============================================================================
@@ -675,7 +671,7 @@ async fn commit_events_appends_to_existing_stream() {
     assert!(second.last_position > first.last_position);
 
     // Both events should be in the stream
-    let filters = vec![EventFilter::for_aggregate(
+    let filters = vec![event::Filter::for_aggregate(
         "test-event",
         "test.aggregate",
         id,
@@ -706,7 +702,7 @@ async fn commit_events_multiple_events_atomically() {
         .unwrap();
 
     // Load all events
-    let filters = vec![EventFilter::for_aggregate(
+    let filters = vec![event::Filter::for_aggregate(
         "test-event",
         "test.aggregate",
         id,
@@ -714,7 +710,7 @@ async fn commit_events_multiple_events_atomically() {
     let loaded = store.load_events(&filters).await.unwrap();
 
     assert_eq!(loaded.len(), 3);
-    assert_eq!(loaded[2].position(), result.last_position);
+    assert_eq!(loaded[2].position, result.last_position);
 }
 
 // =============================================================================
@@ -742,7 +738,7 @@ async fn decode_event_deserializes_stored_event() {
         .unwrap();
 
     // Load and decode the event
-    let filters = vec![EventFilter::for_aggregate(
+    let filters = vec![event::Filter::for_aggregate(
         "test-event",
         "test.aggregate",
         id,
@@ -778,7 +774,7 @@ async fn non_uuid_newtype_id_round_trips() {
     assert_eq!(version, Some(committed.last_position));
 
     // And the id decodes back out of the TEXT column unchanged.
-    let filters = vec![EventFilter::for_aggregate(
+    let filters = vec![event::Filter::for_aggregate(
         "test-event",
         "catalog.product",
         id.clone(),
@@ -786,7 +782,7 @@ async fn non_uuid_newtype_id_round_trips() {
     let events = store.load_events(&filters).await.unwrap();
 
     assert_eq!(events.len(), 1);
-    assert_eq!(events[0].aggregate_id(), &id);
+    assert_eq!(events[0].aggregate_id, id);
 }
 
 /// An unchecked commit that waits behind another writer must take a position

@@ -8,8 +8,8 @@ Replaying events gets expensive as aggregates accumulate history. Snapshots chec
 shape: sequence_diagram
 
 App: Application
-Snap: SnapshotStore
-Store: EventStore
+Snap: "snapshot::Store"
+Store: "event::Store"
 Agg: Aggregate
 
 App -> Snap: 'load("account", "ACC-001")'
@@ -27,14 +27,10 @@ Instead of replaying all 1050 events, load the snapshot and replay only the 50 n
 Use `with_snapshots()` when creating the repository:
 
 ```rust,ignore
-use sourcery::{
-    Repository,
-    snapshot::{self, inmemory},
-    store::inmemory as event_store,
-};
+use sourcery::{Repository, event, snapshot};
 
-let repository = Repository::new(event_store::Store::new())
-    .with_snapshots(inmemory::Store::new(), snapshot::Policy::Every(100));
+let repository = Repository::new(event::inmemory::Store::new())
+    .with_snapshots(snapshot::inmemory::Store::new(), snapshot::Policy::Every(100));
 ```
 
 The store decides *how* snapshots are saved, and the policy decides *when*.
@@ -49,7 +45,7 @@ The store decides *how* snapshots are saved, and the policy decides *when*.
 
 Policies work the same way for subscriptions, reactor checkpoints and projection snapshots. Each takes its own policy, so they can share one store and still save at different rates.
 
-## The `SnapshotStore` Trait
+## The `snapshot::Store` Trait
 
 ```rust,ignore
 {{#include ../../../sourcery-core/src/snapshot.rs:snapshot_store_trait}}
@@ -92,7 +88,7 @@ let summary: LoyaltySummary = repo
 Singleton projections use `InstanceId = ()` and pass `&()`. Instance projections
 pass their instance identifier.
 
-Projection snapshots require `S: SubscribableStore` and `P: Serialize + DeserializeOwned`.
+Projection snapshots require `S: subscription::Store` and `P: Serialize + DeserializeOwned`.
 They record the store's `Checkpoint` rather than an event position, so an event whose
 transaction commits late is never skipped.
 
@@ -124,7 +120,7 @@ let subscription = repo
 
 ## Implementing a Custom Store
 
-For production, implement `SnapshotStore` with your database. See [Custom Stores](custom-stores.md) for a complete guide.
+For production, implement `snapshot::Store` with your database. See [Custom Stores](custom-stores.md) for a complete guide.
 
 ## Snapshot Invalidation
 

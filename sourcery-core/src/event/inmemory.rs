@@ -1,12 +1,12 @@
 //! In-memory event store implementation for testing.
 //!
 //! This module provides [`Store`], a thread-safe in-memory implementation of
-//! [`EventStore`] suitable for unit tests and examples.
+//! [`event::Store`] suitable for unit tests and examples.
 //!
 //! # Example
 //!
 //! ```
-//! use sourcery_core::store::inmemory;
+//! use sourcery_core::event::inmemory;
 //!
 //! let store: inmemory::Store<String, ()> = inmemory::Store::new();
 //! ```
@@ -21,16 +21,12 @@ use nonempty::NonEmpty;
 use tokio::sync::broadcast;
 
 use crate::{
-    concurrency::ConcurrencyConflict,
-    store::{
-        CommitError, Committed, EventFilter, EventStore, LoadEventsResult, OptimisticCommitError,
-        StoredEvent, StreamKey, Uuid,
-    },
-    subscription::{Checkpointed, CheckpointedEvents, Delivery, SubscribableStore},
+    event::{self, Uuid},
+    subscription::{self, Checkpointed, CheckpointedEvents, Delivery},
 };
 
 /// Event stream stored in memory with fixed position and data types.
-type InMemoryStream<Id, M> = Vec<StoredEvent<Id, u64, serde_json::Value, M>>;
+type InMemoryStream<Id, M> = Vec<event::Envelope<Id, u64, serde_json::Value, M>>;
 
 /// Capacity of the commit-notification broadcast channel. A subscriber that
 /// lags this far behind misses notifications but recovers on the next one,
@@ -97,7 +93,7 @@ pub enum Error {
     Deserialization(#[source] Box<dyn std::error::Error + Send + Sync + 'static>),
 }
 
-impl<Id, M> EventStore for Store<Id, M>
+impl<Id, M> event::Store for Store<Id, M>
 where
     Id: Clone + Eq + std::hash::Hash + Send + Sync + 'static,
     M: Clone + Send + Sync + 'static,
@@ -113,7 +109,7 @@ where
 
     fn decode_event<E>(
         &self,
-        stored: &StoredEvent<Self::Id, Self::Position, Self::Data, Self::Metadata>,
+        stored: &event::Envelope<Self::Id, Self::Position, Self::Data, Self::Metadata>,
     ) -> Result<E, Self::Error>
     where
         E: crate::event::DomainEvent + serde::de::DeserializeOwned,
@@ -147,14 +143,16 @@ where
         aggregate_id: &'a Self::Id,
         events: NonEmpty<E>,
         metadata: &'a Self::Metadata,
-    ) -> impl Future<Output = Result<Committed<u64, u64>, CommitError<Self::Error>>> + Send + 'a
+    ) -> impl Future<Output = Result<event::Committed<u64, u64>, event::CommitError<Self::Error>>>
+    + Send
+    + 'a
     where
-        E: crate::event::EventKind + serde::Serialize + Send + Sync + 'a,
+        E: crate::event::Kind + serde::Serialize + Send + Sync + 'a,
         Self::Metadata: Clone,
     {
         let result = (|| {
             let staged = stage_events(&events)
-                .map_err(|(index, source)| CommitError::Serialization { index, source })?;
+                .map_err(|(index, source)| event::CommitError::Serialization { index, source })?;
 
             let mut inner = self.inner.write().expect("in-memory store lock poisoned");
             let (last_position, notify_tx) =
@@ -164,7 +162,7 @@ where
             // receivers is fine)
             let _ = notify_tx.send(last_position);
             tracing::debug!(events_appended = events.len(), "events committed to stream");
-            Ok(Committed {
+            Ok(event::Committed {
                 last_position,
                 checkpoint: last_position,
             })
@@ -181,16 +179,17 @@ where
         expected_version: Option<Self::Position>,
         events: NonEmpty<E>,
         metadata: &'a Self::Metadata,
-    ) -> impl Future<Output = Result<Committed<u64, u64>, OptimisticCommitError<u64, Self::Error>>>
-    + Send
+    ) -> impl Future<
+        Output = Result<event::Committed<u64, u64>, event::OptimisticCommitError<u64, Self::Error>>,
+    > + Send
     + 'a
     where
-        E: crate::event::EventKind + serde::Serialize + Send + Sync + 'a,
+        E: crate::event::Kind + serde::Serialize + Send + Sync + 'a,
         Self::Metadata: Clone,
     {
         let result = (|| {
             let staged = stage_events(&events).map_err(|(index, source)| {
-                OptimisticCommitError::Serialization { index, source }
+                event::OptimisticCommitError::Serialization { index, source }
             })?;
 
             let mut inner = self.inner.write().expect("in-memory store lock poisoned");
@@ -203,7 +202,7 @@ where
 
             if current != expected_version {
                 tracing::debug!(?expected_version, ?current, "version mismatch");
-                return Err(ConcurrencyConflict {
+                return Err(event::ConcurrencyConflict {
                     expected: expected_version,
                     actual: current,
                 }
@@ -218,7 +217,7 @@ where
                 events_appended = events.len(),
                 "events committed to stream (optimistic)"
             );
-            Ok(Committed {
+            Ok(event::Committed {
                 last_position,
                 checkpoint: last_position,
             })
@@ -230,13 +229,10 @@ where
     #[tracing::instrument(skip(self, filters), fields(filter_count = filters.len()))]
     fn load_events<'a>(
         &'a self,
-        filters: &'a [EventFilter<Self::Id, Self::Position>],
+        filters: &'a [event::Filter<Self::Id, Self::Position>],
     ) -> impl Future<
-        Output = LoadEventsResult<
-            Self::Id,
-            Self::Position,
-            Self::Data,
-            Self::Metadata,
+        Output = Result<
+            Vec<event::Envelope<Self::Id, Self::Position, Self::Data, Self::Metadata>>,
             Self::Error,
         >,
     > + Send
@@ -251,7 +247,7 @@ where
     }
 }
 
-impl<Id, M> SubscribableStore for Store<Id, M>
+impl<Id, M> subscription::Store for Store<Id, M>
 where
     Id: Clone + Eq + std::hash::Hash + Send + Sync + 'static,
     M: Clone + Send + Sync + 'static,
@@ -261,7 +257,7 @@ where
     // checkpoint is therefore just the position.
     fn subscribe(
         &self,
-        filters: &[EventFilter<Self::Id, Self::Position>],
+        filters: &[event::Filter<Self::Id, Self::Position>],
         from: Option<Self::Checkpoint>,
     ) -> Pin<Box<impl futures_core::Stream<Item = Result<Delivery<Self>, Self::Error>> + Send + '_>>
     {
@@ -321,7 +317,7 @@ where
 
     fn load_checkpointed(
         &self,
-        filters: &[EventFilter<Self::Id, Self::Position>],
+        filters: &[event::Filter<Self::Id, Self::Position>],
         from: Option<&Self::Checkpoint>,
     ) -> impl Future<Output = Result<CheckpointedEvents<Self>, Self::Error>> + Send {
         // Positions are assigned under the write lock, so everything visible is
@@ -343,9 +339,9 @@ where
         }))
     }
 
-    fn current_checkpoint(
+    fn latest_matching_checkpoint(
         &self,
-        filters: &[EventFilter<Self::Id, Self::Position>],
+        filters: &[event::Filter<Self::Id, Self::Position>],
     ) -> impl Future<Output = Result<Option<Self::Checkpoint>, Self::Error>> + Send {
         // `load_matching_events` returns events sorted by position, so the last
         // one carries the highest currently-committed position.
@@ -375,7 +371,7 @@ where
 /// failure so callers can build their commit-specific `Serialization` variant.
 fn stage_events<E>(events: &NonEmpty<E>) -> Result<Vec<(String, serde_json::Value)>, (usize, Error)>
 where
-    E: crate::event::EventKind + serde::Serialize,
+    E: crate::event::Kind + serde::Serialize,
 {
     let mut staged = Vec::with_capacity(events.len());
     for (index, event) in events.iter().enumerate() {
@@ -410,8 +406,8 @@ where
         let position = inner.next_position;
         inner.next_position += 1;
         last_position = position;
-        stored.push(StoredEvent {
-            event_id: Uuid::new_v4(),
+        stored.push(event::Envelope {
+            id: Uuid::new_v4(),
             aggregate_kind: aggregate_kind.to_string(),
             aggregate_id: aggregate_id.clone(),
             kind,
@@ -429,8 +425,8 @@ where
 /// Load all events matching the given filters, sorted by position.
 fn load_matching_events<Id, M>(
     inner: &Inner<Id, M>,
-    filters: &[EventFilter<Id, u64>],
-) -> Vec<StoredEvent<Id, u64, serde_json::Value, M>>
+    filters: &[event::Filter<Id, u64>],
+) -> Vec<event::Envelope<Id, u64, serde_json::Value, M>>
 where
     Id: Clone + Eq + std::hash::Hash,
     M: Clone,
@@ -440,7 +436,8 @@ where
     // position deduplicates events matched by several overlapping filters (e.g.
     // a global `events()` filter and an aggregate-scoped `events_for()` filter
     // on the same kind), and yields the result already sorted by position.
-    let mut matched: BTreeMap<u64, StoredEvent<Id, u64, serde_json::Value, M>> = BTreeMap::new();
+    let mut matched: BTreeMap<u64, event::Envelope<Id, u64, serde_json::Value, M>> =
+        BTreeMap::new();
 
     for stream in inner.streams.values() {
         for event in stream {
@@ -461,8 +458,8 @@ where
 /// Mirrors the per-filter `WHERE` clause built by the Postgres store, so both
 /// stores agree on which events a filter set selects.
 fn filter_matches<Id, M>(
-    filter: &EventFilter<Id, u64>,
-    event: &StoredEvent<Id, u64, serde_json::Value, M>,
+    filter: &event::Filter<Id, u64>,
+    event: &event::Envelope<Id, u64, serde_json::Value, M>,
 ) -> bool
 where
     Id: Eq,
@@ -473,12 +470,29 @@ where
             .is_none_or(|after| event.position > after)
 }
 
+/// Internal identifier for a single aggregate stream.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct StreamKey<Id> {
+    aggregate_kind: String,
+    aggregate_id: Id,
+}
+
+impl<Id> StreamKey<Id> {
+    /// Construct a stable key for a single aggregate stream.
+    pub(crate) fn new(aggregate_kind: impl Into<String>, aggregate_id: Id) -> Self {
+        Self {
+            aggregate_kind: aggregate_kind.into(),
+            aggregate_id,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde::{Deserialize, Serialize};
 
     use super::*;
-    use crate::event::DomainEvent;
+    use crate::event::{DomainEvent, Store as _};
 
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     struct TestEvent {
@@ -505,8 +519,8 @@ mod tests {
         let data = serde_json::to_value(&event).unwrap();
 
         // Create a stored event
-        let stored = StoredEvent {
-            event_id: Uuid::nil(),
+        let stored = event::Envelope {
+            id: Uuid::nil(),
             aggregate_kind: "test-agg".to_string(),
             aggregate_id: "id".to_string(),
             kind: "test-event".to_string(),
@@ -574,7 +588,10 @@ mod tests {
             .commit_events_optimistic("test-agg", &id, Some(99), events2, &())
             .await;
 
-        assert!(matches!(result, Err(OptimisticCommitError::Conflict(_))));
+        assert!(matches!(
+            result,
+            Err(event::OptimisticCommitError::Conflict(_))
+        ));
     }
 
     #[tokio::test]
@@ -595,6 +612,9 @@ mod tests {
             .commit_events_optimistic("test-agg", &id, None, events2, &())
             .await;
 
-        assert!(matches!(result, Err(OptimisticCommitError::Conflict(_))));
+        assert!(matches!(
+            result,
+            Err(event::OptimisticCommitError::Conflict(_))
+        ));
     }
 }

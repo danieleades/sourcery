@@ -10,11 +10,9 @@ use std::sync::{
 use serde::{Deserialize, Serialize};
 use sourcery::{
     Aggregate, Apply, ApplyProjection, Create, Created, DomainEvent, EventContext, Handle,
-    HandleCreate, Projection, Repository,
-    repository::CommandError,
-    snapshot,
-    store::{EventStore, NonEmpty, inmemory},
-    subscription,
+    HandleCreate, Projection, Repository, command,
+    event::{NonEmpty, Store as _, inmemory},
+    snapshot, subscription,
 };
 use tokio_stream::StreamExt;
 
@@ -105,7 +103,7 @@ struct ItemCount {
 impl ApplyProjection<ItemAdded> for ItemCount {
     fn apply_projection(
         &mut self,
-        _ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        _ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         _event: &ItemAdded,
     ) {
         self.count += 1;
@@ -124,7 +122,7 @@ async fn add_item(repo: &Repository<inmemory::Store<String, ()>>, id: &str, name
 
     match repo.create::<Inventory>(&id, &()).execute(&command).await {
         Ok(()) => {}
-        Err(CommandError::Lifecycle(_)) => {
+        Err(command::Error::NotFound | command::Error::AlreadyExists) => {
             repo.update::<Inventory>(&id, &())
                 .execute(&command)
                 .await
@@ -571,7 +569,7 @@ struct SharedCount(Arc<AtomicU32>);
 impl ApplyProjection<ItemAdded> for SharedCount {
     fn apply_projection(
         &mut self,
-        _ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        _ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         _event: &ItemAdded,
     ) {
         self.0.fetch_add(1, Ordering::Relaxed);

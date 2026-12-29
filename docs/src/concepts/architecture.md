@@ -14,8 +14,8 @@ App: "Your Application" {
 
 Crate: "sourcery crate" {
   Repository
-  EventStore {shape: cylinder}
-  SnapshotStore {shape: cylinder}
+  EventStore: "event::Store" {shape: cylinder}
+  SnapshotStore: "snapshot::Store" {shape: cylinder}
 
   Repository -> EventStore
   Repository -> SnapshotStore: {style.stroke-dash: 3}
@@ -48,15 +48,15 @@ shape: sequence_diagram
 
 App: Application
 Repo: Repository (snapshots enabled)
-Store: EventStore
+Store: "event::Store"
 Agg: Aggregate
-Snap: SnapshotStore
+Snap: "snapshot::Store"
 
 App -> Repo: "create/update(id, cmd, meta)"
 Repo -> Snap: "load(id)?"
 Snap -> Repo: "Optional snapshot" {style.stroke-dash: 3}
 Repo -> Store: "load_events(filters)"
-Store -> Repo: "Vec<StoredEvent>" {style.stroke-dash: 3}
+Store -> Repo: "Vec<event::Envelope>" {style.stroke-dash: 3}
 Repo -> Agg: "replay events (apply)"
 Repo -> Agg: "handle(command)"
 Agg -> Repo: "Vec<Event>" {style.stroke-dash: 3}
@@ -72,14 +72,14 @@ shape: sequence_diagram
 
 App: Application
 Repo: Repository
-Store: EventStore
+Store: "event::Store"
 Proj: Projection
 
 App -> Repo: "load_projection::<P>(&instance_id)"
 Repo -> Proj: "P::filters(&instance_id)"
 Proj -> Repo: "Filters (event filters + handlers)" {style.stroke-dash: 3}
 Repo -> Store: "load_events(filters)"
-Store -> Repo: "Vec<StoredEvent>" {style.stroke-dash: 3}
+Store -> Repo: "Vec<event::Envelope>" {style.stroke-dash: 3}
 Repo -> Proj: "P::init(&instance_id)"
 Repo -> Proj: "apply_projection(ctx, event) [For each event]"
 Repo -> App: "Projection" {style.stroke-dash: 3}
@@ -94,12 +94,13 @@ replays them into the projection.
 | Type | Role |
 |------|------|
 | `Repository` | Orchestrates command execution, aggregate loading, and projection loading |
-| `EventStore` | Trait for event persistence |
-| `SnapshotStore` | Trait for aggregate/projection snapshots |
+| `event::Store` | Trait for event persistence |
+| `subscription::Store` | Trait for event stores that push new events to subscribers |
+| `snapshot::Store` | Trait for aggregate/projection snapshots |
 | `Aggregate` | Trait for command-side entities |
 | `Projection` | Base trait for projections (`KIND`, identity types, `init`, `filters`) |
 | `ApplyProjection<E>` | Per-event handler for projections |
-| `Filters` | Builder for event filter specs + handler closures |
+| `projection::Filters` | Builder for event filter specs + handler closures |
 | `DomainEvent` | Marker trait for event structs |
 
 For exact generic signatures, see the API docs on docs.rs. This page is intentionally focused on responsibilities and flow.

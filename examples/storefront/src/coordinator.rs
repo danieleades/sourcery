@@ -21,10 +21,7 @@
 
 use std::{error::Error, future::Future};
 
-use sourcery::{
-    EventContext, React, ReactError, ReactFilters, Reactor, repository::CommandError,
-    store::EventStore,
-};
+use sourcery::{EventContext, React, Reactor, command, event, reactor};
 
 use crate::{
     app::AppRepo,
@@ -62,16 +59,21 @@ enum CoordinatorError {
 /// redelivery means the state already advanced — expected under at-least-once
 /// delivery, not an error. Infrastructure failures are transient and asked to
 /// be retried.
-fn classify<T, A, Pos, Se>(result: Result<T, CommandError<A, Pos, Se>>) -> Result<(), ReactError>
+fn classify<T, A, Pos, Se>(
+    result: Result<T, command::Error<A, Pos, Se>>,
+) -> Result<(), reactor::Failure>
 where
     Pos: std::fmt::Debug + Send + Sync + 'static,
     Se: Error + Send + Sync + 'static,
 {
     match result {
-        Ok(_) | Err(CommandError::Aggregate(_) | CommandError::Lifecycle(_)) => Ok(()),
-        Err(CommandError::Concurrency(e)) => Err(ReactError::retry(e)),
-        Err(CommandError::Projection(e)) => Err(ReactError::retry(e)),
-        Err(CommandError::Store(e)) => Err(ReactError::retry(e)),
+        Ok(_)
+        | Err(
+            command::Error::Rejected(_) | command::Error::NotFound | command::Error::AlreadyExists,
+        ) => Ok(()),
+        Err(command::Error::Conflict(e)) => Err(reactor::Failure::retry(e)),
+        Err(command::Error::Load(e)) => Err(reactor::Failure::retry(e)),
+        Err(command::Error::Store(e)) => Err(reactor::Failure::retry(e)),
     }
 }
 
@@ -95,16 +97,16 @@ impl FulfillmentCoordinator {
     }
 
     /// Total order value in cents, priced from each product's catalogue price.
-    async fn price_order(&self, event: &OrderPlaced) -> Result<u64, ReactError> {
+    async fn price_order(&self, event: &OrderPlaced) -> Result<u64, reactor::Failure> {
         let mut total = 0;
         for line in &event.lines {
             let product = self
                 .repo
                 .load::<Product>(&line.product_id)
                 .await
-                .map_err(ReactError::retry)?
+                .map_err(reactor::Failure::retry)?
                 .ok_or_else(|| {
-                    ReactError::fatal(CoordinatorError::MissingProduct(line.product_id))
+                    reactor::Failure::fatal(CoordinatorError::MissingProduct(line.product_id))
                 })?;
             total += product.unit_price_cents() * u64::from(line.quantity);
         }
@@ -117,7 +119,7 @@ impl FulfillmentCoordinator {
         order_id: OrderId,
         lines: &[&OrderLine],
         md: &RequestContext,
-    ) -> Result<(), ReactError> {
+    ) -> Result<(), reactor::Failure> {
         for line in lines {
             let command = ReleaseReservation {
                 order_id,
@@ -139,7 +141,7 @@ impl FulfillmentCoordinator {
         order_id: OrderId,
         reason: &str,
         md: &RequestContext,
-    ) -> Result<(), ReactError> {
+    ) -> Result<(), reactor::Failure> {
         classify(
             self.repo
                 .update::<Order>(&order_id, md)
@@ -152,16 +154,16 @@ impl FulfillmentCoordinator {
 }
 
 impl Reactor for FulfillmentCoordinator {
-    type Id = String;
+    type AggregateId = String;
     type Metadata = RequestContext;
 
     const KIND: &'static str = "store.fulfillment-coordinator";
 
-    fn filters<S>(&self) -> ReactFilters<S, Self>
+    fn filters<S>(&self) -> reactor::Filters<S, Self>
     where
-        S: EventStore<Id = Self::Id, Metadata = Self::Metadata>,
+        S: event::Store<Id = Self::AggregateId, Metadata = Self::Metadata>,
     {
-        ReactFilters::new()
+        reactor::Filters::new()
             .event::<OrderPlaced>()
             .event::<PaymentCaptured>()
             .event::<PaymentFailed>()
@@ -172,11 +174,11 @@ impl Reactor for FulfillmentCoordinator {
 impl React<OrderPlaced> for FulfillmentCoordinator {
     fn react(
         &self,
-        ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         event: &OrderPlaced,
-    ) -> impl Future<Output = Result<(), ReactError>> + Send {
+    ) -> impl Future<Output = Result<(), reactor::Failure>> + Send {
         let order_id = OrderId::from_storage_key(ctx.aggregate_id).ok_or_else(|| {
-            ReactError::fatal(CoordinatorError::UnparseableKey(ctx.aggregate_id.clone()))
+            reactor::Failure::fatal(CoordinatorError::UnparseableKey(ctx.aggregate_id.clone()))
         });
         let md = Self::causation(&ctx);
 
@@ -200,7 +202,7 @@ impl React<OrderPlaced> for FulfillmentCoordinator {
                     .await
                 {
                     Ok(()) => reserved.push(line),
-                    Err(CommandError::Aggregate(ProductError::InsufficientStock { .. })) => {
+                    Err(command::Error::Rejected(ProductError::InsufficientStock { .. })) => {
                         // Compensate: release what we reserved, then cancel the
                         // order.
                         self.release_lines(order_id, &reserved, &md).await?;
@@ -220,7 +222,7 @@ impl React<OrderPlaced> for FulfillmentCoordinator {
                 .repo
                 .load::<Payment>(&payment_id)
                 .await
-                .map_err(ReactError::retry)?
+                .map_err(reactor::Failure::retry)?
                 .is_none()
             {
                 let amount_cents = self.price_order(event).await?;
@@ -245,9 +247,9 @@ impl React<OrderPlaced> for FulfillmentCoordinator {
 impl React<PaymentCaptured> for FulfillmentCoordinator {
     fn react(
         &self,
-        ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         event: &PaymentCaptured,
-    ) -> impl Future<Output = Result<(), ReactError>> + Send {
+    ) -> impl Future<Output = Result<(), reactor::Failure>> + Send {
         let order_id = event.order_id;
         let md = Self::causation(&ctx);
 
@@ -256,7 +258,7 @@ impl React<PaymentCaptured> for FulfillmentCoordinator {
                 .repo
                 .load::<Order>(&order_id)
                 .await
-                .map_err(ReactError::retry)?
+                .map_err(reactor::Failure::retry)?
             else {
                 return Ok(());
             };
@@ -291,9 +293,9 @@ impl React<PaymentCaptured> for FulfillmentCoordinator {
 impl React<PaymentFailed> for FulfillmentCoordinator {
     fn react(
         &self,
-        ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         event: &PaymentFailed,
-    ) -> impl Future<Output = Result<(), ReactError>> + Send {
+    ) -> impl Future<Output = Result<(), reactor::Failure>> + Send {
         let order_id = event.order_id;
         let md = Self::causation(&ctx);
         let reason = format!("payment failed: {}", event.reason);
@@ -303,7 +305,7 @@ impl React<PaymentFailed> for FulfillmentCoordinator {
                 .repo
                 .load::<Order>(&order_id)
                 .await
-                .map_err(ReactError::retry)?
+                .map_err(reactor::Failure::retry)?
             else {
                 return Ok(());
             };
@@ -321,9 +323,9 @@ impl React<PaymentFailed> for FulfillmentCoordinator {
 impl React<StockReserved> for FulfillmentCoordinator {
     fn react(
         &self,
-        _ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        _ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         _event: &StockReserved,
-    ) -> impl Future<Output = Result<(), ReactError>> + Send {
+    ) -> impl Future<Output = Result<(), reactor::Failure>> + Send {
         // The coordinator reserves stock itself inside `on_order_placed`, so it
         // takes no action here; it subscribes only so its checkpoint advances
         // across these events.

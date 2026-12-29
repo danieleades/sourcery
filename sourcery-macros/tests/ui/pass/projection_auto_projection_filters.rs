@@ -3,9 +3,7 @@ extern crate self as sourcery;
 #[path = "../common.rs"]
 mod support;
 
-pub use support::{
-    ApplyProjection, DomainEvent, Filters, Projection, codec, store,
-};
+pub use support::{ApplyProjection, DomainEvent, Filters, Projection, event, projection};
 
 use sourcery_macros::Projection;
 
@@ -18,7 +16,7 @@ impl DomainEvent for FundsDeposited {
 
 #[derive(Default, Projection)]
 #[projection(
-    id = String,
+    aggregate_id = String,
     metadata = (),
     events(FundsDeposited)
 )]
@@ -27,7 +25,7 @@ pub struct AccountLedger;
 impl ApplyProjection<FundsDeposited> for AccountLedger {
     fn apply_projection(
         &mut self,
-        _aggregate_id: &Self::Id,
+        _aggregate_id: &Self::AggregateId,
         _event: &FundsDeposited,
         _metadata: &Self::Metadata,
     ) {

@@ -4,7 +4,7 @@
 #[cfg(feature = "test-util")]
 #[test]
 fn test_framework_is_publicly_reexported() {
-    use sourcery::{Aggregate, test::TestFramework};
+    use sourcery::{Aggregate, test};
 
     struct Empty;
 
@@ -15,14 +15,14 @@ fn test_framework_is_publicly_reexported() {
 
         const KIND: &'static str = "empty";
 
-        fn create(_event: &Self::CreationEvent) -> Self {
+        fn from_first_event(_event: &Self::CreationEvent) -> Self {
             Self
         }
 
-        fn apply(&mut self, _event: &Self::Event) {}
+        fn apply_event(&mut self, _event: &Self::Event) {}
     }
 
-    let _ = TestFramework::<Empty>::new();
+    let _ = test::Framework::<Empty>::new();
 }
 
 #[cfg(not(feature = "test-util"))]

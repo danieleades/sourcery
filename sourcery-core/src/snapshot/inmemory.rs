@@ -7,7 +7,8 @@ use std::{
 
 use serde::{Serialize, de::DeserializeOwned};
 
-use super::{Snapshot, SnapshotStore};
+use super::Snapshot;
+use crate::snapshot;
 
 /// Error type for in-memory snapshot store.
 #[derive(Debug, thiserror::Error)]
@@ -38,7 +39,8 @@ type SharedSnapshots<Pos> = Arc<RwLock<SnapshotMap<Pos>>>;
 /// In-memory snapshot store.
 ///
 /// This is a reference implementation suitable for testing and development.
-/// Production systems should implement [`SnapshotStore`] with durable storage.
+/// Production systems should implement [`snapshot::Store`] with durable
+/// storage.
 ///
 /// Keys are the serde-serialised form of `(kind, id)`, so this single store
 /// type serves *any* `Id: Serialize` — including `()` for singleton projections
@@ -53,14 +55,14 @@ type SharedSnapshots<Pos> = Arc<RwLock<SnapshotMap<Pos>>>;
 /// `HashMap`/`HashSet` fields (iteration order is unstable) and lossy
 /// `#[serde(skip)]` in an id.
 ///
-/// Generic over `Pos` to match the `EventStore` position type.
+/// Generic over `Pos` to match the `event::Store` position type.
 ///
 /// # Example
 ///
 /// ```ignore
 /// use sourcery::{Repository, snapshot::{self, snapshot::Policy}, store};
 ///
-/// let repo = Repository::new(store::inmemory::Store::new())
+/// let repo = Repository::new(event::inmemory::Store::new())
 ///     .with_snapshots(snapshot::inmemory::Store::new(), snapshot::Policy::Every(100));
 /// ```
 #[derive(Clone, Debug)]
@@ -84,7 +86,7 @@ impl<Pos> Default for Store<Pos> {
     }
 }
 
-impl<Id, Pos> SnapshotStore<Id> for Store<Pos>
+impl<Id, Pos> snapshot::Store<Id> for Store<Pos>
 where
     Id: Serialize + Send + Sync,
     Pos: Clone + Ord + Send + Sync,
@@ -172,6 +174,7 @@ impl SnapshotKey {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::snapshot::Store as _;
 
     const fn snapshot(position: u64, data: &str) -> Snapshot<u64, &str> {
         Snapshot { position, data }

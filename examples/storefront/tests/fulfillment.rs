@@ -20,7 +20,7 @@ use storefront::{
 };
 
 /// Start a coordinator over the repository with an in-memory checkpoint store.
-async fn start_coordinator(repo: &AppRepo) -> reactor::Handle<u64, AppError> {
+async fn start_coordinator(repo: &AppRepo) -> reactor::Running<u64, AppError> {
     repo.react(FulfillmentCoordinator::new(repo.clone()))
         .with_checkpoints(
             snapshot::inmemory::Store::<u64>::new(),
@@ -32,7 +32,7 @@ async fn start_coordinator(repo: &AppRepo) -> reactor::Handle<u64, AppError> {
 }
 
 /// Wait for the coordinator to process up to `token`.
-async fn settle(reactor: &reactor::Handle<u64, AppError>, token: Option<ConsistencyToken<u64>>) {
+async fn settle(reactor: &reactor::Running<u64, AppError>, token: Option<ConsistencyToken<u64>>) {
     if let Some(token) = token {
         tokio::time::timeout(Duration::from_secs(5), reactor.wait_for(token))
             .await

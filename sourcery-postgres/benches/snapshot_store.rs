@@ -8,7 +8,7 @@
 use std::sync::OnceLock;
 
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
-use sourcery_core::snapshot::{Snapshot, SnapshotStore};
+use sourcery_core::snapshot::{Snapshot, Store as _};
 use sourcery_postgres::snapshot::{Store, migrate};
 use sqlx::PgPool;
 use testcontainers::{ContainerAsync, runners::AsyncRunner};

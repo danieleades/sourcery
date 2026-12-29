@@ -143,7 +143,7 @@ async fn seed_catalogue(repo: &AppRepo) -> Result<Catalogue, DynError> {
 /// The happy path: place an order, capture its payment, and ship it.
 async fn happy_path(
     repo: &AppRepo,
-    reactor: &reactor::Handle<u64, AppError>,
+    reactor: &reactor::Running<u64, AppError>,
     catalogue: &Catalogue,
 ) -> Result<(), DynError> {
     println!("\n== happy path ==");
@@ -188,7 +188,7 @@ async fn happy_path(
 /// The out-of-stock path: the coordinator cannot reserve, so it compensates.
 async fn out_of_stock(
     repo: &AppRepo,
-    reactor: &reactor::Handle<u64, AppError>,
+    reactor: &reactor::Running<u64, AppError>,
     catalogue: &Catalogue,
 ) -> Result<(), DynError> {
     println!("\n== out of stock ==");
@@ -215,7 +215,7 @@ async fn out_of_stock(
 /// coordinator releases the reservations and cancels.
 async fn payment_failure(
     repo: &AppRepo,
-    reactor: &reactor::Handle<u64, AppError>,
+    reactor: &reactor::Running<u64, AppError>,
     catalogue: &Catalogue,
 ) -> Result<(), DynError> {
     println!("\n== payment failure ==");
@@ -400,7 +400,7 @@ async fn place_order(
 
 /// Wait (with a timeout) for the coordinator to process up to `token`.
 async fn settle<E>(
-    reactor: &reactor::Handle<u64, E>,
+    reactor: &reactor::Running<u64, E>,
     token: Option<ConsistencyToken<u64>>,
 ) -> Result<(), DynError>
 where

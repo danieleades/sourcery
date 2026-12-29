@@ -2,8 +2,8 @@
 
 The crate provides two testing utilities:
 
-- **`TestFramework`**: Unit testing aggregates in isolation (no stores, no serialization)
-- **`RepositoryTestExt`**: Integration testing with real repositories (seeding data, simulating concurrency)
+- **`test::Framework`**: Unit testing aggregates in isolation (no stores, no serialization)
+- **`RepositoryExt`**: Integration testing with real repositories (seeding data, simulating concurrency)
 
 ## Enabling the Test Framework
 
@@ -16,11 +16,11 @@ cargo add --dev sourcery --features test-util
 ## Basic Usage
 
 ```rust,ignore
-use sourcery::{Created, test::TestFramework};
+use sourcery::{Created, test};
 
 #[test]
 fn deposit_increases_balance() {
-    TestFramework::<Account>::given(Created::new(FundsDeposited { amount: 100 }))
+    test::Framework::<Account>::given(Created::new(FundsDeposited { amount: 100 }))
         .when(&Deposit { amount: 50 })
         .then_expect_events(&[FundsDeposited { amount: 50 }.into()]);
 }
@@ -32,14 +32,14 @@ Set up initial state with `given(events)`:
 
 ```rust,ignore
 // With existing events
-TestFramework::<Account>::given(
+test::Framework::<Account>::given(
     Created::new(AccountOpened { initial_balance: 0 })
         .and(FundsDeposited { amount: 100 })
         .and(FundsWithdrawn { amount: 30 }),
 )  // Balance is now 70
 
 // No stream yet
-TestFramework::<Account>::new()
+test::Framework::<Account>::new()
 ```
 
 ## When Methods
@@ -49,7 +49,7 @@ TestFramework::<Account>::new()
 Execute a creation command against a stream that does not yet exist:
 
 ```rust,ignore
-TestFramework::<Account>::new()
+test::Framework::<Account>::new()
     .when_create(&OpenAccount { initial_balance: 100 })
 ```
 
@@ -84,25 +84,25 @@ Additional methods: `then_expect_error_message(substring)` for substring matchin
 ## Complete Test Suite Example
 
 ```rust,ignore
-use sourcery::test::TestFramework;
+use sourcery::test;
 
 #[test]
 fn opens_account() {
-    TestFramework::<Account>::new()
+    test::Framework::<Account>::new()
         .when_create(&OpenAccount { initial_balance: 100 })
         .then_expect_events(&[AccountOpened { initial_balance: 100 }.into()]);
 }
 
 #[test]
 fn rejects_overdraft() {
-    TestFramework::<Account>::given(Created::new(AccountOpened { initial_balance: 100 }))
+    test::Framework::<Account>::given(Created::new(AccountOpened { initial_balance: 100 }))
         .when(&Withdraw { amount: 150 })
         .then_expect_error_eq(&AccountError::InsufficientFunds);
 }
 
 #[test]
 fn rejects_invalid_opening_balance() {
-    TestFramework::<Account>::new()
+    test::Framework::<Account>::new()
         .when_create(&OpenAccount { initial_balance: 0 })
         .then_expect_error();
 }
@@ -110,10 +110,10 @@ fn rejects_invalid_opening_balance() {
 
 ## Testing Projections
 
-Projections don't use `TestFramework`. Test them directly by calling `init()` and `apply_projection()`:
+Projections don't use `test::Framework`. Test them directly by calling `init()` and `apply_projection()`:
 
 ```rust,ignore
-use sourcery::{ApplyProjection, DomainEvent, EventContext, Projection, store::Uuid};
+use sourcery::{ApplyProjection, DomainEvent, EventContext, Projection, event::Uuid};
 
 #[test]
 fn projection_aggregates_deposits() {

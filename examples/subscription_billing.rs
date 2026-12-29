@@ -32,7 +32,7 @@ use std::{collections::HashMap, fmt};
 use serde::{Deserialize, Serialize};
 use sourcery::{
     Aggregate, Apply, ApplyProjection, Create, Created, DomainEvent, EventContext, Handle,
-    HandleCreate, Projection, Repository, store::inmemory,
+    HandleCreate, Projection, Repository, event::inmemory,
 };
 
 // =============================================================================
@@ -421,7 +421,7 @@ impl CustomerBillingProjection {
 impl ApplyProjection<SubscriptionStarted> for CustomerBillingProjection {
     fn apply_projection(
         &mut self,
-        ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         event: &SubscriptionStarted,
     ) {
         let customer_id = ctx.aggregate_id;
@@ -438,7 +438,7 @@ impl ApplyProjection<SubscriptionStarted> for CustomerBillingProjection {
 impl ApplyProjection<SubscriptionCancelled> for CustomerBillingProjection {
     fn apply_projection(
         &mut self,
-        ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         _event: &SubscriptionCancelled,
     ) {
         let customer_id = ctx.aggregate_id;
@@ -454,7 +454,7 @@ impl ApplyProjection<SubscriptionCancelled> for CustomerBillingProjection {
 impl ApplyProjection<InvoiceIssued> for CustomerBillingProjection {
     fn apply_projection(
         &mut self,
-        ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         event: &InvoiceIssued,
     ) {
         let snapshot = self.touch_customer(event.customer_id.clone());
@@ -470,7 +470,7 @@ impl ApplyProjection<InvoiceIssued> for CustomerBillingProjection {
 impl ApplyProjection<PaymentRecorded> for CustomerBillingProjection {
     fn apply_projection(
         &mut self,
-        ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         event: &PaymentRecorded,
     ) {
         let snapshot = self.touch_customer(event.customer_id.clone());
@@ -486,7 +486,7 @@ impl ApplyProjection<PaymentRecorded> for CustomerBillingProjection {
 impl ApplyProjection<InvoiceSettled> for CustomerBillingProjection {
     fn apply_projection(
         &mut self,
-        ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         event: &InvoiceSettled,
     ) {
         let snapshot = self.touch_customer(event.customer_id.clone());

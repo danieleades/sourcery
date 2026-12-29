@@ -1,15 +1,4 @@
 //! The builder returned by [`Repository`]'s `create`, `update` and `upsert`.
-//!
-//! Set any options, then pass the command to [`execute`](Builder::execute):
-//!
-//! ```ignore
-//! let token = repo
-//!     .update::<Account>(&id, &metadata)
-//!     .retry_conflicts(3)
-//!     .tracked()
-//!     .execute(&Deposit { amount: 100 })
-//!     .await?;
-//! ```
 
 use std::{future::Future, marker::PhantomData};
 
@@ -17,15 +6,44 @@ use serde::Serialize;
 
 use crate::{
     aggregate::{Aggregate, Handle, HandleCreate},
-    event::{EventKind, ProjectionEvent},
+    event::{self, Decode, Kind},
     key::StorageKey,
-    repository::{AggregateSnapshots, CommandError, LifecycleError, Repository},
-    store::EventStore,
-    subscription::{ConsistencyToken, SubscribableStore},
+    projection,
+    repository::{AggregateSnapshots, Repository},
+    subscription::{self, ConsistencyToken},
 };
 
 type CommandResult<T, E, S> =
-    Result<T, CommandError<E, <S as EventStore>::Position, <S as EventStore>::Error>>;
+    Result<T, Error<E, <S as event::Store>::Position, <S as event::Store>::Error>>;
+
+/// Error type for command execution.
+///
+/// Implements [`std::error::Error`] if `AggregateError` does.
+#[derive(Debug, thiserror::Error)]
+pub enum Error<AggregateError, Position, StoreError>
+where
+    Position: std::fmt::Debug + 'static,
+    StoreError: std::error::Error + 'static,
+{
+    /// The aggregate returned an error, so nothing was saved.
+    #[error("aggregate rejected command: {0}")]
+    Rejected(#[source] AggregateError),
+    /// Returned by [`Repository::update`] when the stream has no events.
+    #[error("aggregate not found")]
+    NotFound,
+    /// Returned by [`Repository::create`] when the stream already has events.
+    #[error("aggregate already exists")]
+    AlreadyExists,
+    /// Another writer appended to the stream after it was loaded.
+    #[error(transparent)]
+    Conflict(event::ConcurrencyConflict<Position>),
+    /// The aggregate's existing events couldn't be read back.
+    #[error("failed to rebuild aggregate state: {0}")]
+    Load(#[source] projection::Error<StoreError>),
+    /// The new events couldn't be saved.
+    #[error("failed to persist events: {0}")]
+    Store(#[source] StoreError),
+}
 
 /// The command must start a new stream.
 pub struct Create;
@@ -63,7 +81,7 @@ pub trait CommandFor<A: Aggregate, Mode>: Sync {
         metadata: &S::Metadata,
     ) -> impl Future<Output = CommandResult<Option<S::Checkpoint>, Self::Error, S>> + Send
     where
-        S: EventStore,
+        S: event::Store,
         S::Metadata: Clone,
         M: AggregateSnapshots<S, A> + Sync;
 }
@@ -87,7 +105,7 @@ macro_rules! command_for {
                 metadata: &S::Metadata,
             ) -> CommandResult<Option<S::Checkpoint>, Self::Error, S>
             where
-                S: EventStore,
+                S: event::Store,
                 S::Metadata: Clone,
                 M: AggregateSnapshots<S, A> + Sync,
             {
@@ -96,9 +114,9 @@ macro_rules! command_for {
         }
     };
 }
-command_for!(Create, create_committed, HandleCreate, EventKind Serialize,);
-command_for!(Update, update_committed, Handle, EventKind Serialize ProjectionEvent, ProjectionEvent);
-command_for!(Upsert, upsert_committed, Handle HandleCreate, EventKind Serialize ProjectionEvent, ProjectionEvent);
+command_for!(Create, create_committed, HandleCreate, Kind Serialize,);
+command_for!(Update, update_committed, Handle, Kind Serialize Decode, Decode);
+command_for!(Upsert, upsert_committed, Handle HandleCreate, Kind Serialize Decode, Decode);
 
 /// What executing a command returns: `()`, or a token once
 /// [`tracked`](Builder::tracked).
@@ -119,7 +137,7 @@ impl<Checkpoint> CommandOutput<Checkpoint> for Option<ConsistencyToken<Checkpoin
 
 /// Options for a command that hasn't been executed yet.
 #[must_use = "nothing happens until you call `execute`"]
-pub struct Builder<'a, S: EventStore, M, A: Aggregate, Mode, Output = ()> {
+pub struct Builder<'a, S: event::Store, M, A: Aggregate, Mode, Output = ()> {
     repository: &'a Repository<S, M>,
     id: &'a A::Id,
     metadata: &'a S::Metadata,
@@ -127,7 +145,7 @@ pub struct Builder<'a, S: EventStore, M, A: Aggregate, Mode, Output = ()> {
     types: PhantomData<fn(Mode) -> Output>,
 }
 
-impl<'a, S: EventStore, M, A: Aggregate, Mode> Builder<'a, S, M, A, Mode> {
+impl<'a, S: event::Store, M, A: Aggregate, Mode> Builder<'a, S, M, A, Mode> {
     pub(crate) const fn new(
         repository: &'a Repository<S, M>,
         id: &'a A::Id,
@@ -152,7 +170,7 @@ impl<'a, S: EventStore, M, A: Aggregate, Mode> Builder<'a, S, M, A, Mode> {
         self,
     ) -> Builder<'a, S, M, A, Mode, Option<ConsistencyToken<S::Checkpoint>>>
     where
-        S: SubscribableStore,
+        S: subscription::Store,
     {
         Builder {
             repository: self.repository,
@@ -164,7 +182,7 @@ impl<'a, S: EventStore, M, A: Aggregate, Mode> Builder<'a, S, M, A, Mode> {
     }
 }
 
-impl<S: EventStore, M, A: Aggregate, Mode: Retry, Output> Builder<'_, S, M, A, Mode, Output> {
+impl<S: event::Store, M, A: Aggregate, Mode: Retry, Output> Builder<'_, S, M, A, Mode, Output> {
     /// If another writer changes the stream first, reload the aggregate and
     /// execute the command again, up to `max_retries` times.
     pub const fn retry_conflicts(mut self, max_retries: usize) -> Self {
@@ -175,7 +193,7 @@ impl<S: EventStore, M, A: Aggregate, Mode: Retry, Output> Builder<'_, S, M, A, M
 
 impl<S, M, A, Mode, Output> Builder<'_, S, M, A, Mode, Output>
 where
-    S: EventStore,
+    S: event::Store,
     S::Metadata: Clone,
     M: AggregateSnapshots<S, A> + Sync,
     A: Aggregate,
@@ -186,8 +204,8 @@ where
     ///
     /// # Errors
     ///
-    /// Returns [`CommandError`] if the command fails. Nothing has been saved
-    /// unless the error is [`CommandError::Store`], when it may have been.
+    /// Returns [`Error`] if the command fails. Nothing has been saved
+    /// unless the error is [`Error::Store`], when it may have been.
     pub fn execute<C: CommandFor<A, Mode>>(
         self,
         command: &C,
@@ -207,10 +225,9 @@ where
                     Ok(checkpoint) => return Ok(Output::from_checkpoint(checkpoint)),
                     // An upsert reports the second when another writer creates
                     // the stream first.
-                    Err(
-                        CommandError::Concurrency(_)
-                        | CommandError::Lifecycle(LifecycleError::AggregateAlreadyExists),
-                    ) if retries < max_retries => retries += 1,
+                    Err(Error::Conflict(_) | Error::AlreadyExists) if retries < max_retries => {
+                        retries += 1;
+                    }
                     Err(error) => return Err(error),
                 }
             }

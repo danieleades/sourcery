@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
-use sourcery::{ApplyProjection, EventContext, Filters, Projection, StorageKey, store::EventStore};
+use sourcery::{ApplyProjection, EventContext, Projection, StorageKey, event, projection};
 
 use crate::{
     domain::{
@@ -82,7 +82,7 @@ impl InventoryAvailability {
 impl ApplyProjection<crate::domain::product::ProductListed> for InventoryAvailability {
     fn apply_projection(
         &mut self,
-        ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         event: &crate::domain::product::ProductListed,
     ) {
         self.products.insert(
@@ -99,7 +99,7 @@ impl ApplyProjection<crate::domain::product::ProductListed> for InventoryAvailab
 impl ApplyProjection<crate::domain::product::StockReplenished> for InventoryAvailability {
     fn apply_projection(
         &mut self,
-        ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         event: &crate::domain::product::StockReplenished,
     ) {
         self.products
@@ -112,7 +112,7 @@ impl ApplyProjection<crate::domain::product::StockReplenished> for InventoryAvai
 impl ApplyProjection<crate::domain::product::StockReserved> for InventoryAvailability {
     fn apply_projection(
         &mut self,
-        ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         event: &crate::domain::product::StockReserved,
     ) {
         self.products
@@ -125,7 +125,7 @@ impl ApplyProjection<crate::domain::product::StockReserved> for InventoryAvailab
 impl ApplyProjection<crate::domain::product::StockReservationReleased> for InventoryAvailability {
     fn apply_projection(
         &mut self,
-        ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         event: &crate::domain::product::StockReservationReleased,
     ) {
         let level = self.products.entry(ctx.aggregate_id.clone()).or_default();
@@ -136,7 +136,7 @@ impl ApplyProjection<crate::domain::product::StockReservationReleased> for Inven
 impl ApplyProjection<crate::domain::product::StockCommitted> for InventoryAvailability {
     fn apply_projection(
         &mut self,
-        ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         event: &crate::domain::product::StockCommitted,
     ) {
         let level = self.products.entry(ctx.aggregate_id.clone()).or_default();
@@ -189,7 +189,7 @@ impl CustomerAccountView {
 }
 
 impl Projection for CustomerAccountView {
-    type Id = String;
+    type AggregateId = String;
     type InstanceId = CustomerId;
     type Metadata = RequestContext;
 
@@ -205,11 +205,11 @@ impl Projection for CustomerAccountView {
         }
     }
 
-    fn filters<S>(_instance_id: &Self::InstanceId) -> Filters<S, Self>
+    fn filters<S>(_instance_id: &Self::InstanceId) -> projection::Filters<S, Self>
     where
-        S: EventStore<Id = Self::Id, Metadata = Self::Metadata>,
+        S: event::Store<Id = Self::AggregateId, Metadata = Self::Metadata>,
     {
-        Filters::new()
+        projection::Filters::new()
             .event::<OrderPlaced>()
             .event::<PaymentAuthorized>()
             .event::<PaymentCaptured>()
@@ -220,7 +220,7 @@ impl Projection for CustomerAccountView {
 impl ApplyProjection<OrderPlaced> for CustomerAccountView {
     fn apply_projection(
         &mut self,
-        ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         event: &OrderPlaced,
     ) {
         if self.owns(&event.customer_id)
@@ -234,7 +234,7 @@ impl ApplyProjection<OrderPlaced> for CustomerAccountView {
 impl ApplyProjection<PaymentAuthorized> for CustomerAccountView {
     fn apply_projection(
         &mut self,
-        _ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        _ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         event: &PaymentAuthorized,
     ) {
         if self.owns(&event.customer_id) {
@@ -246,7 +246,7 @@ impl ApplyProjection<PaymentAuthorized> for CustomerAccountView {
 impl ApplyProjection<PaymentCaptured> for CustomerAccountView {
     fn apply_projection(
         &mut self,
-        _ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        _ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         event: &PaymentCaptured,
     ) {
         if self.owns(&event.customer_id) {
@@ -258,7 +258,7 @@ impl ApplyProjection<PaymentCaptured> for CustomerAccountView {
 impl ApplyProjection<PaymentRefunded> for CustomerAccountView {
     fn apply_projection(
         &mut self,
-        _ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        _ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         event: &PaymentRefunded,
     ) {
         if self.owns(&event.customer_id) {
@@ -324,7 +324,7 @@ impl OrderFulfillmentView {
 }
 
 impl Projection for OrderFulfillmentView {
-    type Id = String;
+    type AggregateId = String;
     type InstanceId = OrderRefs;
     type Metadata = RequestContext;
 
@@ -334,11 +334,11 @@ impl Projection for OrderFulfillmentView {
         Self::default()
     }
 
-    fn filters<S>(instance_id: &Self::InstanceId) -> Filters<S, Self>
+    fn filters<S>(instance_id: &Self::InstanceId) -> projection::Filters<S, Self>
     where
-        S: EventStore<Id = Self::Id, Metadata = Self::Metadata>,
+        S: event::Store<Id = Self::AggregateId, Metadata = Self::Metadata>,
     {
-        let mut filters = Filters::new()
+        let mut filters = projection::Filters::new()
             .events_for::<Order>(&instance_id.order)
             .event_for::<Payment, PaymentAuthorized>(&instance_id.payment)
             .event_for::<Payment, PaymentCaptured>(&instance_id.payment)
@@ -353,7 +353,7 @@ impl Projection for OrderFulfillmentView {
 impl ApplyProjection<OrderEvent> for OrderFulfillmentView {
     fn apply_projection(
         &mut self,
-        _ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        _ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         event: &OrderEvent,
     ) {
         let status = match event {
@@ -369,7 +369,7 @@ impl ApplyProjection<OrderEvent> for OrderFulfillmentView {
 impl ApplyProjection<PaymentAuthorized> for OrderFulfillmentView {
     fn apply_projection(
         &mut self,
-        ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         _event: &PaymentAuthorized,
     ) {
         self.payment_status = Some("authorized".to_string());
@@ -380,7 +380,7 @@ impl ApplyProjection<PaymentAuthorized> for OrderFulfillmentView {
 impl ApplyProjection<PaymentCaptured> for OrderFulfillmentView {
     fn apply_projection(
         &mut self,
-        _ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        _ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         _event: &PaymentCaptured,
     ) {
         self.payment_status = Some("captured".to_string());
@@ -390,7 +390,7 @@ impl ApplyProjection<PaymentCaptured> for OrderFulfillmentView {
 impl ApplyProjection<PaymentFailed> for OrderFulfillmentView {
     fn apply_projection(
         &mut self,
-        _ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        _ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         _event: &PaymentFailed,
     ) {
         self.payment_status = Some("failed".to_string());
@@ -400,7 +400,7 @@ impl ApplyProjection<PaymentFailed> for OrderFulfillmentView {
 impl ApplyProjection<ProductEvent> for OrderFulfillmentView {
     fn apply_projection(
         &mut self,
-        ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         event: &ProductEvent,
     ) {
         let product_key = ctx.aggregate_id.clone();
@@ -459,7 +459,7 @@ impl RevenueDashboard {
 impl ApplyProjection<PaymentCaptured> for RevenueDashboard {
     fn apply_projection(
         &mut self,
-        ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         event: &PaymentCaptured,
     ) {
         self.gross_captured += event.amount_cents;
@@ -473,7 +473,7 @@ impl ApplyProjection<PaymentCaptured> for RevenueDashboard {
 impl ApplyProjection<PaymentRefunded> for RevenueDashboard {
     fn apply_projection(
         &mut self,
-        ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         event: &PaymentRefunded,
     ) {
         self.refunded += event.amount_cents;

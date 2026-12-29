@@ -3,7 +3,7 @@
 //! These tests require Docker to be running and will spin up a `PostgreSQL`
 //! container using testcontainers.
 
-use sourcery_core::snapshot::{Snapshot, SnapshotStore};
+use sourcery_core::snapshot::{Snapshot, Store as _};
 use sourcery_postgres::snapshot::{Store, migrate};
 use sqlx::{AssertSqlSafe, PgPool};
 use testcontainers::{ContainerAsync, runners::AsyncRunner};

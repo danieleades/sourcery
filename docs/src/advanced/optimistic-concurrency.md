@@ -9,7 +9,7 @@ the stream version hasn't changed between loading the aggregate and committing n
 Version checking is performed on every write, and cannot be turned off.
 
 ```rust,ignore
-use sourcery::{Repository, store::inmemory};
+use sourcery::{Repository, event::inmemory};
 
 let store: inmemory::Store<String, ()> = inmemory::Store::new();
 let repo = Repository::new(store);
@@ -18,11 +18,11 @@ let repo = Repository::new(store);
 ## Error Types
 
 `update` returns
-`CommandError::Concurrency(conflict)` if the stream version changed between
+`command::Error::Conflict(conflict)` if the stream version changed between
 loading and committing:
 
 ```rust,ignore
-use sourcery::repository::CommandError;
+use sourcery::command;
 
 // Ensure stream exists first
 repo.create::<MyAggregate>(&id, &metadata).execute(&create).await?;
@@ -33,7 +33,7 @@ match repo
     .await
 {
     Ok(()) => println!("Success!"),
-    Err(CommandError::Concurrency(conflict)) => {
+    Err(command::Error::Conflict(conflict)) => {
         println!(
             "Conflict: expected version {:?}, actual {:?}",
             conflict.expected,
@@ -74,7 +74,7 @@ retries for the contention you expect.
 1. When loading an aggregate, the repository records the current stream version
 2. When committing, it passes the expected version to the event store
 3. The store checks if the actual version matches the expected version
-4. If they differ, the store returns a `ConcurrencyConflict` error
+4. If they differ, the store returns an `event::ConcurrencyConflict` error
 
 The `inmemory::Store` supports this via its `stream_version()` method and the `expected_version` parameter on `commit_events_optimistic()`.
 

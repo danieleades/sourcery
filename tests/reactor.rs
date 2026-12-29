@@ -15,14 +15,12 @@ use std::{
 use serde::{Deserialize, Serialize};
 use sourcery::{
     Aggregate, Apply, Create, Created, DomainEvent, EventContext, Handle, HandleCreate, React,
-    ReactError, ReactFilters, Reactor, Repository, event, reactor,
-    reactor::RetryPolicy,
-    repository::CommandError,
-    snapshot,
-    snapshot::{Snapshot, SnapshotStore},
-    store::{EventStore, Uuid, inmemory},
+    Reactor, Repository, command,
+    event::{self, Uuid, inmemory},
+    reactor::{self, RetryPolicy},
+    snapshot::{self, Snapshot, Store as _},
     subscription,
-    test::RepositoryTestExt,
+    test::RepositoryExt,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,25 +94,25 @@ impl RecordingReactor {
 }
 
 impl Reactor for RecordingReactor {
-    type Id = String;
+    type AggregateId = String;
     type Metadata = ();
 
     const KIND: &'static str = "recording-reactor";
 
-    fn filters<S>(&self) -> ReactFilters<S, Self>
+    fn filters<S>(&self) -> reactor::Filters<S, Self>
     where
-        S: sourcery::store::EventStore<Id = Self::Id, Metadata = Self::Metadata>,
+        S: sourcery::event::Store<Id = Self::AggregateId, Metadata = Self::Metadata>,
     {
-        ReactFilters::new().event::<ItemAdded>()
+        reactor::Filters::new().event::<ItemAdded>()
     }
 }
 
 impl React<ItemAdded> for RecordingReactor {
     fn react(
         &self,
-        _ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        _ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         event: &ItemAdded,
-    ) -> impl Future<Output = Result<(), ReactError>> + Send {
+    ) -> impl Future<Output = Result<(), reactor::Failure>> + Send {
         let seen = Arc::clone(&self.seen);
         let name = event.name.clone();
         async move {
@@ -132,7 +130,7 @@ async fn add_item(repo: &Repository<inmemory::Store<String, ()>>, id: &str, name
 
     match repo.create::<Inventory>(&id, &()).execute(&command).await {
         Ok(()) => {}
-        Err(CommandError::Lifecycle(_)) => {
+        Err(command::Error::NotFound | command::Error::AlreadyExists) => {
             repo.update::<Inventory>(&id, &())
                 .execute(&command)
                 .await
@@ -299,25 +297,25 @@ struct FlakyReactor {
 }
 
 impl Reactor for FlakyReactor {
-    type Id = String;
+    type AggregateId = String;
     type Metadata = ();
 
     const KIND: &'static str = "flaky-reactor";
 
-    fn filters<S>(&self) -> ReactFilters<S, Self>
+    fn filters<S>(&self) -> reactor::Filters<S, Self>
     where
-        S: sourcery::store::EventStore<Id = Self::Id, Metadata = Self::Metadata>,
+        S: sourcery::event::Store<Id = Self::AggregateId, Metadata = Self::Metadata>,
     {
-        ReactFilters::new().event::<ItemAdded>()
+        reactor::Filters::new().event::<ItemAdded>()
     }
 }
 
 impl React<ItemAdded> for FlakyReactor {
     fn react(
         &self,
-        _ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        _ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         event: &ItemAdded,
-    ) -> impl Future<Output = Result<(), ReactError>> + Send {
+    ) -> impl Future<Output = Result<(), reactor::Failure>> + Send {
         let remaining = Arc::clone(&self.remaining_failures);
         let seen = Arc::clone(&self.seen);
         let name = event.name.clone();
@@ -332,7 +330,7 @@ impl React<ItemAdded> for FlakyReactor {
                 }
             };
             if should_fail {
-                return Err(ReactError::retry(io::Error::other("transient")));
+                return Err(reactor::Failure::retry(io::Error::other("transient")));
             }
             seen.lock().expect("seen lock poisoned").push(name);
             Ok(())
@@ -371,39 +369,39 @@ async fn reactor_retries_transient_failures_then_succeeds() {
     reactor.stop().await.unwrap();
 }
 
-/// Reacts to every `ItemAdded` with a configurable [`ReactError`].
+/// Reacts to every `ItemAdded` with a configurable [`reactor::Failure`].
 #[derive(Clone)]
 struct AlwaysFailsReactor {
     fatal: bool,
 }
 
 impl Reactor for AlwaysFailsReactor {
-    type Id = String;
+    type AggregateId = String;
     type Metadata = ();
 
     const KIND: &'static str = "always-fails-reactor";
 
-    fn filters<S>(&self) -> ReactFilters<S, Self>
+    fn filters<S>(&self) -> reactor::Filters<S, Self>
     where
-        S: sourcery::store::EventStore<Id = Self::Id, Metadata = Self::Metadata>,
+        S: sourcery::event::Store<Id = Self::AggregateId, Metadata = Self::Metadata>,
     {
-        ReactFilters::new().event::<ItemAdded>()
+        reactor::Filters::new().event::<ItemAdded>()
     }
 }
 
 impl React<ItemAdded> for AlwaysFailsReactor {
     fn react(
         &self,
-        _ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        _ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         _event: &ItemAdded,
-    ) -> impl Future<Output = Result<(), ReactError>> + Send {
+    ) -> impl Future<Output = Result<(), reactor::Failure>> + Send {
         let fatal = self.fatal;
         async move {
             let error = io::Error::other("boom");
             if fatal {
-                Err(ReactError::fatal(error))
+                Err(reactor::Failure::fatal(error))
             } else {
-                Err(ReactError::retry(error))
+                Err(reactor::Failure::retry(error))
             }
         }
     }
@@ -452,25 +450,25 @@ struct MirroringReactor {
 }
 
 impl Reactor for MirroringReactor {
-    type Id = String;
+    type AggregateId = String;
     type Metadata = ();
 
     const KIND: &'static str = "mirroring-reactor";
 
-    fn filters<S>(&self) -> ReactFilters<S, Self>
+    fn filters<S>(&self) -> reactor::Filters<S, Self>
     where
-        S: sourcery::store::EventStore<Id = Self::Id, Metadata = Self::Metadata>,
+        S: sourcery::event::Store<Id = Self::AggregateId, Metadata = Self::Metadata>,
     {
-        ReactFilters::new().event_for::<Inventory, ItemAdded>(&self.source_id)
+        reactor::Filters::new().event_for::<Inventory, ItemAdded>(&self.source_id)
     }
 }
 
 impl React<ItemAdded> for MirroringReactor {
     fn react(
         &self,
-        _ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        _ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         event: &ItemAdded,
-    ) -> impl Future<Output = Result<(), ReactError>> + Send {
+    ) -> impl Future<Output = Result<(), reactor::Failure>> + Send {
         let store = self.store.clone();
         let name = event.name.clone();
         async move {
@@ -480,7 +478,7 @@ impl React<ItemAdded> for MirroringReactor {
             repo.upsert::<Inventory>(&id, &())
                 .execute(&command)
                 .await
-                .map_err(|error| ReactError::retry(io::Error::other(error.to_string())))?;
+                .map_err(|error| reactor::Failure::retry(io::Error::other(error.to_string())))?;
             Ok(())
         }
     }
@@ -538,7 +536,7 @@ async fn reactor_issues_commands_in_reaction_to_events() {
 /// Checkpoint store that always returns an error on `load`.
 struct UnreachableCheckpointStore;
 
-impl SnapshotStore<String> for UnreachableCheckpointStore {
+impl snapshot::Store<String> for UnreachableCheckpointStore {
     type Error = io::Error;
     type Position = u64;
 
@@ -604,7 +602,7 @@ impl FlakyCheckpointStore {
     }
 }
 
-impl SnapshotStore<String> for FlakyCheckpointStore {
+impl snapshot::Store<String> for FlakyCheckpointStore {
     type Error = io::Error;
     type Position = u64;
 
@@ -756,9 +754,9 @@ async fn reactor_handle_reports_liveness_and_progress() {
     reactor.stop().await.unwrap();
 }
 
-/// A reactor that uses [`ReactFilters::events_for`] to subscribe to every event
-/// kind emitted by a specific aggregate instance rather than a single event
-/// type.
+/// A reactor that uses [`reactor::Filters::events_for`] to subscribe to every
+/// event kind emitted by a specific aggregate instance rather than a single
+/// event type.
 #[derive(Clone)]
 struct AllEventsReactor {
     count: Arc<Mutex<usize>>,
@@ -766,25 +764,25 @@ struct AllEventsReactor {
 }
 
 impl Reactor for AllEventsReactor {
-    type Id = String;
+    type AggregateId = String;
     type Metadata = ();
 
     const KIND: &'static str = "all-events-reactor";
 
-    fn filters<S>(&self) -> ReactFilters<S, Self>
+    fn filters<S>(&self) -> reactor::Filters<S, Self>
     where
-        S: sourcery::store::EventStore<Id = Self::Id, Metadata = Self::Metadata>,
+        S: sourcery::event::Store<Id = Self::AggregateId, Metadata = Self::Metadata>,
     {
-        ReactFilters::new().events_for::<Inventory>(&self.source_id)
+        reactor::Filters::new().events_for::<Inventory>(&self.source_id)
     }
 }
 
 impl React<<Inventory as Aggregate>::Event> for AllEventsReactor {
     fn react(
         &self,
-        _ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        _ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         _event: &<Inventory as Aggregate>::Event,
-    ) -> impl Future<Output = Result<(), ReactError>> + Send {
+    ) -> impl Future<Output = Result<(), reactor::Failure>> + Send {
         let count = Arc::clone(&self.count);
         async move {
             *count.lock().expect("lock") += 1;
@@ -797,7 +795,7 @@ impl React<<Inventory as Aggregate>::Event> for AllEventsReactor {
 async fn reactor_events_for_delivers_all_aggregate_events() {
     // `events_for` subscribes to the full projection-event sum type for a
     // specific aggregate instance — verify that historical events arrive and
-    // are correctly decoded through the ProjectionEvent dispatch path.
+    // are correctly decoded through `event::Decode`.
     let store = inmemory::Store::new();
     let repo = Repository::new(store);
     add_item(&repo, "inv1", "apple").await;
@@ -860,17 +858,17 @@ struct OverlappingReactor {
 }
 
 impl Reactor for OverlappingReactor {
-    type Id = String;
+    type AggregateId = String;
     type Metadata = ();
 
     const KIND: &'static str = "overlapping-reactor";
 
-    fn filters<S>(&self) -> ReactFilters<S, Self>
+    fn filters<S>(&self) -> reactor::Filters<S, Self>
     where
-        S: sourcery::store::EventStore<Id = Self::Id, Metadata = Self::Metadata>,
+        S: sourcery::event::Store<Id = Self::AggregateId, Metadata = Self::Metadata>,
     {
         let id = "inv".to_string();
-        ReactFilters::new()
+        reactor::Filters::new()
             .event::<ItemAdded>()
             .event_for::<Inventory, ItemAdded>(&id)
             .events_for::<Inventory>(&id)
@@ -889,9 +887,9 @@ impl OverlappingReactor {
 impl React<ItemAdded> for OverlappingReactor {
     fn react(
         &self,
-        _ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        _ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         _event: &ItemAdded,
-    ) -> impl Future<Output = Result<(), ReactError>> + Send {
+    ) -> impl Future<Output = Result<(), reactor::Failure>> + Send {
         self.record("event");
         std::future::ready(Ok(()))
     }
@@ -900,11 +898,13 @@ impl React<ItemAdded> for OverlappingReactor {
 impl React<InventoryEvent> for OverlappingReactor {
     fn react(
         &self,
-        _ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        _ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         _event: &InventoryEvent,
-    ) -> impl Future<Output = Result<(), ReactError>> + Send {
+    ) -> impl Future<Output = Result<(), reactor::Failure>> + Send {
         std::future::ready(if self.record("enum") == 2 {
-            Err(ReactError::retry(std::io::Error::other("first attempt")))
+            Err(reactor::Failure::retry(std::io::Error::other(
+                "first attempt",
+            )))
         } else {
             Ok(())
         })
@@ -939,16 +939,16 @@ struct ItemRemoved;
 struct InventoryReactor(Arc<AtomicUsize>);
 
 impl Reactor for InventoryReactor {
-    type Id = String;
+    type AggregateId = String;
     type Metadata = ();
 
     const KIND: &'static str = "inventory-reactor";
 
-    fn filters<S>(&self) -> ReactFilters<S, Self>
+    fn filters<S>(&self) -> reactor::Filters<S, Self>
     where
-        S: sourcery::store::EventStore<Id = String, Metadata = ()>,
+        S: sourcery::event::Store<Id = String, Metadata = ()>,
     {
-        ReactFilters::new().events_for::<Inventory>(&"inv1".to_string())
+        reactor::Filters::new().events_for::<Inventory>(&"inv1".to_string())
     }
 }
 
@@ -957,7 +957,7 @@ impl React<InventoryEvent> for InventoryReactor {
         &self,
         _ctx: EventContext<'_, String, ()>,
         _event: &InventoryEvent,
-    ) -> impl Future<Output = Result<(), ReactError>> + Send {
+    ) -> impl Future<Output = Result<(), reactor::Failure>> + Send {
         self.0.fetch_add(1, Ordering::SeqCst);
         std::future::ready(Ok(()))
     }
@@ -1002,16 +1002,16 @@ async fn reactor_reports_an_event_the_aggregate_does_not_list() {
 struct EventIdReactor(Arc<Mutex<Vec<Uuid>>>);
 
 impl Reactor for EventIdReactor {
-    type Id = String;
+    type AggregateId = String;
     type Metadata = ();
 
     const KIND: &'static str = "event-id-reactor";
 
-    fn filters<S>(&self) -> ReactFilters<S, Self>
+    fn filters<S>(&self) -> reactor::Filters<S, Self>
     where
-        S: EventStore<Id = String, Metadata = ()>,
+        S: event::Store<Id = String, Metadata = ()>,
     {
-        ReactFilters::new().event::<ItemAdded>()
+        reactor::Filters::new().event::<ItemAdded>()
     }
 }
 
@@ -1020,7 +1020,7 @@ impl React<ItemAdded> for EventIdReactor {
         &self,
         ctx: EventContext<'_, String, ()>,
         _event: &ItemAdded,
-    ) -> impl Future<Output = Result<(), ReactError>> + Send {
+    ) -> impl Future<Output = Result<(), reactor::Failure>> + Send {
         self.0.lock().unwrap().push(ctx.event_id);
         std::future::ready(Ok(()))
     }

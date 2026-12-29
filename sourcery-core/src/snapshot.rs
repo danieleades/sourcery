@@ -5,11 +5,10 @@
 //! provides:
 //!
 //! - [`Snapshot`] - Point-in-time aggregate state
-//! - [`SnapshotStore`] - Trait for snapshot persistence: *how* to save
+//! - [`Store`] - Trait for snapshot persistence: *how* to save
 //! - [`Policy`] - *When* to save
-//! - [`NoSnapshots`] - No-op implementation; this is the default when
-//!   [`Repository::with_snapshots`](crate::repository::Repository::with_snapshots)
-//!   is not called
+//! - [`Enabled`] and [`Disabled`] - Whether a
+//!   [`Repository`](crate::repository::Repository) has snapshots
 //! - [`inmemory`] - In-memory reference implementation
 
 use std::convert::Infallible;
@@ -17,6 +16,7 @@ use std::convert::Infallible;
 use serde::{Serialize, de::DeserializeOwned};
 
 pub mod inmemory;
+
 /// Point-in-time snapshot of aggregate state.
 ///
 /// The `position` field indicates the event stream position when this snapshot
@@ -41,7 +41,7 @@ pub struct Snapshot<Pos, Data> {
 
 /// When to save a snapshot.
 ///
-/// Passed alongside a [`SnapshotStore`], so one store can serve several uses at
+/// Passed alongside a [`Store`], so one store can serve several uses at
 /// different cadences.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
@@ -78,12 +78,12 @@ impl Policy {
 /// Implementations only load and save. The caller decides when to save, using a
 /// [`Policy`].
 // ANCHOR: snapshot_store_trait
-pub trait SnapshotStore<Id: Sync>: Send + Sync {
+pub trait Store<Id: Sync>: Send + Sync {
     /// Position type for tracking snapshot positions.
     ///
-    /// For aggregates, this must match `EventStore::Position`. For projections,
-    /// subscriptions and reactors, it must match
-    /// `SubscribableStore::Checkpoint`.
+    /// For aggregates, this must match `event::Store::Position`. For
+    /// projections, subscriptions and reactors, it must match
+    /// `subscription::Store::Checkpoint`.
     type Position: Send + Sync;
 
     /// Error type for snapshot operations.
@@ -132,11 +132,11 @@ pub trait SnapshotStore<Id: Sync>: Send + Sync {
 ///
 /// Use this as the default when snapshots are not needed.
 ///
-/// Generic over `Pos` to match the `EventStore` position type.
+/// Generic over `Pos` to match the `event::Store` position type.
 #[derive(Clone, Debug, Default)]
-pub struct NoSnapshots<Pos>(std::marker::PhantomData<Pos>);
+pub struct Disabled<Pos>(std::marker::PhantomData<Pos>);
 
-impl<Pos> NoSnapshots<Pos> {
+impl<Pos> Disabled<Pos> {
     /// Create a new no-op snapshot store.
     #[must_use]
     pub const fn new() -> Self {
@@ -144,7 +144,7 @@ impl<Pos> NoSnapshots<Pos> {
     }
 }
 
-impl<Id, Pos> SnapshotStore<Id> for NoSnapshots<Pos>
+impl<Id, Pos> Store<Id> for Disabled<Pos>
 where
     Id: Send + Sync,
     Pos: Send + Sync,
@@ -177,13 +177,56 @@ where
     }
 }
 
+/// Saves snapshots to `SS` when a [`Policy`] says to.
+///
+/// You don't create this yourself. It's in the type of a repository that has
+/// snapshots, as returned by
+/// [`Repository::with_snapshots`](crate::repository::Repository::with_snapshots):
+///
+/// ```ignore
+/// let repo: Repository<_, snapshot::Enabled<_>> = Repository::new(store)
+///     .with_snapshots(snapshot::inmemory::Store::new(), snapshot::Policy::Every(100));
+/// ```
+#[derive(Clone)]
+pub struct Enabled<SS> {
+    pub(crate) store: SS,
+    pub(crate) policy: Policy,
+}
+
+impl<SS> Enabled<SS> {
+    pub(crate) const fn new(store: SS, policy: Policy) -> Self {
+        Self { store, policy }
+    }
+
+    /// Save a snapshot if the policy says it is due, resetting `events_since`
+    /// once it is saved.
+    pub(crate) async fn save_if_due<Id, T>(
+        &self,
+        kind: &str,
+        id: &Id,
+        events_since: &mut u64,
+        snapshot: Snapshot<SS::Position, T>,
+    ) -> Result<(), SS::Error>
+    where
+        Id: Sync,
+        T: Serialize + Send,
+        SS: Store<Id>,
+    {
+        if self.policy.is_due(*events_since) {
+            self.store.save(kind, id, snapshot).await?;
+            *events_since = 0;
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[tokio::test]
     async fn no_snapshots_load_returns_none() {
-        let store = NoSnapshots::<u64>::new();
+        let store = Disabled::<u64>::new();
         let result: Option<Snapshot<u64, String>> = store.load("test", &"id").await.unwrap();
         assert!(result.is_none());
     }

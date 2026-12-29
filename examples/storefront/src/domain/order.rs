@@ -260,11 +260,11 @@ impl Handle<ShipOrder> for Order {
 
 #[cfg(test)]
 mod tests {
-    use sourcery::test::TestFramework;
+    use sourcery::test;
 
     use super::*;
 
-    type OrderTest = TestFramework<Order>;
+    type OrderTest = test::Framework<Order>;
 
     fn placed() -> OrderPlaced {
         OrderPlaced {

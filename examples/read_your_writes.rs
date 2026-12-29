@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use sourcery::{
     Aggregate, Apply, ApplyProjection, Create, Created, DomainEvent, EventContext, Handle,
-    HandleCreate, Projection, Repository, store::inmemory,
+    HandleCreate, Projection, Repository, event::inmemory,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, DomainEvent)]
@@ -105,7 +105,7 @@ pub struct AccountBalances {
 impl ApplyProjection<AccountOpened> for AccountBalances {
     fn apply_projection(
         &mut self,
-        ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         _event: &AccountOpened,
     ) {
         self.balances.insert(ctx.aggregate_id.clone(), 0);
@@ -115,7 +115,7 @@ impl ApplyProjection<AccountOpened> for AccountBalances {
 impl ApplyProjection<FundsDeposited> for AccountBalances {
     fn apply_projection(
         &mut self,
-        ctx: EventContext<'_, Self::Id, Self::Metadata>,
+        ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
         event: &FundsDeposited,
     ) {
         *self.balances.entry(ctx.aggregate_id.clone()).or_default() += event.amount;

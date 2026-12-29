@@ -5,43 +5,124 @@
 pub use sourcery_core::test;
 pub use sourcery_core::{
     aggregate::{Aggregate, Apply, Create, Created, Handle, HandleCreate},
-    command, event,
     event::DomainEvent,
     key::StorageKey,
-    projection,
-    projection::{ApplyProjection, EventContext, Filters, Projection},
-    reactor,
-    reactor::{React, ReactError, ReactFilters, Reactor},
-    repository,
+    projection::{ApplyProjection, EventContext, Projection},
+    reactor::{React, Reactor},
     repository::Repository,
-    subscription,
 };
 // Re-export proc macro derives so consumers only depend on `sourcery`.
 pub use sourcery_macros::{Aggregate, DomainEvent, Projection};
 
-/// Event-store interfaces and built-in store implementations.
-pub mod store {
-    pub use sourcery_core::{
-        concurrency::ConcurrencyConflict,
-        store::{
-            CommitError, Committed, EventFilter, EventStore, NonEmpty, OptimisticCommitError,
-            StoredEvent, Uuid,
-        },
+// Each item has one path: anything exported above is left out of its module.
+
+/// Options for running commands.
+///
+/// [`Repository`]'s `create`, `update` and `upsert` return a
+/// [`Builder`](command::Builder).
+///
+/// Set any options, then pass the command to [`execute`](command::Builder::execute):
+///
+/// ```ignore
+/// let token = repo
+///     .update::<Account>(&id, &metadata)
+///     .retry_conflicts(3)
+///     .tracked()
+///     .execute(&Deposit { amount: 100 })
+///     .await?;
+/// ```
+pub mod command {
+    pub use sourcery_core::command::{Builder, CommandFor, Create, Error, Update, Upsert};
+}
+
+/// Storing events, and reading them back.
+///
+/// Use a built-in store, or implement [`Store`](event::Store) for your own
+/// database.
+///
+/// ```text
+/// DomainEvent ──commit_events()──▶ Database
+///                                     │
+///                               load_events()
+///                                     ▼
+/// DomainEvent ◀──decode_event()─── Envelope
+/// ```
+pub mod event {
+    pub use sourcery_core::event::{
+        CommitError, Committed, ConcurrencyConflict, Decode, DecodeError, Envelope, Filter, Kind,
+        NonEmpty, OptimisticCommitError, Store, Uuid, inmemory,
     };
 
     #[cfg(feature = "postgres")]
     #[cfg_attr(docsrs, doc(cfg(feature = "postgres")))]
     pub mod postgres {
-        pub use sourcery_postgres::{Error, Store, subscription::Watermark};
+        pub use sourcery_postgres::{
+            Error, Store,
+            subscription::{NOTIFY_CHANNEL, Watermark},
+        };
     }
+}
 
-    pub use sourcery_core::store::inmemory;
+/// Choosing the events for a projection.
+pub mod projection {
+    pub use sourcery_core::projection::{Error, Filters};
+}
+
+/// Write-side event reactors.
+///
+/// A reactor consumes the same checkpointed event stream as a projection
+/// subscription, but performs side effects instead of folding a read model.
+/// With a checkpoint store configured, delivery is at-least-once with resume.
+pub mod reactor {
+    pub use sourcery_core::reactor::{Builder, Error, Failure, Filters, RetryPolicy, Running};
+}
+
+/// Push-based projection subscriptions.
+///
+/// This module provides continuous event subscriptions that keep projections
+/// up-to-date as events are committed. Unlike [`Repository::load_projection`],
+/// which rebuilds a projection from scratch on each call, subscriptions
+/// maintain an in-memory projection that updates in real time.
+///
+/// # Overview
+///
+/// A subscription:
+/// 1. Replays historical events (catch-up phase)
+/// 2. Transitions to processing live events as they are committed
+/// 3. Maintains the live projection, readable via
+///    [`current`](subscription::Subscription::current), with each subsequent
+///    update available through the opt-in stream from
+///    [`updates`](subscription::Subscription::updates)
+///
+/// # Example
+///
+/// ```ignore
+/// let subscription = repository
+///     .subscribe::<Dashboard>(())
+///     .start()
+///     .await?;
+///
+/// // Read your own write: await the write's token, then read the live model.
+/// let token = repository
+///     .update::<Account>(&id, &metadata).tracked()
+///     .execute(&deposit)
+///     .await?;
+/// let dashboard = subscription.read_after(token).await?;
+/// println!("{dashboard:?}");
+///
+/// // Later, shut down gracefully
+/// subscription.stop().await?;
+/// ```
+pub mod subscription {
+    pub use sourcery_core::subscription::{
+        Builder, Checkpointed, CheckpointedEvents, ConsistencyToken, Delivery, Error, Store,
+        Subscription, WaitError,
+    };
 }
 
 /// Snapshot interfaces and built-in snapshot store implementations.
 pub mod snapshot {
-
-    pub use sourcery_core::snapshot::{NoSnapshots, Policy, Snapshot, SnapshotStore, inmemory};
+    pub use sourcery_core::snapshot::{Disabled, Enabled, Policy, Snapshot, Store, inmemory};
 
     #[cfg(feature = "postgres")]
     #[cfg_attr(docsrs, doc(cfg(feature = "postgres")))]

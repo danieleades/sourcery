@@ -332,11 +332,11 @@ impl Handle<CommitReservation> for Product {
 
 #[cfg(test)]
 mod tests {
-    use sourcery::test::TestFramework;
+    use sourcery::test;
 
     use super::*;
 
-    type ProductTest = TestFramework<Product>;
+    type ProductTest = test::Framework<Product>;
 
     fn listed(stock: u32) -> ProductListed {
         ProductListed {
