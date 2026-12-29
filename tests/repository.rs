@@ -505,7 +505,7 @@ impl event::Store for SabotageStore {
         stored: &event::Envelope<String, u64, JsonValue, ()>,
     ) -> Result<E, inmemory::Error>
     where
-        E: DomainEvent + DeserializeOwned,
+        E: DeserializeOwned,
     {
         self.inner.decode_event(stored)
     }

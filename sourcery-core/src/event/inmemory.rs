@@ -112,7 +112,7 @@ where
         stored: &event::Envelope<Self::Id, Self::Position, Self::Data, Self::Metadata>,
     ) -> Result<E, Self::Error>
     where
-        E: crate::event::DomainEvent + serde::de::DeserializeOwned,
+        E: serde::de::DeserializeOwned,
     {
         serde::Deserialize::deserialize(&stored.data)
             .map_err(|e| Error::Deserialization(Box::new(e)))
@@ -533,6 +533,46 @@ mod tests {
 
         let decoded: TestEvent = store.decode_event(&stored).unwrap();
         assert_eq!(decoded, event);
+    }
+
+    /// Has a kind per variant, so it can't be a `DomainEvent`.
+    #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+    enum TestEnum {
+        Added { value: i32 },
+        Cleared,
+    }
+
+    impl event::Kind for TestEnum {
+        fn kind(&self) -> &'static str {
+            match self {
+                Self::Added { .. } => "added",
+                Self::Cleared => "cleared",
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn enum_round_trips() {
+        let store = Store::<String, ()>::new();
+        let id = "id".to_string();
+        let events = vec![TestEnum::Added { value: 42 }, TestEnum::Cleared];
+
+        store
+            .commit_events(
+                "test-agg",
+                &id,
+                NonEmpty::from_vec(events.clone()).unwrap(),
+                &(),
+            )
+            .await
+            .unwrap();
+
+        let decoded: Vec<TestEnum> = store
+            .load_events(&[event::Filter::for_stream("test-agg", id)])
+            .map(|event| store.decode_event(&event.unwrap()).unwrap())
+            .collect()
+            .await;
+        assert_eq!(decoded, events);
     }
 
     #[test]

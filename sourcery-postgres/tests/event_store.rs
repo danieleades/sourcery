@@ -767,6 +767,49 @@ async fn decode_event_deserializes_stored_event() {
     assert_eq!(decoded, original_event);
 }
 
+/// Has a kind per variant, so it can't be a `DomainEvent`.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+enum TestEnum {
+    Added { value: i32 },
+    Cleared,
+}
+
+impl event::Kind for TestEnum {
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Added { .. } => "added",
+            Self::Cleared => "cleared",
+        }
+    }
+}
+
+#[tokio::test]
+async fn enum_round_trips() {
+    let db = TestDb::new().await;
+    let store: Store<Uuid, TestMetadata> = Store::new(db.pool.clone());
+    store.migrate().await.unwrap();
+
+    let id = Uuid::new_v4();
+    let events = vec![TestEnum::Added { value: 42 }, TestEnum::Cleared];
+
+    store
+        .commit_events(
+            "test.aggregate",
+            &id,
+            NonEmpty::from_vec(events.clone()).unwrap(),
+            &test_metadata("user1"),
+        )
+        .await
+        .unwrap();
+
+    let decoded: Vec<TestEnum> = store
+        .load_events(&[event::Filter::for_stream("test.aggregate", id)])
+        .map(|event| store.decode_event(&event.unwrap()).unwrap())
+        .collect()
+        .await;
+    assert_eq!(decoded, events);
+}
+
 #[tokio::test]
 async fn non_uuid_newtype_id_round_trips() {
     let db = TestDb::new().await;

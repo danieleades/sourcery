@@ -78,7 +78,7 @@ pub mod event {
             stored: &Envelope<Self::Id, Self::Position, Self::Data, Self::Metadata>,
         ) -> Result<E, Self::Error>
         where
-            E: DomainEvent + serde::de::DeserializeOwned;
+            E: serde::de::DeserializeOwned;
     }
 
     pub trait Decode: Sized {

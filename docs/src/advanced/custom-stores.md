@@ -45,7 +45,7 @@ CREATE INDEX idx_events_kind
 ```rust,ignore
 use std::future::Future;
 use futures_core::Stream;
-use sourcery::{DomainEvent, event::{self, NonEmpty}};
+use sourcery::event::{self, NonEmpty};
 
 pub struct PostgresEventStore {
     pool: sqlx::PgPool,
@@ -65,7 +65,7 @@ impl event::Store for PostgresEventStore {
         stored: &event::Envelope<Self::Id, Self::Position, Self::Data, Self::Metadata>,
     ) -> Result<E, Self::Error>
     where
-        E: DomainEvent + serde::de::DeserializeOwned
+        E: serde::de::DeserializeOwned
     {
         serde_json::from_value(stored.data.clone())
             .map_err(|error| sqlx::Error::Decode(error.into()))

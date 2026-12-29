@@ -32,6 +32,8 @@ This crate keeps events as standalone structs rather than forcing enum variants:
 
 The aggregate derive still generates an internal event enum for replay and storage routing.
 
+If your events are already in one enum, you can [use it as it is](../derive-macros/manual-implementation.md#using-an-existing-event-enum).
+
 ## Naming the `kind`
 
 ```rust,ignore

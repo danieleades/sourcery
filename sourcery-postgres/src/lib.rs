@@ -18,7 +18,7 @@ use std::{fmt::Display, marker::PhantomData, str::FromStr, sync::Arc};
 use futures_core::Stream;
 use nonempty::NonEmpty;
 use serde::{Serialize, de::DeserializeOwned};
-use sourcery_core::event::{self, DomainEvent};
+use sourcery_core::event;
 use sqlx::{PgPool, Postgres, QueryBuilder, Row};
 
 use crate::{
@@ -329,7 +329,7 @@ where
         stored: &event::Envelope<Self::Id, Self::Position, Self::Data, Self::Metadata>,
     ) -> Result<E, Self::Error>
     where
-        E: DomainEvent + serde::de::DeserializeOwned,
+        E: DeserializeOwned,
     {
         E::deserialize(&stored.data).map_err(|e| Error::Deserialization(Box::new(e)))
     }

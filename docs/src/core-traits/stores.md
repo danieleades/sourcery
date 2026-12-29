@@ -100,7 +100,7 @@ let events: Vec<_> = store.load_events(&filters).collect::<Result<_, _>>().await
 - serialised payload (`data`)
 - metadata (`metadata`)
 
-Use `event::Store::decode_event()` to deserialise payloads into domain events.
+Use `event::Store::decode_event()` to deserialise a payload into any type that implements `DeserializeOwned`. It does not check the event's `kind`; `event::Decode` does that when loading aggregates and projections.
 
 For the exact field layout, see API docs for `event::Envelope`.
 

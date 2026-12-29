@@ -67,3 +67,7 @@ required-features = ["test-util"]
 [[example]]
 name = "optimistic_concurrency"
 required-features = ["test-util"]
+
+[[example]]
+name = "existing_enum"
+test = true

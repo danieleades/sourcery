@@ -13,7 +13,7 @@ Several Rust libraries do event sourcing, and they make different choices. This 
 
 ## What Sourcery Offers
 
-- **Events are separate structs.** Several aggregates can share one, and a projection can combine events from any of them. In `cqrs-es` and `esrs`, an aggregate has a single event type, usually an enum, and queries or handlers belong to one aggregate.
+- **Events are separate structs.** Several aggregates can share one, and a projection can combine events from any of them. If you already have an enum of events, you can [use that instead](../derive-macros/manual-implementation.md#using-an-existing-event-enum). In `cqrs-es` and `esrs`, an aggregate has a single event type, usually an enum, and queries or handlers belong to one aggregate.
 - **Read models can stay up to date in memory.** [Subscriptions](../advanced/subscriptions.md) do this, and can wait until they include a write you just made.
 - **Reactors resume where they stopped.** With [checkpoints](../advanced/reactors.md), a restart doesn't lose events.
 - **PostgreSQL subscriptions don't skip events when writes overlap.** With automatic numbering, a later event can be committed before an earlier one, and a simple reader never sees the earlier one. Sourcery waits until it's safe to move on. `disintegrate` also guards against this.

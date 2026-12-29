@@ -53,15 +53,9 @@ pub trait DomainEvent {
 /// [`DomainEvent`], ensuring that the `kind()` method always returns the
 /// same value as the `KIND` constant.
 ///
-/// # Relationship to `DomainEvent`
-///
-/// You should implement [`DomainEvent`] on your event types. This trait
-/// (`Kind`) is automatically derived from `DomainEvent` and provides
-/// an instance method `kind()` that returns the same value as the `KIND`
-/// constant.
-///
-/// **You never need to implement this trait yourself** - it's automatically
-/// available on any type that implements `DomainEvent`.
+/// Only implement this yourself for an enum of several events, whose kind
+/// depends on the variant. `#[derive(Aggregate)]` does so for the enums it
+/// generates.
 pub trait Kind {
     /// Return the event kind string for this instance.
     fn kind(&self) -> &'static str;
@@ -79,12 +73,15 @@ impl<T: DomainEvent> Kind for T {
 /// Implemented by event enums to deserialise stored events.
 ///
 /// Deriving [`Aggregate`](crate::aggregate::Aggregate) includes a
-/// `Decode` implementation for the generated sum type. Custom enums
-/// can opt in manually using the pattern illustrated below.
+/// `Decode` implementation for the generated sum type. To use an enum of your
+/// own, implement this and [`Kind`] by hand, as the `existing_enum` example
+/// does.
 pub trait Decode: Sized {
     /// The list of event kinds this sum type can deserialise.
     ///
-    /// This data is generated automatically when using the derive macros.
+    /// This data is generated automatically when using the derive macros. If
+    /// you write it by hand, list everything [`Kind::kind`] can return: events
+    /// of a missing kind can be saved, but not loaded.
     const KINDS: &'static [&'static str];
 
     /// Deserialise an event from stored representation.
@@ -149,10 +146,11 @@ pub trait Store: Send + Sync {
     /// - `Vec<u8>` for binary stores
     type Data: Clone + Send + Sync + 'static;
 
-    /// Decode a stored event into a concrete event type.
+    /// Deserialise the `data` field of an [`Envelope`].
     ///
-    /// Deserialises the `data` field of a [`Envelope`] back into a domain
-    /// event.
+    /// `E` can be one event, or an enum of several. This doesn't check that the
+    /// stored [`kind`](Envelope::kind) belongs to `E`, which is the job of
+    /// [`Decode::from_stored`].
     ///
     /// # Errors
     ///
@@ -162,7 +160,7 @@ pub trait Store: Send + Sync {
         stored: &Envelope<Self::Id, Self::Position, Self::Data, Self::Metadata>,
     ) -> Result<E, Self::Error>
     where
-        E: DomainEvent + DeserializeOwned;
+        E: DeserializeOwned;
 
     /// Get the current version (latest position) for an aggregate stream.
     ///
