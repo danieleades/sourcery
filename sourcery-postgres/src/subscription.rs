@@ -92,8 +92,10 @@ fn push_filter_predicate<'a, Id: Display>(
         if i > 0 {
             qb.push(" OR ");
         }
-        qb.push("(event_kind = ")
-            .push_bind(filter.event_kind.as_str());
+        qb.push("(TRUE");
+        if let Some(kind) = &filter.event_kind {
+            qb.push(" AND event_kind = ").push_bind(kind.as_str());
+        }
         if let Some(kind) = &filter.aggregate_kind {
             qb.push(" AND aggregate_kind = ").push_bind(kind.as_str());
         }

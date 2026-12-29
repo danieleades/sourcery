@@ -147,6 +147,8 @@ fn load_events(&self, filters: &[EventFilter<String, i64>])
 }
 ```
 
+Each field of a filter that is `None` doesn't restrict anything. In particular, `event_kind` is `None` when loading an aggregate, which needs every event in its stream.
+
 ## Optimistic Concurrency
 
 The repository relies on `commit_events_optimistic` to reject conflicting writes, so the check and the insert must be atomic. One way is a unique version per stream:

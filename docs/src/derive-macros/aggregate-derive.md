@@ -26,7 +26,7 @@ Then add:
 |-----------|----------|-------------|
 | `id = Type` | Yes | Aggregate identifier type |
 | `error = Type` | Yes | Why commands are rejected. `CommandError` implements `std::error::Error` only if this does. Use `Infallible` if they never are |
-| `events(E1, E2, ...)` | Yes | Event types this aggregate produces |
+| `events(E1, E2, ...)` | Yes | Every event type its streams can contain, including [ones no longer produced](../advanced/event-versioning.md#removing-an-event) |
 | `kind = "name"` | No | Aggregate type identifier (default: kebab-case struct name) |
 | `create(E1, E2, ...)` | No | Events that may start a stream, handled by `Create<E>`. Generates `{Name}CreationEvent` (default: any event, using `Default` plus `Apply`) |
 | `event_enum = "Name"` | No | Generated enum name (default: `{Struct}Event`) |

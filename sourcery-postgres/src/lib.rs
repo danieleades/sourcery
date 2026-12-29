@@ -485,9 +485,12 @@ where
 
             qb.push(
                 "SELECT aggregate_kind, aggregate_id, event_kind, position, data, metadata FROM \
-                 es_events WHERE event_kind = ",
-            )
-            .push_bind(&filter.event_kind);
+                 es_events WHERE TRUE",
+            );
+
+            if let Some(kind) = &filter.event_kind {
+                qb.push(" AND event_kind = ").push_bind(kind);
+            }
 
             if let Some(kind) = &filter.aggregate_kind {
                 qb.push(" AND aggregate_kind = ").push_bind(kind);

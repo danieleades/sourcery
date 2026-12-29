@@ -120,6 +120,19 @@ impl DomainEvent for UserCreated {
 // Old UserRegistered events still deserialise, then convert
 ```
 
+## Removing an Event
+
+Loading an aggregate fails if its stream has an event that isn't in `events(...)`, because skipping it could give the wrong state. So if an event has ever been saved, keep it in the list after you stop producing it. If it no longer matters, ignore it:
+
+```rust,ignore
+impl Apply<NicknameChanged> for User {
+    // No longer used, but old streams still have it.
+    fn apply(&mut self, _event: &NicknameChanged) {}
+}
+```
+
+For the same reason, deploy code that understands a new event everywhere before anything starts saving it.
+
 ## Testing Migrations
 
 Include serialised old events in your test suite:
