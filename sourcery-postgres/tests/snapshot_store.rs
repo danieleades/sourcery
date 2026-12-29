@@ -4,8 +4,8 @@
 //! container using testcontainers.
 
 use sourcery_core::snapshot::{Snapshot, SnapshotStore};
-use sourcery_postgres::snapshot::Store;
-use sqlx::PgPool;
+use sourcery_postgres::snapshot::{Store, migrate};
+use sqlx::{AssertSqlSafe, PgPool};
 use testcontainers::{ContainerAsync, runners::AsyncRunner};
 use testcontainers_modules::postgres::Postgres;
 use uuid::Uuid;
@@ -33,37 +33,27 @@ impl TestDb {
 }
 
 #[tokio::test]
-async fn migrate_creates_snapshot_table() {
+async fn migrate_creates_every_table_and_is_idempotent() {
     let db = TestDb::new().await;
-    let store = Store::new(db.pool.clone());
 
-    store.migrate().await.unwrap();
+    migrate(&db.pool).await.unwrap();
+    migrate(&db.pool).await.unwrap();
 
-    // Verify the table exists by querying it
-    let result: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM es_snapshots")
-        .fetch_one(&db.pool)
-        .await
-        .unwrap();
-
-    assert_eq!(result.0, 0);
-}
-
-#[tokio::test]
-async fn migrate_is_idempotent() {
-    let db = TestDb::new().await;
-    let store = Store::new(db.pool.clone());
-
-    // Running migrate multiple times should not error
-    store.migrate().await.unwrap();
-    store.migrate().await.unwrap();
-    store.migrate().await.unwrap();
+    for table in ["es_snapshots", "es_checkpoints"] {
+        let (rows,): (i64,) =
+            sqlx::query_as(AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        assert_eq!(rows, 0);
+    }
 }
 
 #[tokio::test]
 async fn load_returns_none_for_nonexistent_snapshot() {
     let db = TestDb::new().await;
-    let store = Store::new(db.pool.clone());
-    store.migrate().await.unwrap();
+    let store = Store::<i64>::new(db.pool.clone());
+    migrate(&db.pool).await.unwrap();
 
     let id = Uuid::new_v4();
     let result = store.load::<String>("test.aggregate", &id).await.unwrap();
@@ -72,7 +62,7 @@ async fn load_returns_none_for_nonexistent_snapshot() {
 }
 
 /// Save `data` at `position`.
-async fn save<Id>(store: &Store, kind: &str, id: &Id, position: i64, data: &str)
+async fn save<Id>(store: &Store<i64>, kind: &str, id: &Id, position: i64, data: &str)
 where
     Id: serde::Serialize + Send + Sync,
 {
@@ -83,7 +73,7 @@ where
 }
 
 /// Load the stored position and data.
-async fn load<Id>(store: &Store, kind: &str, id: &Id) -> (i64, String)
+async fn load<Id>(store: &Store<i64>, kind: &str, id: &Id) -> (i64, String)
 where
     Id: serde::Serialize + Send + Sync,
 {
@@ -95,7 +85,7 @@ where
 async fn save_keeps_the_latest_position() {
     let db = TestDb::new().await;
     let store = Store::new(db.pool.clone());
-    store.migrate().await.unwrap();
+    migrate(&db.pool).await.unwrap();
     let id = Uuid::new_v4();
 
     for (position, data, expected) in [
@@ -114,7 +104,7 @@ async fn save_keeps_the_latest_position() {
 async fn kinds_and_ids_are_isolated() {
     let db = TestDb::new().await;
     let store = Store::new(db.pool.clone());
-    store.migrate().await.unwrap();
+    migrate(&db.pool).await.unwrap();
     let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
     // Any serialisable id works, not just `Uuid`.
     let sku = "WIDGET-001".to_string();

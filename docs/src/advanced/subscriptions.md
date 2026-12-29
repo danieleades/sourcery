@@ -102,7 +102,7 @@ while let Some(dashboard) = updates.next().await {
 }
 ```
 
-The subscription loads the most recent snapshot on startup and saves new ones as events are processed, following the policy. The snapshot's stored checkpoint becomes the resume point. For PostgreSQL, use `store::postgres::CheckpointStore` to persist the cursor and projection state across restarts.
+The subscription loads the most recent snapshot on startup and saves new ones as events are processed, following the policy. The snapshot's stored checkpoint becomes the resume point. For PostgreSQL, use `snapshot::postgres::Store` to persist the cursor and projection state across restarts.
 
 ## Read-Your-Writes Consistency
 

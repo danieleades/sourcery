@@ -94,8 +94,24 @@ pass their instance identifier.
 
 Projection snapshots require `S: SubscribableStore` and `P: Serialize + DeserializeOwned`.
 They record the store's `Checkpoint` rather than an event position, so an event whose
-transaction commits late is never skipped. For PostgreSQL, use
-`store::postgres::CheckpointStore`; `snapshot::postgres::Store` is for aggregates.
+transaction commits late is never skipped.
+
+For PostgreSQL, use `snapshot::postgres::Store` for both aggregates and projections. The
+compiler infers which position it records from where you use it, so create one for each:
+
+```rust,ignore
+snapshot::postgres::migrate(&pool).await?;
+
+let snapshots = snapshot::postgres::Store::new(pool.clone());
+let checkpoints = snapshot::postgres::Store::new(pool);
+
+let repo = Repository::new(store).with_snapshots(snapshots, snapshot::Policy::Every(100));
+let subscription = repo
+    .subscribe::<Dashboard>(())
+    .with_snapshots(checkpoints, snapshot::Policy::Every(100))
+    .start()
+    .await?;
+```
 
 ## When to Snapshot
 

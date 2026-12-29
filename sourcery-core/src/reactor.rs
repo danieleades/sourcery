@@ -390,7 +390,8 @@ where
     /// again.
     pub fn with_checkpoints<CS2>(self, store: CS2, policy: snapshot::Policy) -> Builder<S, R, CS2>
     where
-        CS2: SnapshotStore<String>,
+        S: SubscribableStore,
+        CS2: SnapshotStore<String, Position = S::Checkpoint>,
     {
         Builder {
             store: self.store,

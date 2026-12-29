@@ -32,9 +32,8 @@
 
 use std::{fmt::Display, pin::Pin, str::FromStr, sync::Arc, time::Duration};
 
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize};
 use sourcery_core::{
-    snapshot::{Snapshot, SnapshotStore},
     store::{EventFilter, StoredEvent},
     subscription::{Checkpointed, CheckpointedEvents, Delivery, SubscribableStore},
 };
@@ -68,6 +67,18 @@ pub struct Watermark {
     pub xid: i64,
     /// Global event position (`BIGSERIAL`).
     pub position: i64,
+}
+
+impl From<[i64; 2]> for Watermark {
+    fn from([xid, position]: [i64; 2]) -> Self {
+        Self { xid, position }
+    }
+}
+
+impl From<Watermark> for [i64; 2] {
+    fn from(Watermark { xid, position }: Watermark) -> Self {
+        [xid, position]
+    }
 }
 
 impl Watermark {
@@ -360,143 +371,5 @@ where
             xid: row.get("xid"),
             position: row.get("position"),
         }))
-    }
-}
-
-/// Durable storage for subscription checkpoints (and the projection state they
-/// resume).
-///
-/// This is a [`SnapshotStore`] whose position is a [`Watermark`], backed by a
-/// dedicated `es_subscriptions` table. It is keyed by `(projection_kind,
-/// instance_id)`, where `instance_id` is the JSON serialisation of the
-/// projection's `InstanceId` — so any `Serialize` instance type works,
-/// including `()` for singletons.
-///
-/// Pass it to
-/// [`subscription::Builder::with_snapshots`](sourcery_core::subscription::Builder::with_snapshots)
-/// to make a subscription resumable across restarts.
-#[derive(Clone)]
-pub struct CheckpointStore {
-    pool: PgPool,
-}
-
-impl std::fmt::Debug for CheckpointStore {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("CheckpointStore").finish_non_exhaustive()
-    }
-}
-
-impl CheckpointStore {
-    /// Create a store using this connection pool.
-    #[must_use]
-    pub const fn new(pool: PgPool) -> Self {
-        Self { pool }
-    }
-
-    /// Apply the subscription-checkpoint schema (idempotent).
-    ///
-    /// # Errors
-    ///
-    /// Returns a `sqlx::Error` if the schema creation query fails.
-    #[tracing::instrument(skip(self))]
-    pub async fn migrate(&self) -> Result<(), sqlx::Error> {
-        sqlx::query(
-            r"
-            CREATE TABLE IF NOT EXISTS es_subscriptions (
-                projection_kind TEXT NOT NULL,
-                instance_id     TEXT NOT NULL,
-                xid             BIGINT NOT NULL,
-                position        BIGINT NOT NULL,
-                data            JSONB NOT NULL,
-                created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
-                PRIMARY KEY (projection_kind, instance_id)
-            )
-            ",
-        )
-        .execute(&self.pool)
-        .await?;
-
-        Ok(())
-    }
-}
-
-/// Serialise an instance identifier into the `TEXT` storage key.
-fn instance_key<K: Serialize>(id: &K) -> Result<String, Error> {
-    serde_json::to_string(id).map_err(|e| Error::Serialization(Box::new(e)))
-}
-
-impl<K> SnapshotStore<K> for CheckpointStore
-where
-    K: Serialize + Send + Sync,
-{
-    type Error = Error;
-    type Position = Watermark;
-
-    #[tracing::instrument(skip(self, id))]
-    async fn load<T>(&self, kind: &str, id: &K) -> Result<Option<Snapshot<Watermark, T>>, Error>
-    where
-        T: DeserializeOwned,
-    {
-        let instance = instance_key(id)?;
-        let row = sqlx::query(
-            r"
-            SELECT xid, position, data
-            FROM es_subscriptions
-            WHERE projection_kind = $1 AND instance_id = $2
-            ",
-        )
-        .bind(kind)
-        .bind(&instance)
-        .fetch_optional(&self.pool)
-        .await?;
-
-        row.map(|row| {
-            let xid: i64 = row.get("xid");
-            let position: i64 = row.get("position");
-            let data: sqlx::types::Json<serde_json::Value> = row.get("data");
-            serde_json::from_value::<T>(data.0)
-                .map(|data| Snapshot {
-                    position: Watermark { xid, position },
-                    data,
-                })
-                .map_err(|e| Error::Deserialization(Box::new(e)))
-        })
-        .transpose()
-    }
-
-    #[tracing::instrument(skip(self, id, snapshot))]
-    async fn save<T>(
-        &self,
-        kind: &str,
-        id: &K,
-        snapshot: Snapshot<Watermark, T>,
-    ) -> Result<(), Error>
-    where
-        T: Serialize + Send,
-    {
-        let key = instance_key(id)?;
-        let data =
-            serde_json::to_value(&snapshot.data).map_err(|e| Error::Serialization(Box::new(e)))?;
-
-        // The `WHERE` clause keeps a slower concurrent writer from replacing a
-        // later snapshot with an earlier one.
-        sqlx::query(
-            r"
-            INSERT INTO es_subscriptions (projection_kind, instance_id, xid, position, data)
-            VALUES ($1, $2, $3, $4, $5)
-            ON CONFLICT (projection_kind, instance_id)
-            DO UPDATE SET xid = EXCLUDED.xid, position = EXCLUDED.position, data = EXCLUDED.data
-            WHERE (es_subscriptions.xid, es_subscriptions.position)
-                < (EXCLUDED.xid, EXCLUDED.position)
-            ",
-        )
-        .bind(kind)
-        .bind(&key)
-        .bind(snapshot.position.xid)
-        .bind(snapshot.position.position)
-        .bind(sqlx::types::Json(data))
-        .execute(&self.pool)
-        .await?;
-        Ok(())
     }
 }
