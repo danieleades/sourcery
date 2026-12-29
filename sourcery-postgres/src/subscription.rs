@@ -80,9 +80,9 @@ impl Watermark {
 
 /// Append the filter match clause: an `OR` of per-filter predicates, wrapped in
 /// parentheses. An empty filter set matches nothing (`false`).
-fn push_filter_predicate<'a, Id: Display>(
-    qb: &mut QueryBuilder<'a, Postgres>,
-    filters: &'a [EventFilter<Id, i64>],
+fn push_filter_predicate<Id: Display>(
+    qb: &mut QueryBuilder<Postgres>,
+    filters: &[EventFilter<Id, i64>],
 ) {
     qb.push("(");
     if filters.is_empty() {
