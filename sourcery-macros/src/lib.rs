@@ -175,7 +175,7 @@ where
 /// # Example
 ///
 /// ```ignore
-/// #[derive(Aggregate)]
+/// #[derive(Default, Aggregate)]
 /// #[aggregate(
 ///     id = String,
 ///     events(FundsDeposited, FundsWithdrawn),

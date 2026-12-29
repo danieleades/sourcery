@@ -60,7 +60,7 @@ type SharedSnapshots<Pos> = Arc<RwLock<SnapshotMap<Pos>>>;
 /// # Example
 ///
 /// ```ignore
-/// use sourcery::{Repository, snapshot::{self, snapshot::Policy}, store};
+/// use sourcery::{Repository, event, snapshot};
 ///
 /// let repo = Repository::new(event::inmemory::Store::new())
 ///     .with_snapshots(snapshot::inmemory::Store::new(), snapshot::Policy::Every(100));

@@ -80,7 +80,7 @@ trait CommandBus {
 **How it works**:
 ```rust,ignore
 // The Aggregate macro generates an event enum
-#[derive(Aggregate)]
+#[derive(Default, Aggregate)]
 #[aggregate(id = String, events(FundsDeposited, FundsWithdrawn))]
 struct Account { /* ... */ }
 

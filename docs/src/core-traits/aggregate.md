@@ -34,12 +34,12 @@ impl Apply<FundsWithdrawn> for Account {
 ## Loading Aggregates
 
 ```rust,ignore
-let account: Account = repository
+let account: Option<Account> = repository
     .load(&account_id)
     .await?;
 ```
 
-This replays events for that aggregate ID. If snapshots are configured, replay starts from the latest snapshot.
+This replays events for that aggregate ID, and returns `None` if there aren't any. If snapshots are configured, replay starts from the latest snapshot.
 
 ## Trait Reference
 

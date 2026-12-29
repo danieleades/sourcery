@@ -87,7 +87,7 @@ The subscription processes any remaining events, saves a snapshot if the policy 
 By default, subscriptions don't persist snapshots. Use `with_snapshots` to provide a snapshot store for faster restart:
 
 ```rust,ignore
-let snapshot_store = inmemory::Store::new();
+let snapshot_store = snapshot::inmemory::Store::new();
 
 let subscription = repository
     .subscribe::<Dashboard>(())

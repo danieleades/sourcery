@@ -25,7 +25,7 @@
 //!     .await?;
 //!
 //! // Load aggregate state
-//! let account: Account = repo.load(&id).await?;
+//! let account: Option<Account> = repo.load(&id).await?;
 //!
 //! // Load a projection
 //! let report = repo.load_projection::<Report>(&()).await?;
@@ -272,7 +272,7 @@ where
 ///     .await?;
 ///
 /// // Load aggregate state
-/// let account: Account = repo.load(&id).await?;
+/// let account: Option<Account> = repo.load(&id).await?;
 ///
 /// // Load projections
 /// let report = repo.load_projection::<InventoryReport>(&()).await?;

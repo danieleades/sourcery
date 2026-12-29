@@ -67,7 +67,7 @@ impl event::Store for PostgresEventStore {
         E: DomainEvent + serde::de::DeserializeOwned
     {
         serde_json::from_value(stored.data.clone())
-            .map_err(Into::into)
+            .map_err(|error| sqlx::Error::Decode(error.into()))
     }
 
     fn stream_version<'a>(
@@ -133,8 +133,8 @@ impl event::Store for PostgresEventStore {
 Build a `WHERE` clause from filters with `OR`, ordered by position:
 
 ```rust,ignore
-fn load_events(&self, filters: &[event::Filter<String, i64>])
-    -> Result<Vec<event::Envelope>, sqlx::Error>
+async fn load_events(&self, filters: &[event::Filter<String, i64>])
+    -> Result<Vec<event::Envelope<String, i64, serde_json::Value, serde_json::Value>>, sqlx::Error>
 {
     // WHERE (event_kind = 'x' AND position > N)
     //    OR (aggregate_kind = 'a' AND aggregate_id = 'b')
@@ -158,10 +158,10 @@ CREATE UNIQUE INDEX idx_events_stream_version
 
 ```rust,ignore
 // In commit_events_optimistic:
-// 1. Get current max version for stream
-// 2. Compare against expected_version
+// 1. Get the stream's latest position and stream_version
+// 2. Compare the position against expected_version, which is a position too
 // 3. If mismatch, return event::OptimisticCommitError::Conflict(event::ConcurrencyConflict { expected, actual })
-// 4. Insert with version + 1
+// 4. Insert with stream_version + 1
 // 5. Handle unique constraint violation as concurrency conflict
 ```
 
@@ -202,31 +202,42 @@ s3://bucket/events-by-kind/{event_kind}/{position}.json  (symlinks/copies)
 Use the same test patterns as `inmemory::Store`:
 
 ```rust,ignore
+use sourcery::{DomainEvent, event::{self, NonEmpty, Store as _}};
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, DomainEvent)]
+#[event(kind = "my-event")]
+struct MyEvent { data: String }
+
 #[tokio::test]
 async fn test_commit_and_load() {
-    let store = PostgresEventStore::new(test_pool()).await;
+    let store = PostgresEventStore { pool: test_pool().await };
+    let id = "ACC-001".to_string();
+    let metadata = serde_json::json!({});
 
     // Commit events
     let events = NonEmpty::singleton(MyEvent { data: "test".into() });
-    store.commit_events("account", &"ACC-001".into(), events, &metadata).await?;
+    store.commit_events("account", &id, events, &metadata).await.unwrap();
 
     // Load and verify
     let loaded = store
         .load_events(&[
-            event::Filter::for_aggregate("my-event", "account", "ACC-001".to_string())
+            event::Filter::for_aggregate("my-event", "account", id)
         ])
-        .await?;
+        .await
+        .unwrap();
 
     assert_eq!(loaded.len(), 1);
 }
 
 #[tokio::test]
 async fn test_optimistic_concurrency() {
-    let store = PostgresEventStore::new(test_pool()).await;
+    let store = PostgresEventStore { pool: test_pool().await };
+    let id = "ACC-002".to_string();
+    let metadata = serde_json::json!({});
 
     // Create initial event
     let events = NonEmpty::singleton(MyEvent { data: "first".into() });
-    store.commit_events_optimistic("account", &id, None, events, &metadata).await?;
+    store.commit_events_optimistic("account", &id, None, events, &metadata).await.unwrap();
 
     // Concurrent write with wrong version should fail
     let events = NonEmpty::singleton(MyEvent { data: "second".into() });

@@ -36,7 +36,7 @@ Then add:
 ### Customising the Kind
 
 ```rust,ignore
-#[derive(Aggregate)]
+#[derive(Default, Aggregate)]
 #[aggregate(
     kind = "bank-account",
     id = String,
@@ -48,7 +48,7 @@ pub struct Account { /* ... */ }
 ### Customising Event Enum Name
 
 ```rust,ignore
-#[derive(Aggregate)]
+#[derive(Default, Aggregate)]
 #[aggregate(
     event_enum = "BankEvent",
     id = String,
@@ -60,7 +60,7 @@ pub struct Account { /* ... */ }
 ### Adding Derives to Event Enum
 
 ```rust,ignore
-#[derive(Aggregate)]
+#[derive(Default, Aggregate)]
 #[aggregate(
     id = String,
     events(FundsDeposited),
@@ -74,7 +74,7 @@ pub struct Account { /* ... */ }
 Given:
 
 ```rust,ignore
-#[derive(Aggregate)]
+#[derive(Default, Aggregate)]
 #[aggregate(id = String, events(FundsDeposited, FundsWithdrawn))]
 pub struct Account { balance: i64 }
 ```
@@ -115,6 +115,13 @@ impl Aggregate for Account {
     const KIND: &'static str = "account";
     type Event = AccountEvent;
     type Id = String;
+    type CreationEvent = AccountEvent;
+
+    fn from_first_event(event: &Self::CreationEvent) -> Self {
+        let mut this = Self::default();
+        this.apply_event(event);
+        this
+    }
 
     fn apply_event(&mut self, event: &Self::Event) {
         match event {
@@ -131,7 +138,7 @@ The generated enum supports replay/deserialisation from stored events by kind.
 
 ## Requirements
 
-- Aggregate struct must implement `Default`.
+- Aggregate struct must implement `Default`, unless you use `create(...)`.
 - Event types must implement `DomainEvent`.
 - `Serialize + DeserializeOwned` on aggregate state is only required when using snapshots.
 
