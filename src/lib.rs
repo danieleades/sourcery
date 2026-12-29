@@ -21,14 +21,12 @@ pub use sourcery_macros::{Aggregate, DomainEvent, Projection};
 
 /// Event-store interfaces and built-in store implementations.
 pub mod store {
-
-    // Re-export low-level commit types for EventStore implementors only.
-    // Most users should interact with the Repository API instead.
-    #[doc(hidden)]
-    pub use sourcery_core::store::{CommitError, Committed, OptimisticCommitError};
     pub use sourcery_core::{
         concurrency::ConcurrencyConflict,
-        store::{EventFilter, EventStore, NonEmpty, StoredEvent},
+        store::{
+            CommitError, Committed, EventFilter, EventStore, NonEmpty, OptimisticCommitError,
+            StoredEvent,
+        },
     };
 
     #[cfg(feature = "postgres")]

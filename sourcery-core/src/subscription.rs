@@ -297,7 +297,7 @@ where
 /// graceful shutdown and to observe task errors.
 ///
 /// [`stop()`]: SubscriptionHandle::stop
-pub struct SubscriptionHandle<StoreError, TaskError = Error<StoreError>>
+pub(crate) struct SubscriptionHandle<StoreError, TaskError = Error<StoreError>>
 where
     StoreError: std::error::Error + 'static,
     TaskError: From<Error<StoreError>>,
