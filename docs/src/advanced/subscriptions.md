@@ -112,7 +112,7 @@ The one-shot path is to call `tracked()` on a `create`, `update` or `upsert`. Ex
 
 ```rust,ignore
 // 1. Write and get back an exact token for this commit.
-let token = repository.update::<Account>(&id, &deposit, &metadata).tracked().execute().await?;
+let token = repository.update::<Account>(&id, &metadata).tracked().execute(&deposit).await?;
 
 // 2. Await the token, then read the live read model.
 let dashboard = subscription.read_after(token).await?;

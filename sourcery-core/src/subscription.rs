@@ -24,8 +24,8 @@
 //!
 //! // Read your own write: await the write's token, then read the live model.
 //! let token = repository
-//!     .update::<Account>(&id, &deposit, &metadata).tracked()
-//!     .execute()
+//!     .update::<Account>(&id, &metadata).tracked()
+//!     .execute(&deposit)
 //!     .await?;
 //! let dashboard = subscription.read_after(token).await?;
 //! println!("{dashboard:?}");
@@ -473,7 +473,7 @@ where
     ///
     /// This is the convenience read-your-writes path for subscription-fed read
     /// models: pass the optional token returned by a
-    /// [`tracked`](crate::command::Command::tracked) command or by
+    /// [`tracked`](crate::command::Builder::tracked) command or by
     /// `consistency_token`, and this
     /// method waits only when there is something to wait for. It then returns
     /// [`current`](Self::current) without consuming the update stream.

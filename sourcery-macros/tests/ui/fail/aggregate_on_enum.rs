@@ -17,10 +17,8 @@ impl FundsDeposited {
     pub const KIND: &'static str = "funds-deposited";
 }
 
-pub struct AggregateError;
-
 #[derive(Aggregate)]
-#[aggregate(id = String, error = AggregateError, events(FundsDeposited))]
+#[aggregate(id = String, events(FundsDeposited))]
 pub enum Account {
     Active,
     Closed,

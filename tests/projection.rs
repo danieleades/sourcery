@@ -51,7 +51,6 @@ impl serde::Serialize for InvalidValueAdded {
 #[derive(Default, Clone, Serialize, Deserialize, Aggregate)]
 #[aggregate(
     id = String,
-    error = String,
     events(ValueAdded),
     create(ValueAdded),
     derives(Debug, PartialEq, Eq)
@@ -79,7 +78,7 @@ struct AddValue {
 }
 
 impl Handle<AddValue> for Counter {
-    type HandleError = Self::Error;
+    type Error = String;
 
     fn handle(&self, command: &AddValue) -> Result<Vec<Self::Event>, Self::Error> {
         if command.amount <= 0 {
@@ -95,9 +94,9 @@ impl Handle<AddValue> for Counter {
 }
 
 impl HandleCreate<AddValue> for Counter {
-    type HandleCreateError = Self::Error;
+    type Error = String;
 
-    fn handle_create(command: &AddValue) -> Result<Created<Self>, Self::HandleCreateError> {
+    fn handle_create(command: &AddValue) -> Result<Created<Self>, Self::Error> {
         if command.amount <= 0 {
             return Err("amount must be positive".to_string());
         }
@@ -156,12 +155,12 @@ async fn event_for_filters_by_aggregate() {
     let store = inmemory::Store::new();
     let repo = Repository::new(store);
 
-    repo.create::<Counter>(&"c1".to_string(), &AddValue { amount: 10 }, &())
-        .execute()
+    repo.create::<Counter>(&"c1".to_string(), &())
+        .execute(&AddValue { amount: 10 })
         .await
         .unwrap();
-    repo.create::<Counter>(&"c2".to_string(), &AddValue { amount: 20 }, &())
-        .execute()
+    repo.create::<Counter>(&"c2".to_string(), &())
+        .execute(&AddValue { amount: 20 })
         .await
         .unwrap();
 
@@ -224,7 +223,6 @@ impl DomainEvent for ValueReset {
 #[derive(Default, Clone, Serialize, Deserialize, Aggregate)]
 #[aggregate(
     id = String,
-    error = String,
     events(ValueAdded, ValueReset),
     create(ValueAdded, ValueReset),
     derives(Debug, PartialEq, Eq)
@@ -266,7 +264,7 @@ struct ResetValue {
 }
 
 impl Handle<AddValue> for MultiEventCounter {
-    type HandleError = Self::Error;
+    type Error = String;
 
     fn handle(&self, command: &AddValue) -> Result<Vec<Self::Event>, Self::Error> {
         Ok(vec![
@@ -279,9 +277,9 @@ impl Handle<AddValue> for MultiEventCounter {
 }
 
 impl HandleCreate<AddValue> for MultiEventCounter {
-    type HandleCreateError = Self::Error;
+    type Error = String;
 
-    fn handle_create(command: &AddValue) -> Result<Created<Self>, Self::HandleCreateError> {
+    fn handle_create(command: &AddValue) -> Result<Created<Self>, Self::Error> {
         Ok(Created::new(ValueAdded {
             amount: command.amount,
         }))
@@ -289,7 +287,7 @@ impl HandleCreate<AddValue> for MultiEventCounter {
 }
 
 impl Handle<ResetValue> for MultiEventCounter {
-    type HandleError = Self::Error;
+    type Error = String;
 
     fn handle(&self, command: &ResetValue) -> Result<Vec<Self::Event>, Self::Error> {
         Ok(vec![
@@ -379,18 +377,18 @@ async fn events_loads_all_events_from_aggregate_enum() {
     let repo = Repository::new(store);
 
     // Execute commands that produce different event types
-    repo.create::<MultiEventCounter>(&"c1".to_string(), &AddValue { amount: 10 }, &())
-        .execute()
+    repo.create::<MultiEventCounter>(&"c1".to_string(), &())
+        .execute(&AddValue { amount: 10 })
         .await
         .unwrap();
 
-    repo.update::<MultiEventCounter>(&"c1".to_string(), &ResetValue { new_value: 5 }, &())
-        .execute()
+    repo.update::<MultiEventCounter>(&"c1".to_string(), &())
+        .execute(&ResetValue { new_value: 5 })
         .await
         .unwrap();
 
-    repo.update::<MultiEventCounter>(&"c1".to_string(), &AddValue { amount: 3 }, &())
-        .execute()
+    repo.update::<MultiEventCounter>(&"c1".to_string(), &())
+        .execute(&AddValue { amount: 3 })
         .await
         .unwrap();
 
@@ -408,18 +406,18 @@ async fn events_for_loads_events_for_specific_aggregate_instance() {
     let repo = Repository::new(store);
 
     // Create events for two different aggregate instances
-    repo.create::<MultiEventCounter>(&"c1".to_string(), &AddValue { amount: 10 }, &())
-        .execute()
+    repo.create::<MultiEventCounter>(&"c1".to_string(), &())
+        .execute(&AddValue { amount: 10 })
         .await
         .unwrap();
 
-    repo.create::<MultiEventCounter>(&"c2".to_string(), &AddValue { amount: 20 }, &())
-        .execute()
+    repo.create::<MultiEventCounter>(&"c2".to_string(), &())
+        .execute(&AddValue { amount: 20 })
         .await
         .unwrap();
 
-    repo.update::<MultiEventCounter>(&"c1".to_string(), &ResetValue { new_value: 5 }, &())
-        .execute()
+    repo.update::<MultiEventCounter>(&"c1".to_string(), &())
+        .execute(&ResetValue { new_value: 5 })
         .await
         .unwrap();
 
@@ -480,12 +478,12 @@ async fn one_repo_snapshots_projections_of_different_instance_id_types() {
     let store = inmemory::Store::new();
     let repo = Repository::new(store);
 
-    repo.create::<Counter>(&"c1".to_string(), &AddValue { amount: 10 }, &())
-        .execute()
+    repo.create::<Counter>(&"c1".to_string(), &())
+        .execute(&AddValue { amount: 10 })
         .await
         .unwrap();
-    repo.update::<Counter>(&"c1".to_string(), &AddValue { amount: 5 }, &())
-        .execute()
+    repo.update::<Counter>(&"c1".to_string(), &())
+        .execute(&AddValue { amount: 5 })
         .await
         .unwrap();
 
@@ -510,8 +508,8 @@ async fn one_repo_snapshots_projections_of_different_instance_id_types() {
 
     // Both snapshots coexist in the one store under distinct (kind, key) pairs;
     // re-loading the String-keyed projection resumes from its snapshot.
-    repo.update::<Counter>(&"c1".to_string(), &AddValue { amount: 7 }, &())
-        .execute()
+    repo.update::<Counter>(&"c1".to_string(), &())
+        .execute(&AddValue { amount: 7 })
         .await
         .unwrap();
     let resumed: SnapshotProjection = repo
@@ -532,12 +530,12 @@ async fn projection_with_snapshot_exercises_snapshots_wrapper_load() {
     let repo = Repository::new(store);
 
     // Add some events
-    repo.create::<Counter>(&"c1".to_string(), &AddValue { amount: 10 }, &())
-        .execute()
+    repo.create::<Counter>(&"c1".to_string(), &())
+        .execute(&AddValue { amount: 10 })
         .await
         .unwrap();
-    repo.update::<Counter>(&"c1".to_string(), &AddValue { amount: 20 }, &())
-        .execute()
+    repo.update::<Counter>(&"c1".to_string(), &())
+        .execute(&AddValue { amount: 20 })
         .await
         .unwrap();
 
@@ -560,8 +558,8 @@ async fn projection_with_snapshot_saves_snapshot_after_load() {
     let repo = Repository::new(store);
 
     // Add events
-    repo.create::<Counter>(&"c1".to_string(), &AddValue { amount: 5 }, &())
-        .execute()
+    repo.create::<Counter>(&"c1".to_string(), &())
+        .execute(&AddValue { amount: 5 })
         .await
         .unwrap();
 
@@ -575,8 +573,8 @@ async fn projection_with_snapshot_saves_snapshot_after_load() {
     assert_eq!(projection.total, 5);
 
     // Add more events
-    repo.update::<Counter>(&"c1".to_string(), &AddValue { amount: 7 }, &())
-        .execute()
+    repo.update::<Counter>(&"c1".to_string(), &())
+        .execute(&AddValue { amount: 7 })
         .await
         .unwrap();
 
@@ -614,7 +612,7 @@ impl DomainEvent for TicketOpened {
 }
 
 #[derive(Default, Aggregate)]
-#[aggregate(id = String, error = String, events(DoorOpened))]
+#[aggregate(id = String, events(DoorOpened))]
 struct Door;
 
 impl Apply<DoorOpened> for Door {
@@ -622,7 +620,7 @@ impl Apply<DoorOpened> for Door {
 }
 
 #[derive(Default, Aggregate)]
-#[aggregate(id = String, error = String, events(TicketOpened))]
+#[aggregate(id = String, events(TicketOpened))]
 struct Ticket;
 
 impl Apply<TicketOpened> for Ticket {

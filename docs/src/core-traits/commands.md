@@ -16,11 +16,11 @@ pub struct Deposit {
 }
 
 impl Handle<Deposit> for Account {
-    type HandleError = Self::Error;
+    type Error = NonPositiveDeposit;
 
-    fn handle(&self, cmd: &Deposit) -> Result<Vec<Self::Event>, Self::HandleError> {
+    fn handle(&self, cmd: &Deposit) -> Result<Vec<Self::Event>, Self::Error> {
         if cmd.amount <= 0 {
-            return Err(AccountError::InvalidAmount);
+            return Err(NonPositiveDeposit);
         }
         Ok(vec![FundsDeposited { amount: cmd.amount }.into()])
     }
@@ -32,14 +32,14 @@ impl Handle<Deposit> for Account {
 ```rust,ignore
 // First command for a new stream
 repository
-    .create::<Account>(&account_id, &OpenAccount { initial_balance: 0 }, &metadata)
-    .execute()
+    .create::<Account>(&account_id, &metadata)
+    .execute(&OpenAccount { initial_balance: 0 })
     .await?;
 
 // Subsequent commands for an existing stream
 repository
-    .update::<Account>(&account_id, &Deposit { amount: 100 }, &metadata)
-    .execute()
+    .update::<Account>(&account_id, &metadata)
+    .execute(&Deposit { amount: 100 })
     .await?;
 ```
 
@@ -66,7 +66,7 @@ if cmd.amount == 0 {
 Key points:
 
 - Takes `&self` (validate against current state)
-- Uses `HandleError` for command-specific errors, converted into `Aggregate::Error`
+- `Error` lists only what can go wrong with this command, and is what callers of `update` get
 - Returns `Vec<Event>` (0..n events)
 - Returns `Result` (commands can fail)
 

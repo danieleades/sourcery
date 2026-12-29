@@ -125,9 +125,9 @@ impl FulfillmentCoordinator {
             };
             classify(
                 self.repo
-                    .update::<Product>(&line.product_id, &command, md)
+                    .update::<Product>(&line.product_id, md)
                     .retry_conflicts(MAX_RETRIES)
-                    .execute()
+                    .execute(&command)
                     .await,
             )?;
         }
@@ -142,14 +142,10 @@ impl FulfillmentCoordinator {
     ) -> Result<(), ReactError> {
         classify(
             self.repo
-                .update::<Order>(
-                    &order_id,
-                    &CancelOrder {
-                        reason: reason.to_string(),
-                    },
-                    md,
-                )
-                .execute()
+                .update::<Order>(&order_id, md)
+                .execute(&CancelOrder {
+                    reason: reason.to_string(),
+                })
                 .await,
         )
     }
@@ -198,9 +194,9 @@ impl React<OrderPlaced> for FulfillmentCoordinator {
                 };
                 match self
                     .repo
-                    .update::<Product>(&line.product_id, &command, &md)
+                    .update::<Product>(&line.product_id, &md)
                     .retry_conflicts(MAX_RETRIES)
-                    .execute()
+                    .execute(&command)
                     .await
                 {
                     Ok(()) => reserved.push(line),
@@ -236,8 +232,8 @@ impl React<OrderPlaced> for FulfillmentCoordinator {
                 };
                 classify(
                     self.repo
-                        .create::<Payment>(&payment_id, &command, &md)
-                        .execute()
+                        .create::<Payment>(&payment_id, &md)
+                        .execute(&command)
                         .await,
                 )?;
             }
@@ -268,8 +264,8 @@ impl React<PaymentCaptured> for FulfillmentCoordinator {
             if order.status() == OrderStatus::Placed {
                 classify(
                     self.repo
-                        .update::<Order>(&order_id, &ConfirmOrder, &md)
-                        .execute()
+                        .update::<Order>(&order_id, &md)
+                        .execute(&ConfirmOrder)
                         .await,
                 )?;
             }
@@ -281,9 +277,9 @@ impl React<PaymentCaptured> for FulfillmentCoordinator {
                 };
                 classify(
                     self.repo
-                        .update::<Product>(&line.product_id, &command, &md)
+                        .update::<Product>(&line.product_id, &md)
                         .retry_conflicts(MAX_RETRIES)
-                        .execute()
+                        .execute(&command)
                         .await,
                 )?;
             }

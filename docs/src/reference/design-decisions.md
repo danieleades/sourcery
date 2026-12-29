@@ -37,12 +37,12 @@ struct PaymentReceived { /* ... */ }
 ```rust,ignore
 // ID is infrastructure
 repository
-    .create::<Account>(&account_id, &open, &metadata)
-    .execute()
+    .create::<Account>(&account_id, &metadata)
+    .execute(&open)
     .await?;
 repository
-    .update::<Account>(&account_id, &deposit, &metadata)
-    .execute()
+    .update::<Account>(&account_id, &metadata)
+    .execute(&deposit)
     .await?;
 
 // Event doesn't contain ID
@@ -81,7 +81,7 @@ trait CommandBus {
 ```rust,ignore
 // The Aggregate macro generates an event enum
 #[derive(Aggregate)]
-#[aggregate(id = String, error = AccountError, events(FundsDeposited, FundsWithdrawn))]
+#[aggregate(id = String, events(FundsDeposited, FundsWithdrawn))]
 struct Account { /* ... */ }
 
 // Generated code (simplified):

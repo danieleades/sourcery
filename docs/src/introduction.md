@@ -31,15 +31,15 @@ The crate is intentionally minimal. You wire the repository into whichever pipel
 
 ```rust,ignore
 #[derive(Aggregate)]
-#[aggregate(id = String, error = AccountError, events(FundsDeposited, FundsWithdrawn))]
+#[aggregate(id = String, events(FundsDeposited, FundsWithdrawn))]
 pub struct Account {
     balance: i64,
 }
 
 impl Handle<Deposit> for Account {
-    type HandleError = Self::Error;
+    type Error = !;
 
-    fn handle(&self, cmd: &Deposit) -> Result<Vec<Self::Event>, Self::HandleError> {
+    fn handle(&self, cmd: &Deposit) -> Result<Vec<Self::Event>, Self::Error> {
         Ok(vec![FundsDeposited { amount: cmd.amount }.into()])
     }
 }

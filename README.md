@@ -23,7 +23,6 @@ Building blocks for pragmatic event-sourced systems in Rust.
 ## Quick Look
 
 ```rust,ignore
-use std::convert::Infallible;
 use sourcery::{Apply, DomainEvent, Handle};
 use serde::{Deserialize, Serialize};
 
@@ -32,7 +31,7 @@ use serde::{Deserialize, Serialize};
 pub struct FundsDeposited { pub amount_cents: i64 }
 
 #[derive(Debug, Default, sourcery::Aggregate)]
-#[aggregate(id = String, error = Infallible, events(FundsDeposited))]
+#[aggregate(id = String, events(FundsDeposited))]
 pub struct Account { balance_cents: i64 }
 
 impl Apply<FundsDeposited> for Account {
@@ -44,9 +43,9 @@ impl Apply<FundsDeposited> for Account {
 pub struct DepositFunds { pub amount_cents: i64 }
 
 impl Handle<DepositFunds> for Account {
-    type HandleError = Self::Error;
+    type Error = !;
 
-    fn handle(&self, cmd: &DepositFunds) -> Result<Vec<Self::Event>, Self::HandleError> {
+    fn handle(&self, cmd: &DepositFunds) -> Result<Vec<Self::Event>, Self::Error> {
         Ok(vec![FundsDeposited { amount_cents: cmd.amount_cents }.into()])
     }
 }

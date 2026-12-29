@@ -29,7 +29,7 @@ impl DomainEvent for FundsWithdrawn {
 }
 
 #[derive(Debug, Default, Serialize, Deserialize, Aggregate)]
-#[aggregate(id = String, error = AccountError, events(FundsDeposited, FundsWithdrawn))]
+#[aggregate(id = String, events(FundsDeposited, FundsWithdrawn))]
 pub struct Account {
     balance: i64,
 }
@@ -143,7 +143,6 @@ impl Aggregate for Account {
     type Event = AccountEvent;
     // Any event can start a stream. To allow only some, use an enum of those.
     type CreationEvent = AccountEvent;
-    type Error = AccountError;
     type Id = String;
 
     fn create(event: &Self::CreationEvent) -> Self {

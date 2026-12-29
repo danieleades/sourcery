@@ -38,8 +38,7 @@ pub struct Deposit {
 // ANCHOR_END: commands
 
 // ANCHOR: aggregate
-/// Why an account can reject a command. Use an enum if there are several
-/// reasons.
+/// Why a deposit can be rejected. Use an enum if there are several reasons.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 #[error("deposit amount must be positive, got {amount}")]
 pub struct NonPositiveDeposit {
@@ -49,7 +48,6 @@ pub struct NonPositiveDeposit {
 #[derive(Default, Serialize, Deserialize, sourcery::Aggregate)]
 #[aggregate(
     id = String,
-    error = NonPositiveDeposit,
     events(AccountOpened, FundsDeposited),
     create(AccountOpened),
     derives(Debug, PartialEq, Eq)
@@ -79,7 +77,7 @@ impl Apply<FundsDeposited> for Account {
 }
 
 impl Handle<OpenAccount> for Account {
-    type HandleError = Self::Error;
+    type Error = !;
 
     fn handle(&self, cmd: &OpenAccount) -> Result<Vec<Self::Event>, Self::Error> {
         Ok(vec![
@@ -92,9 +90,9 @@ impl Handle<OpenAccount> for Account {
 }
 
 impl HandleCreate<OpenAccount> for Account {
-    type HandleCreateError = Self::Error;
+    type Error = !;
 
-    fn handle_create(cmd: &OpenAccount) -> Result<Created<Self>, Self::HandleCreateError> {
+    fn handle_create(cmd: &OpenAccount) -> Result<Created<Self>, Self::Error> {
         Ok(Created::new(AccountOpened {
             initial_balance: cmd.initial_balance,
         }))
@@ -102,7 +100,7 @@ impl HandleCreate<OpenAccount> for Account {
 }
 
 impl Handle<Deposit> for Account {
-    type HandleError = NonPositiveDeposit;
+    type Error = NonPositiveDeposit;
 
     fn handle(&self, cmd: &Deposit) -> Result<Vec<Self::Event>, NonPositiveDeposit> {
         if cmd.amount <= 0 {
@@ -141,18 +139,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Open a new account — this is the creation event, handled by
     // Create<AccountOpened>
     repository
-        .create::<Account>(
-            &"ACC-001".to_string(),
-            &OpenAccount { initial_balance: 0 },
-            &(),
-        )
-        .execute()
+        .create::<Account>(&"ACC-001".to_string(), &())
+        .execute(&OpenAccount { initial_balance: 0 })
         .await?;
 
     // Execute a deposit command
     repository
-        .update::<Account>(&"ACC-001".to_string(), &Deposit { amount: 100 }, &())
-        .execute()
+        .update::<Account>(&"ACC-001".to_string(), &())
+        .execute(&Deposit { amount: 100 })
         .await?;
 
     // Load a projection

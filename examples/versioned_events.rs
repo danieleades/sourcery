@@ -246,7 +246,7 @@ pub enum OrderError {
 }
 
 #[derive(Default, Serialize, Deserialize, Aggregate)]
-#[aggregate(id = String, error = OrderError, events(OrderPlaced, OrderShipped, OrderCancelled), create(OrderPlaced))]
+#[aggregate(id = String, events(OrderPlaced, OrderShipped, OrderCancelled), create(OrderPlaced))]
 pub struct Order {
     items: Vec<OrderItem>,
     customer_id: Option<String>,
@@ -320,7 +320,7 @@ pub struct CancelOrder {
 
 // Handle<C> implementations for each command
 impl Handle<PlaceOrder> for Order {
-    type HandleError = Self::Error;
+    type Error = OrderError;
 
     fn handle(&self, command: &PlaceOrder) -> Result<Vec<Self::Event>, Self::Error> {
         if !self.items.is_empty() {
@@ -339,9 +339,9 @@ impl Handle<PlaceOrder> for Order {
 }
 
 impl HandleCreate<PlaceOrder> for Order {
-    type HandleCreateError = Self::Error;
+    type Error = !;
 
-    fn handle_create(command: &PlaceOrder) -> Result<Created<Self>, Self::HandleCreateError> {
+    fn handle_create(command: &PlaceOrder) -> Result<Created<Self>, Self::Error> {
         Ok(Created::new(OrderPlaced {
             product_sku: command.product_sku.clone(),
             quantity: command.quantity,
@@ -352,7 +352,7 @@ impl HandleCreate<PlaceOrder> for Order {
 }
 
 impl Handle<ShipOrder> for Order {
-    type HandleError = Self::Error;
+    type Error = OrderError;
 
     fn handle(&self, command: &ShipOrder) -> Result<Vec<Self::Event>, Self::Error> {
         if self.status != OrderStatus::Pending {
@@ -368,7 +368,7 @@ impl Handle<ShipOrder> for Order {
 }
 
 impl Handle<CancelOrder> for Order {
-    type HandleError = Self::Error;
+    type Error = OrderError;
 
     fn handle(&self, command: &CancelOrder) -> Result<Vec<Self::Event>, Self::Error> {
         if self.status != OrderStatus::Pending {
@@ -441,17 +441,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     repository
-        .create::<Order>(
-            &order_id,
-            &PlaceOrder {
-                product_sku: "DOOHICKEY-003".to_string(),
-                quantity: 10,
-                customer_id: "CUST-456".to_string(),
-                delivery_address: "123 Main St, Anytown, USA".to_string(),
-            },
-            &metadata,
-        )
-        .execute()
+        .create::<Order>(&order_id, &metadata)
+        .execute(&PlaceOrder {
+            product_sku: "DOOHICKEY-003".to_string(),
+            quantity: 10,
+            customer_id: "CUST-456".to_string(),
+            delivery_address: "123 Main St, Anytown, USA".to_string(),
+        })
         .await?;
 
     println!("   Order created: {order_id}");
@@ -478,14 +474,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("\n4. Shipping the order...");
 
     repository
-        .update::<Order>(
-            &order_id,
-            &ShipOrder {
-                tracking_number: "TRACK-123456".to_string(),
-            },
-            &metadata,
-        )
-        .execute()
+        .update::<Order>(&order_id, &metadata)
+        .execute(&ShipOrder {
+            tracking_number: "TRACK-123456".to_string(),
+        })
         .await?;
 
     println!("   Order shipped with tracking: TRACK-123456");

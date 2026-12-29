@@ -9,7 +9,6 @@ pub trait Create<E>: Sized {
 pub trait Aggregate {
     const KIND: &'static str;
     type Event;
-    type Error;
     type Id;
     type CreationEvent: Into<Self::Event>;
 

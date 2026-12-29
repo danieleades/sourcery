@@ -15,13 +15,13 @@
 //! let repo = Repository::new(store);
 //!
 //! // Create stream
-//! repo.create::<Account>(&id, &open, &metadata)
-//!     .execute()
+//! repo.create::<Account>(&id, &metadata)
+//!     .execute(&open)
 //!     .await?;
 //!
 //! // Execute command on existing stream
-//! repo.update::<Account>(&id, &deposit, &metadata)
-//!     .execute()
+//! repo.update::<Account>(&id, &metadata)
+//!     .execute(&deposit)
 //!     .await?;
 //!
 //! // Load aggregate state
@@ -40,7 +40,7 @@ use thiserror::Error;
 
 use crate::{
     aggregate::{Aggregate, Created, Handle, HandleCreate},
-    command::{Command, CommandFor, Create, Update, Upsert},
+    command::{Builder, Create, Update, Upsert},
     concurrency::ConcurrencyConflict,
     event,
     event::{EventKind, ProjectionEvent},
@@ -360,13 +360,13 @@ pub type SnapshotRepository<S, SS> = Repository<S, Snapshots<SS>>;
 /// let repo = Repository::new(store);
 ///
 /// // Create stream
-/// repo.create::<Account>(&id, &open, &metadata)
-///     .execute()
+/// repo.create::<Account>(&id, &metadata)
+///     .execute(&open)
 ///     .await?;
 ///
 /// // Execute command on existing stream
-/// repo.update::<Account>(&id, &deposit, &metadata)
-///     .execute()
+/// repo.update::<Account>(&id, &metadata)
+///     .execute(&deposit)
 ///     .await?;
 ///
 /// // Load aggregate state
@@ -383,7 +383,7 @@ pub type SnapshotRepository<S, SS> = Repository<S, Snapshots<SS>>;
 ///
 /// Every write checks that the stream has not changed since it was loaded, and
 /// fails with [`CommandError::Concurrency`] if it has. Use
-/// [`retry_conflicts()`](Command::retry_conflicts) to retry on conflicts.
+/// [`retry_conflicts()`](Builder::retry_conflicts) to retry on conflicts.
 ///
 /// # See Also
 ///
@@ -591,13 +591,13 @@ where
     ///
     /// `loaded` is the aggregate that handled the command, or `None` for a new
     /// stream.
-    async fn commit<A>(
+    async fn commit<A, E>(
         &self,
         id: &S::Id,
         stream: Stream<A, S::Position>,
         events: NonEmpty<A::Event>,
         metadata: &S::Metadata,
-    ) -> Result<S::Checkpoint, CommandError<A::Error, S::Position, S::Error>>
+    ) -> Result<S::Checkpoint, CommandError<E, S::Position, S::Error>>
     where
         A: Aggregate + Send,
         A::Event: EventKind + Serialize + Send + Sync,
@@ -655,18 +655,19 @@ where
 
     /// Execute a creation command, initialising a new aggregate stream.
     ///
+    /// Pass the command to [`Builder::execute`].
+    ///
     /// # Errors
     ///
     /// Returns [`CommandError`] when the aggregate rejects the command, events
     /// cannot be encoded, or the store fails to persist. Returns
     /// [`LifecycleError::AggregateAlreadyExists`] if the stream already exists.
-    pub fn create<'a, A: Aggregate>(
+    pub const fn create<'a, A: Aggregate>(
         &'a self,
         id: &'a A::Id,
-        command: &'a impl CommandFor<A, Create>,
         metadata: &'a S::Metadata,
-    ) -> Command<'a, S, M, A, impl CommandFor<A, Create>, Create> {
-        Command::new(self, id, command, metadata)
+    ) -> Builder<'a, S, M, A, Create> {
+        Builder::new(self, id, metadata)
     }
 
     /// Execute a command once. Returns the commit's checkpoint, or `None` when
@@ -686,16 +687,18 @@ where
     {
         let (stream, events) = <A as HandleCreate<Cmd>>::handle_create(command)
             .map(new_stream)
-            .map_err(|error| CommandError::Aggregate(error.into()))?;
+            .map_err(CommandError::Aggregate)?;
 
         // No preflight existence check: `commit` commits as a new
         // stream and reports `AggregateAlreadyExists` atomically on conflict.
-        self.commit::<A>(id, stream, events, metadata)
+        self.commit::<A, _>(id, stream, events, metadata)
             .await
             .map(Some)
     }
 
     /// Execute a command against an existing aggregate stream.
+    ///
+    /// Pass the command to [`Builder::execute`].
     ///
     /// # Errors
     ///
@@ -704,13 +707,12 @@ where
     /// be rebuilt. Returns
     /// [`CommandError::Concurrency`] on conflicts. Returns
     /// [`LifecycleError::AggregateNotFound`] if the stream does not yet exist.
-    pub fn update<'a, A: Aggregate>(
+    pub const fn update<'a, A: Aggregate>(
         &'a self,
         id: &'a A::Id,
-        command: &'a impl CommandFor<A, Update>,
         metadata: &'a S::Metadata,
-    ) -> Command<'a, S, M, A, impl CommandFor<A, Update>, Update> {
-        Command::new(self, id, command, metadata)
+    ) -> Builder<'a, S, M, A, Update> {
+        Builder::new(self, id, metadata)
     }
 
     /// Execute a command once. Returns the commit's checkpoint, or `None` when
@@ -735,19 +737,21 @@ where
             .map_err(CommandError::Projection)?
             .ok_or(CommandError::Lifecycle(LifecycleError::AggregateNotFound))?;
 
-        let new_events = Handle::<Cmd>::handle(&loaded.aggregate, command)
-            .map_err(|error| CommandError::Aggregate(error.into()))?;
+        let new_events =
+            Handle::<Cmd>::handle(&loaded.aggregate, command).map_err(CommandError::Aggregate)?;
 
         let Some(events) = NonEmpty::from_vec(new_events) else {
             return Ok(None);
         };
 
-        self.commit::<A>(id, Stream::Existing(loaded), events, metadata)
+        self.commit::<A, _>(id, Stream::Existing(loaded), events, metadata)
             .await
             .map(Some)
     }
 
     /// Execute a command that may create or update an aggregate stream.
+    ///
+    /// Pass the command to [`Builder::execute`].
     ///
     /// If the stream already exists, the command is dispatched via [`Handle`].
     /// If the stream does not yet exist, it is dispatched via [`HandleCreate`].
@@ -755,19 +759,20 @@ where
     /// Use this method when a command is valid for both new and existing
     /// aggregates and no lifecycle enforcement is required.
     ///
+    /// Both handlers must have the same error type.
+    ///
     /// # Errors
     ///
     /// Returns [`CommandError`] when the aggregate rejects the command, events
     /// cannot be encoded, the store fails to persist, or the aggregate cannot
     /// be rebuilt. Returns
     /// [`CommandError::Concurrency`] on conflicts.
-    pub fn upsert<'a, A: Aggregate>(
+    pub const fn upsert<'a, A: Aggregate>(
         &'a self,
         id: &'a A::Id,
-        command: &'a impl CommandFor<A, Upsert>,
         metadata: &'a S::Metadata,
-    ) -> Command<'a, S, M, A, impl CommandFor<A, Upsert>, Upsert> {
-        Command::new(self, id, command, metadata)
+    ) -> Builder<'a, S, M, A, Upsert> {
+        Builder::new(self, id, metadata)
     }
 
     /// Execute a command once. Returns the commit's checkpoint, or `None` when
@@ -777,9 +782,9 @@ where
         id: &S::Id,
         command: &Cmd,
         metadata: &S::Metadata,
-    ) -> Result<Option<S::Checkpoint>, CommandError<A::Error, S::Position, S::Error>>
+    ) -> Result<Option<S::Checkpoint>, CommandError<<A as Handle<Cmd>>::Error, S::Position, S::Error>>
     where
-        A: Aggregate + Handle<Cmd> + HandleCreate<Cmd> + Send,
+        A: Aggregate + Handle<Cmd> + HandleCreate<Cmd, Error = <A as Handle<Cmd>>::Error> + Send,
         A::CreationEvent: ProjectionEvent,
         A::Event: ProjectionEvent + EventKind + Serialize + Send + Sync,
         Cmd: Sync,
@@ -793,21 +798,21 @@ where
 
         if let Some(loaded) = loaded {
             let new_events = Handle::<Cmd>::handle(&loaded.aggregate, command)
-                .map_err(|error| CommandError::Aggregate(error.into()))?;
+                .map_err(CommandError::Aggregate)?;
 
             let Some(events) = NonEmpty::from_vec(new_events) else {
                 return Ok(None);
             };
 
-            self.commit::<A>(id, Stream::Existing(loaded), events, metadata)
+            self.commit::<A, _>(id, Stream::Existing(loaded), events, metadata)
                 .await
                 .map(Some)
         } else {
             let (stream, events) = <A as HandleCreate<Cmd>>::handle_create(command)
                 .map(new_stream)
-                .map_err(|error| CommandError::Aggregate(error.into()))?;
+                .map_err(CommandError::Aggregate)?;
 
-            self.commit::<A>(id, stream, events, metadata)
+            self.commit::<A, _>(id, stream, events, metadata)
                 .await
                 .map(Some)
         }
@@ -971,7 +976,7 @@ where
     /// latest committed point, independent of any single write.
     ///
     /// For the common "wait for the write I just made" case, prefer the
-    /// one-shot [`tracked()`](Command::tracked), which returns a token bound to
+    /// one-shot [`tracked()`](Builder::tracked), which returns a token bound to
     /// the commit. Reach for this method when there is no single write to hang
     /// a token on:
     ///

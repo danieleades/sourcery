@@ -13,7 +13,7 @@ For most aggregates:
 
 ```rust,ignore
 #[derive(Default, sourcery::Aggregate)]
-#[aggregate(id = String, error = AccountError, events(FundsDeposited, FundsWithdrawn))]
+#[aggregate(id = String, events(FundsDeposited, FundsWithdrawn))]
 pub struct Account {
     balance: i64,
 }

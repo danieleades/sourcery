@@ -96,7 +96,6 @@ impl OrderStatus {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Aggregate)]
 #[aggregate(
     id = OrderId,
-    error = OrderError,
     kind = "store.order",
     events(OrderPlaced, OrderConfirmed, OrderCancelled, OrderShipped),
     create(OrderPlaced),
@@ -193,9 +192,9 @@ pub struct ShipOrder {
 }
 
 impl HandleCreate<PlaceOrder> for Order {
-    type HandleCreateError = OrderError;
+    type Error = OrderError;
 
-    fn handle_create(command: &PlaceOrder) -> Result<Created<Self>, Self::HandleCreateError> {
+    fn handle_create(command: &PlaceOrder) -> Result<Created<Self>, Self::Error> {
         if command.lines.is_empty() {
             return Err(OrderError::EmptyCart);
         }
@@ -207,9 +206,9 @@ impl HandleCreate<PlaceOrder> for Order {
 }
 
 impl Handle<ConfirmOrder> for Order {
-    type HandleError = OrderError;
+    type Error = OrderError;
 
-    fn handle(&self, _command: &ConfirmOrder) -> Result<Vec<Self::Event>, Self::HandleError> {
+    fn handle(&self, _command: &ConfirmOrder) -> Result<Vec<Self::Event>, Self::Error> {
         match self.status {
             OrderStatus::Placed => Ok(vec![OrderConfirmed {}.into()]),
             other => Err(OrderError::InvalidTransition {
@@ -221,9 +220,9 @@ impl Handle<ConfirmOrder> for Order {
 }
 
 impl Handle<CancelOrder> for Order {
-    type HandleError = OrderError;
+    type Error = OrderError;
 
-    fn handle(&self, command: &CancelOrder) -> Result<Vec<Self::Event>, Self::HandleError> {
+    fn handle(&self, command: &CancelOrder) -> Result<Vec<Self::Event>, Self::Error> {
         match self.status {
             OrderStatus::Placed | OrderStatus::Confirmed => Ok(vec![
                 OrderCancelled {
@@ -240,9 +239,9 @@ impl Handle<CancelOrder> for Order {
 }
 
 impl Handle<ShipOrder> for Order {
-    type HandleError = OrderError;
+    type Error = OrderError;
 
-    fn handle(&self, command: &ShipOrder) -> Result<Vec<Self::Event>, Self::HandleError> {
+    fn handle(&self, command: &ShipOrder) -> Result<Vec<Self::Event>, Self::Error> {
         match self.status {
             OrderStatus::Confirmed => Ok(vec![
                 OrderShipped {

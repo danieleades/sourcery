@@ -34,7 +34,6 @@ pub struct NonPositiveDeposit;
 #[derive(Default, Serialize, Deserialize, Aggregate)]
 #[aggregate(
     id = String,
-    error = NonPositiveDeposit,
     events(AccountOpened, FundsDeposited),
     create(AccountOpened)
 )]
@@ -66,9 +65,9 @@ pub struct OpenAccount {
 }
 
 impl HandleCreate<OpenAccount> for Account {
-    type HandleCreateError = Self::Error;
+    type Error = !;
 
-    fn handle_create(command: &OpenAccount) -> Result<Created<Self>, Self::HandleCreateError> {
+    fn handle_create(command: &OpenAccount) -> Result<Created<Self>, Self::Error> {
         Ok(Created::new(AccountOpened {
             owner: command.owner.clone(),
         }))
@@ -81,9 +80,9 @@ pub struct Deposit {
 }
 
 impl Handle<Deposit> for Account {
-    type HandleError = Self::Error;
+    type Error = NonPositiveDeposit;
 
-    fn handle(&self, command: &Deposit) -> Result<Vec<Self::Event>, Self::HandleError> {
+    fn handle(&self, command: &Deposit) -> Result<Vec<Self::Event>, Self::Error> {
         if command.amount <= 0 {
             return Err(NonPositiveDeposit);
         }
@@ -132,15 +131,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let subscription = repository.subscribe::<AccountBalances>(()).start().await?;
 
     let token = repository
-        .create::<Account>(
-            &account_id,
-            &OpenAccount {
-                owner: "Ada".to_string(),
-            },
-            &(),
-        )
+        .create::<Account>(&account_id, &())
         .tracked()
-        .execute()
+        .execute(&OpenAccount {
+            owner: "Ada".to_string(),
+        })
         .await?;
     let balances = subscription.read_after(token).await?;
     println!(
@@ -150,9 +145,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(balances.balances[&account_id], 0);
 
     let token = repository
-        .update::<Account>(&account_id, &Deposit { amount: 100 }, &())
+        .update::<Account>(&account_id, &())
         .tracked()
-        .execute()
+        .execute(&Deposit { amount: 100 })
         .await?;
     let balances = subscription.read_after(token).await?;
     println!(

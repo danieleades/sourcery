@@ -37,7 +37,6 @@ impl DomainEvent for ItemAdded {
 #[derive(Default, Clone, Serialize, Deserialize, Aggregate)]
 #[aggregate(
     id = String,
-    error = String,
     events(ItemAdded),
     create(ItemAdded),
     derives(Debug, PartialEq, Eq)
@@ -63,7 +62,7 @@ struct AddItem {
 }
 
 impl Handle<AddItem> for Inventory {
-    type HandleError = Self::Error;
+    type Error = String;
 
     fn handle(&self, command: &AddItem) -> Result<Vec<Self::Event>, Self::Error> {
         Ok(vec![
@@ -76,9 +75,9 @@ impl Handle<AddItem> for Inventory {
 }
 
 impl HandleCreate<AddItem> for Inventory {
-    type HandleCreateError = Self::Error;
+    type Error = String;
 
-    fn handle_create(command: &AddItem) -> Result<Created<Self>, Self::HandleCreateError> {
+    fn handle_create(command: &AddItem) -> Result<Created<Self>, Self::Error> {
         Ok(Created::new(ItemAdded {
             name: command.name.clone(),
         }))
@@ -131,11 +130,11 @@ async fn add_item(repo: &Repository<inmemory::Store<String, ()>>, id: &str, name
     };
     let id = id.to_string();
 
-    match repo.create::<Inventory>(&id, &command, &()).execute().await {
+    match repo.create::<Inventory>(&id, &()).execute(&command).await {
         Ok(()) => {}
         Err(CommandError::Lifecycle(_)) => {
-            repo.update::<Inventory>(&id, &command, &())
-                .execute()
+            repo.update::<Inventory>(&id, &())
+                .execute(&command)
                 .await
                 .unwrap();
         }
@@ -177,15 +176,11 @@ async fn reactor_wait_for_resolves_after_live_event() {
         .unwrap();
 
     let token = repo
-        .create::<Inventory>(
-            &"inv1".to_string(),
-            &AddItem {
-                name: "cherry".to_string(),
-            },
-            &(),
-        )
+        .create::<Inventory>(&"inv1".to_string(), &())
         .tracked()
-        .execute()
+        .execute(&AddItem {
+            name: "cherry".to_string(),
+        })
         .await
         .unwrap()
         .expect("token");
@@ -482,8 +477,8 @@ impl React<ItemAdded> for MirroringReactor {
             let repo = Repository::new(store);
             let id = "mirror".to_string();
             let command = AddItem { name };
-            repo.upsert::<Inventory>(&id, &command, &())
-                .execute()
+            repo.upsert::<Inventory>(&id, &())
+                .execute(&command)
                 .await
                 .map_err(|error| ReactError::retry(io::Error::other(error.to_string())))?;
             Ok(())
@@ -505,29 +500,21 @@ async fn reactor_issues_commands_in_reaction_to_events() {
         .await
         .unwrap();
 
-    repo.create::<Inventory>(
-        &"inv1".to_string(),
-        &AddItem {
+    repo.create::<Inventory>(&"inv1".to_string(), &())
+        .tracked()
+        .execute(&AddItem {
             name: "apple".to_string(),
-        },
-        &(),
-    )
-    .tracked()
-    .execute()
-    .await
-    .unwrap()
-    .expect("token");
+        })
+        .await
+        .unwrap()
+        .expect("token");
 
     let token = repo
-        .update::<Inventory>(
-            &"inv1".to_string(),
-            &AddItem {
-                name: "banana".to_string(),
-            },
-            &(),
-        )
+        .update::<Inventory>(&"inv1".to_string(), &())
         .tracked()
-        .execute()
+        .execute(&AddItem {
+            name: "banana".to_string(),
+        })
         .await
         .unwrap()
         .expect("token");
@@ -746,15 +733,11 @@ async fn reactor_handle_reports_liveness_and_progress() {
     );
 
     let token = repo
-        .create::<Inventory>(
-            &"inv1".to_string(),
-            &AddItem {
-                name: "fig".to_string(),
-            },
-            &(),
-        )
+        .create::<Inventory>(&"inv1".to_string(), &())
         .tracked()
-        .execute()
+        .execute(&AddItem {
+            name: "fig".to_string(),
+        })
         .await
         .unwrap()
         .expect("token");

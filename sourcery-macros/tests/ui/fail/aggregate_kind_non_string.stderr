@@ -1,5 +1,5 @@
 error: Unexpected type `int`
-  --> tests/ui/fail/aggregate_kind_non_string.rs:23:81
+  --> tests/ui/fail/aggregate_kind_non_string.rs:21:57
    |
-23 | #[aggregate(id = String, error = AggregateError, events(FundsDeposited), kind = 123)]
-   |                                                                                 ^^^
+21 | #[aggregate(id = String, events(FundsDeposited), kind = 123)]
+   |                                                         ^^^

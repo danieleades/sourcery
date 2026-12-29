@@ -247,7 +247,7 @@ impl<A: Aggregate> TestFramework<A> {
     /// Panics if the framework already has aggregate state from
     /// [`given`](Self::given) or [`and`](Self::and).
     #[must_use]
-    pub fn when_create<C>(self, command: &C) -> TestResult<A>
+    pub fn when_create<C>(self, command: &C) -> TestResult<A, A::Error>
     where
         A: HandleCreate<C>,
     {
@@ -256,13 +256,11 @@ impl<A: Aggregate> TestFramework<A> {
             "cannot execute creation command: aggregate state already exists"
         );
 
-        let result = <A as HandleCreate<C>>::handle_create(command)
-            .map(|created| {
-                std::iter::once(created.first.into())
-                    .chain(created.rest)
-                    .collect()
-            })
-            .map_err(Into::into);
+        let result = <A as HandleCreate<C>>::handle_create(command).map(|created| {
+            std::iter::once(created.first.into())
+                .chain(created.rest)
+                .collect()
+        });
         TestResult { result }
     }
 
@@ -275,7 +273,7 @@ impl<A: Aggregate> TestFramework<A> {
     /// Panics if no aggregate exists. Use [`when_create`](Self::when_create)
     /// for creation commands.
     #[must_use]
-    pub fn when<C>(self, command: &C) -> TestResult<A>
+    pub fn when<C>(self, command: &C) -> TestResult<A, A::Error>
     where
         A: Handle<C>,
     {
@@ -284,7 +282,7 @@ impl<A: Aggregate> TestFramework<A> {
              creation commands or seed with given()",
         );
 
-        let result = aggregate.handle(command).map_err(Into::into);
+        let result = aggregate.handle(command);
         TestResult { result }
     }
 
@@ -310,11 +308,11 @@ impl<A: Aggregate> TestFramework<A> {
 }
 
 /// Result of executing a command, ready for assertions.
-pub struct TestResult<A: Aggregate> {
-    result: Result<Vec<A::Event>, A::Error>,
+pub struct TestResult<A: Aggregate, E> {
+    result: Result<Vec<A::Event>, E>,
 }
 
-impl<A: Aggregate> TestResult<A> {
+impl<A: Aggregate, E> TestResult<A, E> {
     /// Assert that the command produced exactly the expected events.
     ///
     /// # Panics
@@ -326,7 +324,7 @@ impl<A: Aggregate> TestResult<A> {
     pub fn then_expect_events(self, expected: &[A::Event])
     where
         A::Event: PartialEq + fmt::Debug,
-        A::Error: fmt::Debug,
+        E: fmt::Debug,
     {
         match self.result {
             Ok(events) => {
@@ -352,7 +350,7 @@ impl<A: Aggregate> TestResult<A> {
     pub fn then_expect_no_events(self)
     where
         A::Event: fmt::Debug,
-        A::Error: fmt::Debug,
+        E: fmt::Debug,
     {
         match self.result {
             Ok(events) => {
@@ -387,10 +385,10 @@ impl<A: Aggregate> TestResult<A> {
     /// - The command succeeded
     /// - The error doesn't match the expected error
     #[track_caller]
-    pub fn then_expect_error_eq(self, expected: &A::Error)
+    pub fn then_expect_error_eq(self, expected: &E)
     where
         A::Event: fmt::Debug,
-        A::Error: PartialEq + fmt::Debug,
+        E: PartialEq + fmt::Debug,
     {
         match self.result {
             Ok(events) => {
@@ -416,7 +414,7 @@ impl<A: Aggregate> TestResult<A> {
     pub fn then_expect_error_message(self, expected_substring: &str)
     where
         A::Event: fmt::Debug,
-        A::Error: fmt::Display,
+        E: fmt::Display,
     {
         match self.result {
             Ok(events) => {
@@ -440,7 +438,7 @@ impl<A: Aggregate> TestResult<A> {
     /// # Errors
     ///
     /// Returns any command handling error produced by the aggregate.
-    pub fn into_result(self) -> Result<Vec<A::Event>, A::Error> {
+    pub fn into_result(self) -> Result<Vec<A::Event>, E> {
         self.result
     }
 }
@@ -475,7 +473,6 @@ mod tests {
 
     impl Aggregate for Counter {
         type CreationEvent = CounterEvent;
-        type Error = String;
         type Event = CounterEvent;
         type Id = String;
 
@@ -505,7 +502,7 @@ mod tests {
     }
 
     impl Handle<AddValue> for Counter {
-        type HandleError = Self::Error;
+        type Error = String;
 
         fn handle(&self, command: &AddValue) -> Result<Vec<Self::Event>, Self::Error> {
             if command.amount <= 0 {
@@ -518,9 +515,9 @@ mod tests {
     }
 
     impl HandleCreate<AddValue> for Counter {
-        type HandleCreateError = Self::Error;
+        type Error = String;
 
-        fn handle_create(command: &AddValue) -> Result<Created<Self>, Self::HandleCreateError> {
+        fn handle_create(command: &AddValue) -> Result<Created<Self>, Self::Error> {
             if command.amount <= 0 {
                 return Err("amount must be positive".to_string());
             }
@@ -531,7 +528,7 @@ mod tests {
     }
 
     impl Handle<SubtractValue> for Counter {
-        type HandleError = Self::Error;
+        type Error = String;
 
         fn handle(&self, command: &SubtractValue) -> Result<Vec<Self::Event>, Self::Error> {
             if command.amount <= 0 {
@@ -604,7 +601,7 @@ mod tests {
     struct NoOp;
 
     impl Handle<NoOp> for Counter {
-        type HandleError = Self::Error;
+        type Error = String;
 
         fn handle(&self, _: &NoOp) -> Result<Vec<Self::Event>, Self::Error> {
             Ok(vec![])
@@ -707,7 +704,6 @@ mod repository_test_ext_tests {
 
     impl Aggregate for Score {
         type CreationEvent = ScoreEvent;
-        type Error = String;
         type Event = ScoreEvent;
         type Id = String;
 
