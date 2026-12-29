@@ -164,7 +164,7 @@ async fn commit_events_optimistic_new_fails_for_existing_stream() {
     let metadata = test_metadata("user1");
 
     // First commit succeeds
-    store
+    let first = store
         .commit_events_optimistic(
             "test.aggregate",
             &id,
@@ -186,7 +186,11 @@ async fn commit_events_optimistic_new_fails_for_existing_stream() {
         )
         .await;
 
-    assert!(result.is_err());
+    let Err(event::OptimisticCommitError::Conflict(conflict)) = result else {
+        panic!("expected a conflict, got {result:?}");
+    };
+    assert_eq!(conflict.expected, None);
+    assert_eq!(conflict.actual, Some(first.last_position));
 }
 
 #[tokio::test]

@@ -506,7 +506,6 @@ where
         S::Metadata: Clone,
         M: AggregateSnapshots<S, A> + Sync,
     {
-        let is_new = matches!(stream, Stream::New(_));
         // A new aggregate already includes its first event.
         let (mut aggregate, version, events_since_snapshot, applied) = match stream {
             Stream::New(aggregate) => (aggregate, None, 0, 1),
@@ -535,11 +534,6 @@ where
             .commit_events_optimistic::<A::Event>(A::KIND, id, version, events, metadata)
             .await
             .map_err(|error| match error {
-                // The commit expected a new stream, so a conflict means it
-                // exists.
-                event::OptimisticCommitError::Conflict(_) if is_new => {
-                    command::Error::AlreadyExists
-                }
                 event::OptimisticCommitError::Conflict(conflict) => {
                     command::Error::Conflict(conflict)
                 }
@@ -593,11 +587,15 @@ where
             .map(new_stream)
             .map_err(command::Error::Rejected)?;
 
-        // No preflight existence check: `commit` commits as a new
-        // stream and reports `AlreadyExists` atomically on conflict.
+        // No preflight existence check: the commit expects a new stream, so it
+        // conflicts if there already is one. Trying again can't change that.
         self.commit::<A, _>(id, stream, events, metadata)
             .await
             .map(Some)
+            .map_err(|error| match error {
+                command::Error::Conflict(_) => command::Error::AlreadyExists,
+                error => error,
+            })
     }
 
     /// Execute a command against an existing aggregate stream.
@@ -669,8 +667,10 @@ where
     ///
     /// Returns [`command::Error`] when the aggregate rejects the command,
     /// events cannot be encoded, the store fails to persist, or the aggregate
-    /// cannot be rebuilt. Returns
-    /// [`command::Error::Conflict`] on conflicts.
+    /// cannot be rebuilt. Returns [`command::Error::Conflict`] if another
+    /// writer creates or changes the stream first. Use
+    /// [`retry_conflicts`](Builder::retry_conflicts) to run the command again
+    /// on the new state.
     pub const fn upsert<'a, A: Aggregate>(
         &'a self,
         id: &'a A::Id,

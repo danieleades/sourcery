@@ -34,7 +34,8 @@ where
     /// Returned by [`Repository::create`] when the stream already has events.
     #[error("aggregate already exists")]
     AlreadyExists,
-    /// Another writer appended to the stream after it was loaded.
+    /// Returned by [`Repository::update`] and [`Repository::upsert`] when
+    /// another writer creates or appends to the stream after it was loaded.
     #[error(transparent)]
     Conflict(event::ConcurrencyConflict<Position>),
     /// The aggregate's existing events couldn't be read back.
@@ -183,8 +184,8 @@ impl<'a, S: event::Store, M, A: Aggregate, Mode> Builder<'a, S, M, A, Mode> {
 }
 
 impl<S: event::Store, M, A: Aggregate, Mode: Retry, Output> Builder<'_, S, M, A, Mode, Output> {
-    /// If another writer changes the stream first, reload the aggregate and
-    /// execute the command again, up to `max_retries` times.
+    /// If another writer creates or changes the stream first, reload the
+    /// aggregate and execute the command again, up to `max_retries` times.
     pub const fn retry_conflicts(mut self, max_retries: usize) -> Self {
         self.max_retries = max_retries;
         self
@@ -223,9 +224,7 @@ where
             loop {
                 match command.execute(repository, &id, metadata).await {
                     Ok(checkpoint) => return Ok(Output::from_checkpoint(checkpoint)),
-                    // An upsert reports the second when another writer creates
-                    // the stream first.
-                    Err(Error::Conflict(_) | Error::AlreadyExists) if retries < max_retries => {
+                    Err(Error::Conflict(_)) if retries < max_retries => {
                         retries += 1;
                     }
                     Err(error) => return Err(error),

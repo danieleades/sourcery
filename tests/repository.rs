@@ -466,11 +466,12 @@ impl ApplyProjection<CounterEvent> for CounterTotal {
 // Custom store for concurrency retry testing
 // ============================================================================
 
-/// Wraps an in-memory store and injects a single artificial
-/// `event::ConcurrencyConflict` on the first commit that `sabotages` selects.
+const RIVAL_AMOUNT: i32 = 10;
+
+/// Wraps an in-memory store. Just before the first commit that `sabotages`
+/// selects, a rival writer adds [`RIVAL_AMOUNT`] to the same stream.
 ///
-/// This lets us deterministically exercise the retry path of
-/// `retry_conflicts` without relying on real concurrent writes.
+/// This makes a command lose a race every time, without real concurrency.
 struct SabotageStore {
     inner: inmemory::Store<String, ()>,
     conflicted: AtomicBool,
@@ -552,20 +553,21 @@ impl event::Store for SabotageStore {
         let kind = aggregate_kind.to_string();
         let id = aggregate_id.clone();
         let inner = self.inner.clone();
-        let inject =
+        let rival_first =
             (self.sabotages)(expected_version) && !self.conflicted.swap(true, Ordering::Relaxed);
         async move {
-            if inject {
-                Err(event::ConcurrencyConflict {
-                    expected: expected_version,
-                    actual: Some(expected_version.map_or(0, |version| version + 1)),
-                }
-                .into())
-            } else {
+            if rival_first {
+                let rival = NonEmpty::singleton(ValueAdded {
+                    amount: RIVAL_AMOUNT,
+                });
                 inner
-                    .commit_events_optimistic(&kind, &id, expected_version, events, &())
+                    .commit_events(&kind, &id, rival, &())
                     .await
+                    .expect("the rival's commit is unchecked");
             }
+            inner
+                .commit_events_optimistic(&kind, &id, expected_version, events, &())
+                .await
         }
     }
 
@@ -1008,8 +1010,7 @@ async fn retry_conflicts_reruns_an_update() {
         .await
         .unwrap();
 
-    // The SabotageStore injects a conflict on the first update commit.
-    // With max_retries=1 the second attempt sees the real store and succeeds.
+    // A rival gets in before the first attempt, but not before the second.
     repo.update::<Counter>(&id, &())
         .retry_conflicts(1)
         .execute(&AddValue { amount: 1 })
@@ -1018,32 +1019,67 @@ async fn retry_conflicts_reruns_an_update() {
 
     let counter: Counter = repo.load(&id).await.unwrap().expect("counter must exist");
     assert_eq!(
-        counter.value, 2,
-        "both the create and the retried update are applied"
+        counter.value,
+        1 + RIVAL_AMOUNT + 1,
+        "the create, the rival's event and the retried update are all applied"
     );
 }
 
-/// Another writer creating the stream first is a conflict for an upsert.
-#[tokio::test]
-async fn retry_conflicts_reruns_an_upsert_that_lost_the_race_to_create() {
-    let new_store = || SabotageStore::new(|expected| expected.is_none());
-    let id = "c1".to_string();
-    let add = AddValue { amount: 1 };
+/// A store where a rival creates the stream just before the first command does.
+fn lost_race_to_create() -> Repository<SabotageStore> {
+    Repository::new(SabotageStore::new(|expected| expected.is_none()))
+}
 
-    let repo = Repository::new(new_store());
+#[tokio::test]
+async fn upsert_that_loses_the_race_to_create_reports_a_conflict() {
+    let repo = lost_race_to_create();
+    let id = "c1".to_string();
+
     let error = repo
         .upsert::<Counter>(&id, &())
-        .execute(&add)
+        .execute(&AddValue { amount: 1 })
         .await
         .unwrap_err();
-    assert!(matches!(error, command::Error::AlreadyExists));
 
-    Repository::new(new_store())
-        .upsert::<Counter>(&id, &())
-        .retry_conflicts(1)
-        .execute(&add)
+    let command::Error::Conflict(conflict) = error else {
+        panic!("expected a conflict, got {error}");
+    };
+    let rival_version = repo
+        .event_store()
+        .stream_version(Counter::KIND, &id)
         .await
         .unwrap();
+    assert!(rival_version.is_some());
+    assert_eq!(conflict.expected, None);
+    assert_eq!(conflict.actual, rival_version);
+}
+
+#[tokio::test]
+async fn retry_conflicts_reruns_an_upsert_that_lost_the_race_to_create() {
+    let repo = lost_race_to_create();
+    let id = "c1".to_string();
+
+    // The retry finds the rival's stream. It can only succeed through `Handle`,
+    // as creating the stream would conflict again.
+    repo.upsert::<Counter>(&id, &())
+        .retry_conflicts(1)
+        .execute(&AddValue { amount: 1 })
+        .await
+        .unwrap();
+
+    let counter = repo.load::<Counter>(&id).await.unwrap().unwrap();
+    assert_eq!(counter.value, RIVAL_AMOUNT + 1);
+}
+
+#[tokio::test]
+async fn create_that_loses_the_race_reports_that_the_aggregate_exists() {
+    let error = lost_race_to_create()
+        .create::<Counter>(&"c1".to_string(), &())
+        .execute(&AddValue { amount: 1 })
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, command::Error::AlreadyExists));
 }
 
 /// `CommandFor` implies the bounds that a command needs, so generic code

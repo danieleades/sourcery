@@ -601,7 +601,7 @@ mod tests {
         let events = NonEmpty::singleton(TestEvent { value: 1 });
 
         // First, create the stream
-        store
+        let first = store
             .commit_events("test-agg", &id, events, &())
             .await
             .unwrap();
@@ -612,9 +612,10 @@ mod tests {
             .commit_events_optimistic("test-agg", &id, None, events2, &())
             .await;
 
-        assert!(matches!(
-            result,
-            Err(event::OptimisticCommitError::Conflict(_))
-        ));
+        let Err(event::OptimisticCommitError::Conflict(conflict)) = result else {
+            panic!("expected a conflict, got {result:?}");
+        };
+        assert_eq!(conflict.expected, None);
+        assert_eq!(conflict.actual, Some(first.last_position));
     }
 }
