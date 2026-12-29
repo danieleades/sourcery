@@ -1286,28 +1286,30 @@ async fn changing_a_reactors_events_keeps_its_checkpoint() {
         .await
         .unwrap();
     add_item(&repo, "inv1", "old").await;
-    repo.react(RecordingReactor::new(Arc::default()))
+    let reactor = repo
+        .react(RecordingReactor::new(Arc::default()))
         .with_checkpoints(checkpoints.clone(), snapshot::Policy::Always)
         .start()
         .await
-        .unwrap()
-        .stop()
-        .await
         .unwrap();
+    let token = repo.consistency_token().await.unwrap().unwrap();
+    reactor.wait_for(token).await.unwrap();
+    reactor.stop().await.unwrap();
 
     add_item(&repo, "inv1", "new").await;
     repo.inject_event("bin", &id, ItemRemoved, ())
         .await
         .unwrap();
     let seen = Arc::new(Mutex::new(Vec::new()));
-    repo.react(RecordingReactorV2(Arc::clone(&seen)))
+    let reactor = repo
+        .react(RecordingReactorV2(Arc::clone(&seen)))
         .with_checkpoints(checkpoints, snapshot::Policy::Always)
         .start()
         .await
-        .unwrap()
-        .stop()
-        .await
         .unwrap();
+    let token = repo.consistency_token().await.unwrap().unwrap();
+    reactor.wait_for(token).await.unwrap();
+    reactor.stop().await.unwrap();
 
     assert_eq!(*seen.lock().unwrap(), ["new", "removed"]);
 }
