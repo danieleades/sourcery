@@ -8,12 +8,13 @@ use serde::{Deserialize, Serialize};
 use sourcery_core::{
     event::DomainEvent,
     store::{EventFilter, EventStore},
-    subscription::SubscribableStore,
+    subscription::{Delivery, SubscribableStore},
 };
 use sourcery_postgres::Store;
 use sqlx::PgPool;
 use testcontainers::{ContainerAsync, ImageExt, runners::AsyncRunner};
 use testcontainers_modules::postgres::Postgres;
+use tokio_stream::StreamExt;
 use uuid::Uuid;
 
 /// Simple metadata type for tests.
@@ -492,6 +493,48 @@ async fn commit_multiple_events_atomically() {
     assert!(loaded[0].position() < loaded[1].position());
     assert!(loaded[1].position() < loaded[2].position());
     assert_eq!(loaded[2].position(), result.last_position);
+}
+
+#[tokio::test]
+async fn every_event_has_its_own_lasting_id() {
+    let db = TestDb::new().await;
+    let store: Store<Uuid, TestMetadata> = Store::new(db.pool.clone());
+    store.migrate().await.unwrap();
+    let events = NonEmpty::from_vec(vec![test_event("same"), test_event("same")]).unwrap();
+    store
+        .commit_events(
+            "test-aggregate",
+            &Uuid::new_v4(),
+            events,
+            &test_metadata("user1"),
+        )
+        .await
+        .unwrap();
+
+    let filters = [EventFilter::for_event(TestEvent::KIND)];
+    let ids = async || {
+        let events = store.load_events(&filters).await.unwrap();
+        events
+            .iter()
+            .map(|event| event.event_id)
+            .collect::<Vec<_>>()
+    };
+    let first = ids().await;
+    assert_eq!(first.len(), 2);
+    assert_ne!(first[0], first[1]);
+    assert_eq!(first, ids().await);
+
+    // Subscriptions deliver the same IDs.
+    let delivered: Vec<_> = store
+        .subscribe(&filters, None)
+        .filter_map(|item| match item.unwrap() {
+            Delivery::Event(delivery) => Some(delivery.event.event_id),
+            Delivery::Frontier(_) => None,
+        })
+        .take(2)
+        .collect()
+        .await;
+    assert_eq!(first, delivered);
 }
 
 #[tokio::test]

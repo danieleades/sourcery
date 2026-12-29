@@ -57,6 +57,11 @@ pub trait React<E>: Reactor {
     /// Reactions are at-least-once: a crash after the effect but before
     /// checkpoint persistence can redeliver the same event. Implementations
     /// must therefore be idempotent.
+    ///
+    /// [`EventContext::event_id`] is the same on every delivery. Use it to
+    /// remember which events were handled, or as the idempotency key for the
+    /// service you call. If one event can cause several calls, add the name of
+    /// each action to its key.
     fn react(
         &self,
         ctx: EventContext<'_, Self::Id, Self::Metadata>,

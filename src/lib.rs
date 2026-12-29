@@ -25,7 +25,7 @@ pub mod store {
         concurrency::ConcurrencyConflict,
         store::{
             CommitError, Committed, EventFilter, EventStore, NonEmpty, OptimisticCommitError,
-            StoredEvent,
+            StoredEvent, Uuid,
         },
     };
 
