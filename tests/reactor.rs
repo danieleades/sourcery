@@ -141,7 +141,7 @@ async fn add_item(repo: &Repository<inmemory::Store<String, ()>>, id: &str, name
 }
 
 #[tokio::test]
-async fn reactor_processes_historical_events_before_start_returns() {
+async fn caught_up_waits_for_historical_events() {
     let store = inmemory::Store::new();
     let repo = Repository::new(store);
     add_item(&repo, "inv1", "apple").await;
@@ -153,6 +153,7 @@ async fn reactor_processes_historical_events_before_start_returns() {
         .start()
         .await
         .unwrap();
+    reactor.caught_up().await.unwrap();
 
     assert_eq!(
         *seen.lock().expect("seen lock poisoned"),
@@ -212,6 +213,7 @@ async fn reactor_with_checkpoints_resumes_after_persisted_checkpoint() {
         .start()
         .await
         .unwrap();
+    first.caught_up().await.unwrap();
     first.stop().await.unwrap();
 
     add_item(&repo, "inv1", "cherry").await;
@@ -223,6 +225,7 @@ async fn reactor_with_checkpoints_resumes_after_persisted_checkpoint() {
         .start()
         .await
         .unwrap();
+    second.caught_up().await.unwrap();
 
     assert_eq!(
         *first_seen.lock().expect("seen lock poisoned"),
@@ -257,6 +260,7 @@ async fn reactor_with_batched_checkpoints_resumes_from_last_persisted_batch() {
         .start()
         .await
         .unwrap();
+    first.caught_up().await.unwrap();
     first.stop().await.unwrap();
 
     add_item(&repo, "inv1", "date").await;
@@ -268,6 +272,7 @@ async fn reactor_with_batched_checkpoints_resumes_from_last_persisted_batch() {
         .start()
         .await
         .unwrap();
+    second.caught_up().await.unwrap();
 
     assert_eq!(
         *first_seen.lock().expect("seen lock poisoned"),
@@ -358,14 +363,58 @@ async fn reactor_retries_transient_failures_then_succeeds() {
         .start()
         .await
         .unwrap();
+    reactor.caught_up().await.unwrap();
 
-    // `start()` returns only after catch-up, which includes the retries; the
-    // event is recorded exactly once despite the two transient failures.
+    // The event is recorded exactly once despite the two transient failures.
     assert_eq!(
         *seen.lock().expect("seen lock poisoned"),
         vec!["apple".to_string()]
     );
 
+    reactor.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn reactor_that_cannot_catch_up_still_starts() {
+    let repo = Repository::new(inmemory::Store::new());
+    add_item(&repo, "inv1", "apple").await;
+
+    let remaining_failures = Arc::new(Mutex::new(usize::MAX));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let start = || async {
+        let builder = repo
+            .react(FlakyReactor {
+                remaining_failures: Arc::clone(&remaining_failures),
+                seen: Arc::clone(&seen),
+            })
+            .with_retry(quick_retry(None));
+        tokio::time::timeout(Duration::from_secs(5), builder.start())
+            .await
+            .expect("start must not wait for the failing event")
+            .unwrap()
+    };
+
+    // It can be stopped while it's still retrying.
+    let reactor = start().await;
+    let waited = tokio::time::timeout(Duration::from_millis(50), reactor.caught_up()).await;
+    assert!(waited.is_err(), "the event is still failing");
+    tokio::time::timeout(Duration::from_secs(5), reactor.stop())
+        .await
+        .expect("stop must interrupt the retries")
+        .unwrap();
+    assert!(seen.lock().unwrap().is_empty());
+
+    // Giving up on waiting leaves it running, so it can still catch up.
+    let reactor = start().await;
+    let waited = tokio::time::timeout(Duration::from_millis(50), reactor.caught_up()).await;
+    assert!(waited.is_err(), "the event is still failing");
+    assert!(reactor.is_running());
+    *remaining_failures.lock().unwrap() = 0;
+    tokio::time::timeout(Duration::from_secs(5), reactor.caught_up())
+        .await
+        .expect("the event has stopped failing")
+        .unwrap();
+    assert_eq!(*seen.lock().unwrap(), ["apple"]);
     reactor.stop().await.unwrap();
 }
 
@@ -407,17 +456,31 @@ impl React<ItemAdded> for AlwaysFailsReactor {
     }
 }
 
+/// Check that a reactor fails before it catches up, and return the reason.
+async fn failure_during_catch_up(
+    reactor: reactor::Running<u64, inmemory::Error>,
+) -> reactor::Error<inmemory::Error> {
+    let waited = tokio::time::timeout(Duration::from_secs(5), reactor.caught_up())
+        .await
+        .expect("caught_up must notice the failure");
+    assert!(matches!(waited, Err(subscription::WaitError::Stopped)));
+    reactor.stop().await.unwrap_err()
+}
+
 #[tokio::test]
 async fn reactor_fatal_error_surfaces_as_reaction_error() {
     let store = inmemory::Store::new();
     let repo = Repository::new(store);
     add_item(&repo, "inv1", "apple").await;
 
-    // A fatal reaction on a historical event halts catch-up, so `start()`
-    // surfaces the failure directly.
-    let result = repo.react(AlwaysFailsReactor { fatal: true }).start().await;
+    let reactor = repo
+        .react(AlwaysFailsReactor { fatal: true })
+        .start()
+        .await
+        .unwrap();
 
-    assert!(matches!(result, Err(reactor::Error::Reaction(_))));
+    let error = failure_during_catch_up(reactor).await;
+    assert!(matches!(error, reactor::Error::Reaction(_)));
 }
 
 #[tokio::test]
@@ -426,17 +489,15 @@ async fn reactor_exhausting_max_retries_surfaces_as_reaction_error() {
     let repo = Repository::new(store);
     add_item(&repo, "inv1", "apple").await;
 
-    let result = repo
+    let reactor = repo
         .react(AlwaysFailsReactor { fatal: false })
-        .with_retry(RetryPolicy::exponential(
-            Duration::from_millis(1),
-            Duration::from_millis(2),
-            Some(2),
-        ))
+        .with_retry(quick_retry(Some(2)))
         .start()
-        .await;
+        .await
+        .unwrap();
 
-    assert!(matches!(result, Err(reactor::Error::Reaction(_))));
+    let error = failure_during_catch_up(reactor).await;
+    assert!(matches!(error, reactor::Error::Reaction(_)));
 }
 
 /// Issues a command in reaction to an event: mirrors each `ItemAdded` from
@@ -581,8 +642,8 @@ async fn reactor_checkpoint_load_failure_surfaces_as_checkpoint_error() {
         .await;
 
     assert!(
-        matches!(result, Err(reactor::Error::Checkpoint(_))),
-        "a failing checkpoint store should surface as reactor::Error::Checkpoint"
+        matches!(result, Err(reactor::StartError::Checkpoint(_))),
+        "a failing checkpoint store should surface as reactor::StartError::Checkpoint"
     );
 }
 
@@ -653,6 +714,7 @@ async fn reactor_survives_failing_to_save_its_checkpoint() {
         .start()
         .await
         .unwrap();
+    reactor.caught_up().await.unwrap();
     reactor.stop().await.unwrap();
 
     // The failed saves are retried without repeating any reactions.
@@ -669,7 +731,7 @@ async fn reactor_stops_when_checkpoint_retries_run_out() {
     let repo = Repository::new(inmemory::Store::new());
     add_item(&repo, "inv1", "apple").await;
 
-    let result = repo
+    let reactor = repo
         .react(RecordingReactor::new(Arc::new(Mutex::new(Vec::new()))))
         .with_checkpoints(
             FlakyCheckpointStore::new(usize::MAX),
@@ -677,9 +739,11 @@ async fn reactor_stops_when_checkpoint_retries_run_out() {
         )
         .with_retry(quick_retry(Some(2)))
         .start()
-        .await;
+        .await
+        .unwrap();
 
-    assert!(matches!(result, Err(reactor::Error::Checkpoint(_))));
+    let error = failure_during_catch_up(reactor).await;
+    assert!(matches!(error, reactor::Error::Checkpoint(_)));
 }
 
 #[tokio::test]
@@ -806,6 +870,31 @@ async fn stopped_waits_for_the_reactor_to_fail() {
 }
 
 #[tokio::test]
+async fn caught_up_covers_only_events_from_before_the_start() {
+    let repo = Repository::new(inmemory::Store::new());
+
+    // Without any history, there is nothing to wait for.
+    let reactor = repo.react(FussyReactor).start().await.unwrap();
+    tokio::time::timeout(Duration::ZERO, reactor.caught_up())
+        .await
+        .expect("caught_up must return straight away")
+        .unwrap();
+    reactor.stop().await.unwrap();
+
+    add_item(&repo, "inv1", "apple").await;
+    let reactor = repo.react(FussyReactor).start().await.unwrap();
+    reactor.caught_up().await.unwrap();
+
+    // A later failure doesn't change that it caught up.
+    add_item(&repo, "inv1", "sprout").await;
+    tokio::time::timeout(Duration::from_secs(5), reactor.stopped())
+        .await
+        .expect("the reactor has failed");
+    reactor.caught_up().await.unwrap();
+    assert!(reactor.stop().await.is_err());
+}
+
+#[tokio::test]
 async fn stopped_notices_a_panic() {
     let repo = Repository::new(inmemory::Store::new());
     let reactor = repo.react(FussyReactor).start().await.unwrap();
@@ -877,6 +966,7 @@ async fn reactor_events_for_delivers_all_aggregate_events() {
         .start()
         .await
         .unwrap();
+    reactor.caught_up().await.unwrap();
 
     assert_eq!(
         *count.lock().expect("lock"),
@@ -991,6 +1081,7 @@ async fn overlapping_filters_run_and_retry_each_handler_separately() {
         .start()
         .await
         .unwrap();
+    handle.caught_up().await.unwrap();
     handle.stop().await.unwrap();
 
     // The retry repeats only the handler that failed.
@@ -1050,13 +1141,13 @@ async fn reactor_reports_an_event_the_aggregate_does_not_list() {
     .unwrap();
 
     let seen = Arc::new(AtomicUsize::new(0));
-    let error = repo
+    let reactor = repo
         .react(InventoryReactor(Arc::clone(&seen)))
         .start()
         .await
-        .err()
         .unwrap();
 
+    let error = failure_during_catch_up(reactor).await;
     assert!(
         matches!(&error, reactor::Error::Runner(subscription::Error::EventDecode(event::DecodeError::UnknownKind { kind, .. })) if kind == ItemRemoved::KIND),
         "{error}"
@@ -1108,6 +1199,7 @@ async fn redelivered_events_keep_their_id() {
             .start()
             .await
             .unwrap();
+        reactor.caught_up().await.unwrap();
         reactor.stop().await.unwrap();
     }
 
