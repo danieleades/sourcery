@@ -30,7 +30,7 @@ cargo add sourcery --features postgres
 
 ## Minimum Rust Version
 
-This crate requires **Rust 1.92.0** or later (edition 2024).
+This crate requires **Rust 1.94.0** or later (edition 2024).
 
 ## Next
 
