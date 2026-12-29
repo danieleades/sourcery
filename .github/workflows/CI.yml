@@ -69,7 +69,7 @@ jobs:
           toolchain: ${{ env.NIGHTLY_VERSION }}
           components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - uses: actions-rs-plus/clippy-check@9f56799f4aee8dcf331c3d157d853ff332e51245 # v2.8.0
+      - uses: actions-rs-plus/clippy-check@5d8ca47dc0a8ee2b2b9bb17c5a0a6615bc1972b0 # v2.8.1
         with:
           args: --all --all-features --all-targets
 
