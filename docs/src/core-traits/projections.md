@@ -109,7 +109,7 @@ Filters::new()
 | `.event::<E>()` | All events of type `E` across all aggregates |
 | `.event_for::<A, E>(&id)` | Events of type `E` from one aggregate instance |
 | `.events::<Enum>()` | All event kinds in a `ProjectionEvent` enum |
-| `.events_for::<A>(&id)` | All event kinds for one aggregate instance |
+| `.events_for::<A>(&id)` | All event kinds for one aggregate instance. Fails on [events that the aggregate doesn't list](../advanced/event-versioning.md#removing-an-event) |
 
 Filters can overlap. Each `ApplyProjection<E>` implementation receives a matching event once, however many filters for `E` match it. If you register both an event type and an enum containing it, both implementations run, so make sure they don't count the same thing twice.
 

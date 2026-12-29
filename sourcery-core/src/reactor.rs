@@ -257,13 +257,13 @@ where
 
     fn push_projection_event<E>(
         &mut self,
-        filter: impl Fn(&'static str) -> EventFilter<S::Id, S::Position>,
+        filters: impl IntoIterator<Item = EventFilter<S::Id, S::Position>>,
     ) where
         E: ProjectionEvent + Send + Sync + 'static,
         R: React<E>,
     {
         self.routes.add::<E>(
-            E::EVENT_KINDS.iter().map(|kind| filter(kind)),
+            filters,
             Box::new(|reactor, stored, store| {
                 Box::pin(async move {
                     let event =
@@ -290,13 +290,19 @@ where
 
     /// Subscribe to all event kinds supported by a [`ProjectionEvent`] sum
     /// type.
+    ///
+    /// Other kinds of event are skipped, even from the same aggregates.
     #[must_use]
     pub fn events<E>(mut self) -> Self
     where
         E: ProjectionEvent + Send + Sync + 'static,
         R: React<E>,
     {
-        self.push_projection_event::<E>(EventFilter::for_event);
+        self.push_projection_event::<E>(
+            E::EVENT_KINDS
+                .iter()
+                .map(|kind| EventFilter::for_event(*kind)),
+        );
         self
     }
 
@@ -324,6 +330,9 @@ where
 
     /// Subscribe to all events from a specific aggregate instance.
     ///
+    /// An event that the aggregate doesn't list is an error, as it is when
+    /// loading the aggregate.
+    ///
     /// The instance is named by the aggregate's own id type (see
     /// [`event_for`](Self::event_for)).
     #[must_use]
@@ -334,10 +343,10 @@ where
         A::Event: ProjectionEvent + Send + Sync + 'static,
         R: React<A::Event>,
     {
-        let aggregate_id = aggregate_id.to_key();
-        self.push_projection_event::<A::Event>(move |kind| {
-            EventFilter::for_aggregate(kind, A::KIND, aggregate_id.clone())
-        });
+        self.push_projection_event::<A::Event>([EventFilter::for_stream(
+            A::KIND,
+            aggregate_id.to_key(),
+        )]);
         self
     }
 }

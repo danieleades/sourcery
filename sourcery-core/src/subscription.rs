@@ -968,8 +968,6 @@ where
         _stop_rx: &'a mut tokio::sync::oneshot::Receiver<()>,
     ) -> impl Future<Output = Result<RunEventOutcome, Self::Error>> + Send + 'a {
         async move {
-            // Unknown kinds are ignored: filters can intentionally include
-            // wider sets than this projection currently handles.
             for handler in self.routes.handlers_for(event) {
                 apply_handler(handler, &mut self.projection, event, store)?;
             }

@@ -2,15 +2,16 @@
 
 #![cfg(feature = "test-util")]
 
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Duration};
 
 use serde::{Deserialize, Serialize};
 use sourcery::{
     Aggregate, Apply, ApplyProjection, Create, Created, DomainEvent, EventContext, Filters, Handle,
     HandleCreate, Projection, Repository,
-    event::EventKind,
+    event::{self, EventKind},
     projection, snapshot,
     store::{EventStore, inmemory},
+    subscription,
     test::RepositoryTestExt,
 };
 
@@ -344,7 +345,7 @@ impl ApplyProjection<MultiEventCounterEvent> for EnumProjection {
 }
 
 /// Projection using `events_for()` to load from a specific aggregate instance
-#[derive(Debug, Default, Projection)]
+#[derive(Clone, Debug, Default, Projection)]
 #[projection(aggregate = MultiEventCounter)]
 struct EventsForProjection {
     additions: i32,
@@ -748,4 +749,73 @@ async fn overlapping_filters_reach_each_handler_once() {
 
     assert_eq!(projection.opened, [1, 2]);
     assert_eq!(projection.events, [1]);
+}
+
+/// An event that `MultiEventCounter` doesn't list, as if it had been removed.
+#[derive(Clone, Serialize, Deserialize, DomainEvent)]
+#[event(kind = "value-doubled")]
+struct ValueDoubled;
+
+#[tokio::test]
+async fn events_for_reports_an_event_the_aggregate_does_not_list() {
+    let repo = Repository::new(inmemory::Store::<String, ()>::new());
+    let id = "c1".to_string();
+    repo.seed_events::<MultiEventCounter>(&id, vec![ValueAdded { amount: 1 }.into()])
+        .await
+        .unwrap();
+    repo.inject_event(MultiEventCounter::KIND, &id, ValueDoubled, ())
+        .await
+        .unwrap();
+
+    let error = repo
+        .load_projection::<EventsForProjection>(&id)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&error, projection::Error::EventDecode(event::DecodeError::UnknownKind { kind, .. }) if kind == ValueDoubled::KIND),
+        "{error}"
+    );
+
+    // Another aggregate isn't affected.
+    let other = repo
+        .load_projection::<EventsForProjection>(&"c2".to_string())
+        .await
+        .unwrap();
+    assert_eq!(other.additions, 0);
+
+    // `events()` only asks for the kinds that the enum lists.
+    let all = repo.load_projection::<EnumProjection>(&()).await.unwrap();
+    assert_eq!(all.additions, 1);
+}
+
+#[tokio::test]
+async fn unlisted_event_stops_a_running_subscription() {
+    let repo = Repository::new(inmemory::Store::<String, ()>::new());
+    let id = "c1".to_string();
+    repo.seed_events::<MultiEventCounter>(&id, vec![ValueAdded { amount: 1 }.into()])
+        .await
+        .unwrap();
+    let subscription = repo
+        .subscribe::<EventsForProjection>(id.clone())
+        .start()
+        .await
+        .unwrap();
+
+    repo.inject_event(MultiEventCounter::KIND, &id, ValueDoubled, ())
+        .await
+        .unwrap();
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while subscription.is_running() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the subscription should stop by itself");
+    assert_eq!(subscription.current().additions, 1);
+    let error = subscription.stop().await.unwrap_err();
+    assert!(
+        matches!(&error, subscription::Error::EventDecode(event::DecodeError::UnknownKind { kind, .. }) if kind == ValueDoubled::KIND),
+        "{error}"
+    );
 }

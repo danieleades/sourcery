@@ -15,12 +15,14 @@ use std::{
 use serde::{Deserialize, Serialize};
 use sourcery::{
     Aggregate, Apply, Create, Created, DomainEvent, EventContext, Handle, HandleCreate, React,
-    ReactError, ReactFilters, Reactor, Repository, reactor,
+    ReactError, ReactFilters, Reactor, Repository, event, reactor,
     reactor::RetryPolicy,
     repository::CommandError,
     snapshot,
     snapshot::{Snapshot, SnapshotStore},
     store::inmemory,
+    subscription,
+    test::RepositoryTestExt,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -933,4 +935,72 @@ async fn overlapping_filters_run_and_retry_each_handler_separately() {
 
     // The retry repeats only the handler that failed.
     assert_eq!(*seen.lock().unwrap(), ["event", "enum", "enum"]);
+}
+
+/// An event that `Inventory` doesn't list, as if it had been removed.
+#[derive(Clone, Serialize, Deserialize, DomainEvent)]
+#[event(kind = "item-removed")]
+struct ItemRemoved;
+
+/// Counts all of one inventory's events.
+struct InventoryReactor(Arc<AtomicUsize>);
+
+impl Reactor for InventoryReactor {
+    type Id = String;
+    type Metadata = ();
+
+    const KIND: &'static str = "inventory-reactor";
+
+    fn filters<S>(&self) -> ReactFilters<S, Self>
+    where
+        S: sourcery::store::EventStore<Id = String, Metadata = ()>,
+    {
+        ReactFilters::new().events_for::<Inventory>(&"inv1".to_string())
+    }
+}
+
+impl React<InventoryEvent> for InventoryReactor {
+    fn react(
+        &self,
+        _ctx: EventContext<'_, String, ()>,
+        _event: &InventoryEvent,
+    ) -> impl Future<Output = Result<(), ReactError>> + Send {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        std::future::ready(Ok(()))
+    }
+}
+
+#[tokio::test]
+async fn reactor_reports_an_event_the_aggregate_does_not_list() {
+    let repo = Repository::new(inmemory::Store::new());
+    add_item(&repo, "inv1", "apple").await;
+    repo.inject_event(Inventory::KIND, &"inv1".to_string(), ItemRemoved, ())
+        .await
+        .unwrap();
+    repo.seed_events::<Inventory>(
+        &"inv1".to_string(),
+        vec![
+            ItemAdded {
+                name: "pear".to_string(),
+            }
+            .into(),
+        ],
+    )
+    .await
+    .unwrap();
+
+    let seen = Arc::new(AtomicUsize::new(0));
+    let error = repo
+        .react(InventoryReactor(Arc::clone(&seen)))
+        .start()
+        .await
+        .err()
+        .unwrap();
+
+    assert!(
+        matches!(&error, reactor::Error::Runner(subscription::Error::EventDecode(event::DecodeError::UnknownKind { kind, .. })) if kind == ItemRemoved::KIND),
+        "{error}"
+    );
+    // It stops at the unlisted event, rather than moving past it.
+    assert_eq!(seen.load(Ordering::SeqCst), 1);
 }
