@@ -25,6 +25,7 @@ while let Some(dashboard) = updates.next().await {
 
 The instance ID argument matches the projection's `InstanceId` type. For singleton projections (`InstanceId = ()`), pass `()`.
 `start()` returns only after catch-up completes.
+The projection must be `Clone`. It needs `Serialize` and `DeserializeOwned` only if you call `with_snapshots`.
 
 ## How Subscriptions Work
 
