@@ -23,7 +23,7 @@ futures-core = { version = "0.3", default-features = false }
 nonempty = "0.12"
 serde = { version = "1", default-features = false, features = ["derive", "std"] }
 serde_json = { version = "1", default-features = false, features = ["std"] }
-sqlx = { version = "0.8.3", default-features = false, features = ["json", "postgres", "runtime-tokio-rustls", "uuid"] }
+sqlx = { version = "0.9.0", default-features = false, features = ["json", "postgres", "runtime-tokio-rustls", "uuid"] }
 thiserror = { version = "2", default-features = false, features = ["std"] }
 tokio = { version = "1", default-features = false, features = ["macros", "rt", "sync", "time"] }
 tracing = { version = "0.1", default-features = false, features = ["attributes", "std"] }
