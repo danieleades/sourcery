@@ -35,6 +35,7 @@
 - [Custom Metadata](advanced/custom-metadata.md)
 - [Subscriptions](advanced/subscriptions.md)
 - [Reactors](advanced/reactors.md)
+- [Running on PostgreSQL](advanced/postgres.md)
 - [Custom Stores](advanced/custom-stores.md)
 
 # Testing

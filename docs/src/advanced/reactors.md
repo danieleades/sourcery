@@ -71,4 +71,4 @@ Your application carries on when a reactor stops, so [watch for it](subscription
 
 ## Next
 
-[Custom Stores](custom-stores.md) — Implementing your own persistence layer
+[Running on PostgreSQL](postgres.md) — What can hold up subscriptions, and how to restore a backup
