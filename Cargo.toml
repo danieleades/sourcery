@@ -44,7 +44,8 @@ postgres = ["dep:sourcery-postgres"]
 
 [dependencies]
 sourcery-core = { path = "sourcery-core", version = "0.2" }
-sourcery-macros = { path = "sourcery-macros", version = "0.2" }
+# Exact, because the code that the macros generate must match this crate.
+sourcery-macros = { path = "sourcery-macros", version = "=0.2.0" }
 sourcery-postgres = { path = "sourcery-postgres", version = "0.2", optional = true }
 
 [dev-dependencies]
