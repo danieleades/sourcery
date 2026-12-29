@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use sourcery_core::{
     event::DomainEvent,
     store::{EventFilter, EventStore},
+    subscription::SubscribableStore,
 };
 use sourcery_postgres::Store;
 use sqlx::PgPool;
@@ -370,6 +371,92 @@ async fn load_events_with_after_position_filter() {
     assert_eq!(events.len(), 1);
 }
 
+/// An event of another kind, in the same stream as [`TestEvent`].
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct OtherEvent;
+
+impl DomainEvent for OtherEvent {
+    const KIND: &'static str = "other-event";
+}
+
+#[tokio::test]
+async fn stream_filter_loads_every_kind_from_one_stream() {
+    let db = TestDb::new().await;
+    let store: Store<Uuid, TestMetadata> = Store::new(db.pool.clone());
+    store.migrate().await.unwrap();
+
+    let (id, other_id) = (Uuid::new_v4(), Uuid::new_v4());
+    let metadata = test_metadata("user1");
+
+    let first = store
+        .commit_events(
+            "test.aggregate",
+            &id,
+            NonEmpty::singleton(test_event("a")),
+            &metadata,
+        )
+        .await
+        .unwrap();
+    let last = store
+        .commit_events(
+            "test.aggregate",
+            &id,
+            NonEmpty::singleton(OtherEvent),
+            &metadata,
+        )
+        .await
+        .unwrap();
+    // Another aggregate, and another kind of aggregate with the same ID.
+    store
+        .commit_events(
+            "test.aggregate",
+            &other_id,
+            NonEmpty::singleton(OtherEvent),
+            &metadata,
+        )
+        .await
+        .unwrap();
+    store
+        .commit_events(
+            "test.other",
+            &id,
+            NonEmpty::singleton(OtherEvent),
+            &metadata,
+        )
+        .await
+        .unwrap();
+
+    let filter = EventFilter::for_stream("test.aggregate", id);
+    let expected = [first.last_position, last.last_position];
+
+    let loaded = store
+        .load_events(std::slice::from_ref(&filter))
+        .await
+        .unwrap();
+    let positions: Vec<_> = loaded.iter().map(|event| event.position).collect();
+    assert_eq!(positions, expected);
+
+    // Subscriptions and projections build their queries separately.
+    let loaded = store
+        .load_checkpointed(std::slice::from_ref(&filter), None)
+        .await
+        .unwrap();
+    let positions: Vec<_> = loaded
+        .settled
+        .iter()
+        .map(|settled| settled.event.position)
+        .chain(loaded.unsettled.iter().map(|event| event.position))
+        .collect();
+    assert_eq!(positions, expected);
+
+    let loaded = store
+        .load_events(&[filter.after(first.last_position)])
+        .await
+        .unwrap();
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].kind, OtherEvent::KIND);
+}
+
 #[tokio::test]
 async fn commit_multiple_events_atomically() {
     let db = TestDb::new().await;
@@ -442,7 +529,7 @@ async fn events_are_ordered_by_position() {
 
     // Load all events (across both streams)
     let filters = vec![EventFilter {
-        event_kind: "test-event".to_string(),
+        event_kind: Some("test-event".to_string()),
         aggregate_kind: Some("test.aggregate".to_string()),
         aggregate_id: None,
         after_position: None,

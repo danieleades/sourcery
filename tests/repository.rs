@@ -13,7 +13,8 @@ use serde_json::Value as JsonValue;
 use sourcery::{
     Aggregate, Apply, ApplyProjection, Create, Created, DomainEvent, EventContext, Handle,
     HandleCreate, Projection, Repository, StorageKey,
-    event::EventKind,
+    event::{self, EventKind},
+    projection,
     repository::CommandError,
     snapshot,
     snapshot::{Snapshot, SnapshotStore, inmemory::Store as InMemorySnapshotStore},
@@ -38,7 +39,7 @@ impl sourcery::DomainEvent for ValueAdded {
     const KIND: &'static str = "value-added";
 }
 
-#[derive(Default, Clone, Serialize, Deserialize, Aggregate)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize, Aggregate)]
 #[aggregate(
     id = String,
     error = String,
@@ -1189,4 +1190,103 @@ async fn seed_events_accepts_the_aggregates_own_id_type() {
 
     let product: Product = repo.load(&id).await.unwrap().expect("product exists");
     assert_eq!(product.name, "Widget");
+}
+
+// ============================================================================
+// Events the aggregate doesn't list
+// ============================================================================
+
+/// An event that `Counter` doesn't list, as if it had been removed.
+#[derive(Clone, Serialize, Deserialize, DomainEvent)]
+#[event(kind = "value-doubled")]
+struct ValueDoubled;
+
+type CounterRepository = Repository<inmemory::Store<String, ()>>;
+
+async fn add_unlisted_event<M: Sync>(
+    repo: &Repository<inmemory::Store<String, ()>, M>,
+    id: &String,
+) {
+    repo.inject_event(Counter::KIND, id, ValueDoubled, ())
+        .await
+        .unwrap();
+}
+
+fn is_unknown_kind<E: std::error::Error>(error: &projection::Error<E>) -> bool {
+    matches!(
+        error,
+        projection::Error::EventDecode(event::DecodeError::UnknownKind { kind, .. }) if kind == ValueDoubled::KIND
+    )
+}
+
+#[tokio::test]
+async fn command_reports_an_unlisted_event_instead_of_a_conflict() {
+    let repo: CounterRepository = Repository::new(inmemory::Store::new());
+    let id = "c1".to_string();
+    repo.seed_events::<Counter>(&id, vec![ValueAdded { amount: 1 }.into()])
+        .await
+        .unwrap();
+    add_unlisted_event(&repo, &id).await;
+
+    let error = repo
+        .update_with_retry::<Counter, AddValue>(&id, &AddValue { amount: 1 }, &(), 3)
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(&error, CommandError::Projection(error) if is_unknown_kind(error)),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn load_reports_an_unlisted_event_followed_by_listed_ones() {
+    let repo: CounterRepository = Repository::new(inmemory::Store::new());
+    let id = "c1".to_string();
+    repo.seed_events::<Counter>(&id, vec![ValueAdded { amount: 1 }.into()])
+        .await
+        .unwrap();
+    add_unlisted_event(&repo, &id).await;
+    repo.seed_events::<Counter>(&id, vec![ValueAdded { amount: 2 }.into()])
+        .await
+        .unwrap();
+
+    let error = repo.load::<Counter>(&id).await.unwrap_err();
+
+    assert!(is_unknown_kind(&error), "{error}");
+}
+
+#[tokio::test]
+async fn stream_with_only_an_unlisted_event_is_not_treated_as_missing() {
+    let repo: CounterRepository = Repository::new(inmemory::Store::new());
+    let id = "c1".to_string();
+    add_unlisted_event(&repo, &id).await;
+
+    let error = repo.load::<Counter>(&id).await.unwrap_err();
+    assert!(is_unknown_kind(&error), "{error}");
+
+    let error = repo
+        .upsert::<Counter, AddValue>(&id, &AddValue { amount: 1 }, &())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&error, CommandError::Projection(error) if is_unknown_kind(error)),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn unlisted_event_after_a_snapshot_is_reported() {
+    let snapshots = InMemorySnapshotStore::<u64>::new();
+    let repo = Repository::new(inmemory::Store::<String, ()>::new())
+        .with_snapshots(snapshots, snapshot::Policy::Always);
+    let id = "c1".to_string();
+    repo.create::<Counter, AddValue>(&id, &AddValue { amount: 1 }, &())
+        .await
+        .unwrap();
+    add_unlisted_event(&repo, &id).await;
+
+    let error = repo.load::<Counter>(&id).await.unwrap_err();
+
+    assert!(is_unknown_kind(&error), "{error}");
 }

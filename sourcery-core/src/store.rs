@@ -86,7 +86,8 @@ impl<Id, Pos: Clone, Data, M> StoredEvent<Id, Pos, Data, M> {
 /// Filter describing which events should be loaded from the store.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EventFilter<Id, Pos = ()> {
-    pub event_kind: String,
+    /// Only load events of this kind, or of any kind if `None`.
+    pub event_kind: Option<String>,
     pub aggregate_kind: Option<String>,
     pub aggregate_id: Option<Id>,
     /// Only load events with position strictly greater than this value.
@@ -99,7 +100,7 @@ impl<Id, Pos> EventFilter<Id, Pos> {
     #[must_use]
     pub fn for_event(kind: impl Into<String>) -> Self {
         Self {
-            event_kind: kind.into(),
+            event_kind: Some(kind.into()),
             aggregate_kind: None,
             aggregate_id: None,
             after_position: None,
@@ -114,7 +115,22 @@ impl<Id, Pos> EventFilter<Id, Pos> {
         aggregate_id: impl Into<Id>,
     ) -> Self {
         Self {
-            event_kind: event_kind.into(),
+            event_kind: Some(event_kind.into()),
+            aggregate_kind: Some(aggregate_kind.into()),
+            aggregate_id: Some(aggregate_id.into()),
+            after_position: None,
+        }
+    }
+
+    /// Load every event of a single aggregate instance, whatever its kind.
+    ///
+    /// The last one's position is the version of the stream. That isn't so when
+    /// filtering by kind, as the stream might end with an event of another
+    /// kind.
+    #[must_use]
+    pub fn for_stream(aggregate_kind: impl Into<String>, aggregate_id: impl Into<Id>) -> Self {
+        Self {
+            event_kind: None,
             aggregate_kind: Some(aggregate_kind.into()),
             aggregate_id: Some(aggregate_id.into()),
             after_position: None,
@@ -141,7 +157,9 @@ impl<Id, Pos> EventFilter<Id, Pos> {
     where
         Id: PartialEq,
     {
-        self.event_kind == event.kind
+        self.event_kind
+            .as_ref()
+            .is_none_or(|kind| *kind == event.kind)
             && self
                 .aggregate_kind
                 .as_ref()
@@ -346,9 +364,12 @@ pub trait EventStore: Send + Sync {
 
     /// Load events matching the specified filters.
     ///
-    /// Each filter describes an event kind and optional aggregate identity:
+    /// Each filter describes an event kind, an aggregate identity, or both:
     /// - [`EventFilter::for_event`] loads every event of the given kind
-    /// - [`EventFilter::for_aggregate`] narrows to a single aggregate instance
+    /// - [`EventFilter::for_aggregate`] loads those of a single aggregate
+    ///   instance
+    /// - [`EventFilter::for_stream`] loads every event of an aggregate
+    ///   instance, whatever its kind
     ///
     /// The store optimises based on its storage model and returns events
     /// merged by position (if positions are available).
@@ -397,7 +418,7 @@ mod tests {
     #[test]
     fn event_filter_for_event_is_unrestricted() {
         let filter: EventFilter<String> = EventFilter::for_event("my-event");
-        assert_eq!(filter.event_kind, "my-event");
+        assert_eq!(filter.event_kind.as_deref(), Some("my-event"));
         assert_eq!(filter.aggregate_kind, None);
         assert_eq!(filter.aggregate_id, None);
         assert_eq!(filter.after_position, None);
@@ -407,7 +428,16 @@ mod tests {
     fn event_filter_for_aggregate_is_restricted() {
         let filter: EventFilter<String> =
             EventFilter::for_aggregate("my-event", "my-aggregate", "123");
-        assert_eq!(filter.event_kind, "my-event");
+        assert_eq!(filter.event_kind.as_deref(), Some("my-event"));
+        assert_eq!(filter.aggregate_kind.as_deref(), Some("my-aggregate"));
+        assert_eq!(filter.aggregate_id.as_deref(), Some("123"));
+        assert_eq!(filter.after_position, None);
+    }
+
+    #[test]
+    fn event_filter_for_stream_accepts_any_kind() {
+        let filter: EventFilter<String> = EventFilter::for_stream("my-aggregate", "123");
+        assert_eq!(filter.event_kind, None);
         assert_eq!(filter.aggregate_kind.as_deref(), Some("my-aggregate"));
         assert_eq!(filter.aggregate_id.as_deref(), Some("123"));
         assert_eq!(filter.after_position, None);

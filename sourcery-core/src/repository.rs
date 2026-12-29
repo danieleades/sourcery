@@ -130,29 +130,6 @@ struct LoadedAggregate<A, Pos> {
     events_since_snapshot: u64,
 }
 
-/// Build aggregate-scoped filters for every event kind in `E`.
-fn aggregate_event_filters<S, E>(
-    aggregate_kind: &str,
-    aggregate_id: &S::Id,
-    after: Option<&S::Position>,
-) -> Vec<EventFilter<S::Id, S::Position>>
-where
-    S: EventStore,
-    E: ProjectionEvent,
-{
-    E::EVENT_KINDS
-        .iter()
-        .map(|kind| {
-            let mut filter =
-                EventFilter::for_aggregate(*kind, aggregate_kind, aggregate_id.clone());
-            if let Some(position) = after {
-                filter = filter.after(position.clone());
-            }
-            filter
-        })
-        .collect()
-}
-
 /// Replay stored events into an existing aggregate state value.
 fn apply_stored_events<A, S>(
     aggregate: &mut A,
@@ -533,7 +510,8 @@ where
     /// # Errors
     ///
     /// Returns [`projection::Error`] if the store fails to load events or if an
-    /// event cannot be decoded into the aggregate's event sum type.
+    /// event cannot be decoded into the aggregate's event sum type. That
+    /// includes events which the aggregate doesn't list.
     pub async fn load<A>(&self, id: &A::Id) -> Result<Option<A>, LoadError<S>>
     where
         A: Aggregate + Send,
@@ -560,15 +538,17 @@ where
     {
         let snapshot = self.snapshots.load(id).await;
 
-        let filters = aggregate_event_filters::<S, A::Event>(
-            A::KIND,
-            id,
-            snapshot.as_ref().map(|snapshot| &snapshot.position),
-        );
+        // Load every kind of event, not only those that the aggregate lists.
+        // Skipping one could give the wrong state, or the wrong version, which
+        // would make every commit conflict.
+        let mut filter = EventFilter::for_stream(A::KIND, id.clone());
+        if let Some(snapshot) = &snapshot {
+            filter = filter.after(snapshot.position.clone());
+        }
 
         let events = self
             .store
-            .load_events(&filters)
+            .load_events(&[filter])
             .await
             .map_err(projection::Error::Store)?;
 

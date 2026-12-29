@@ -454,7 +454,7 @@ where
     matched.into_values().collect()
 }
 
-/// Whether `event` satisfies `filter`: the event kind must match, any present
+/// Whether `event` satisfies `filter`: any present event kind and
 /// aggregate scope must match, and the position must be past `after_position`.
 ///
 /// Mirrors the per-filter `WHERE` clause built by the Postgres store, so both
