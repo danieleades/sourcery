@@ -1,6 +1,6 @@
 # Custom Stores
 
-The `inmemory::Store` is useful for testing, but production systems need durable storage. This guide walks through implementing `event::Store` for your database.
+Sourcery includes an in-memory store for testing and a [PostgreSQL store](../core-traits/stores.md#built-in-postgresql) for production. This guide walks through implementing `event::Store` for another database. The examples use SQL, and leave out what a store needs for [subscriptions](subscriptions.md#the-subscriptionstore-trait).
 
 ## The `event::Store` Trait
 

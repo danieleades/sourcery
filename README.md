@@ -17,8 +17,10 @@ Building blocks for pragmatic event-sourced systems in Rust.
 - **Metadata-aware projections** – projections receive aggregate IDs, events, and metadata
   via `ApplyProjection`, enabling cross-aggregate correlation using causation, timestamps,
   or custom metadata.
-- **Store agnostic** – ships with an in-memory store for demos/tests; implement the
-  `event::Store` trait to plug in your own persistence.
+- **Subscriptions and reactors** – keep read models up to date as events are saved, and act
+  on events to call other services or coordinate aggregates.
+- **PostgreSQL included** – with an in-memory store for demos/tests; implement the
+  `event::Store` trait to plug in another database.
 
 ## Quick Look
 
@@ -57,8 +59,9 @@ impl Handle<DepositFunds> for Account {
 |---------|-------------|
 | **[Aggregates](https://danieleades.github.io/sourcery/core-traits/aggregate.html)** | Rebuild state from events and validate commands via `Apply<E>`, `Handle<C>`, and `HandleCreate<C>`. |
 | **[Projections](https://danieleades.github.io/sourcery/core-traits/projections.html)** | Read models that replay events via `ApplyProjection<E>`, potentially across multiple aggregates. |
+| **[Reactors](https://danieleades.github.io/sourcery/advanced/reactors.html)** | Act on saved events via `React<E>`, for example to call a service or send a command to another aggregate. |
 | **[Repository](https://danieleades.github.io/sourcery/concepts/architecture.html)** | Orchestrates loading, command execution, and persistence in a single transaction. |
-| **[event::Store](https://danieleades.github.io/sourcery/core-traits/stores.html)** | Trait defining the persistence boundary—implement for Postgres, `DynamoDB`, S3, etc. |
+| **[event::Store](https://danieleades.github.io/sourcery/core-traits/stores.html)** | Trait defining the persistence boundary. Implemented for Postgres; implement it yourself for other databases. |
 
 ## Documentation
 
@@ -74,6 +77,7 @@ impl Handle<DepositFunds> for Account {
 | [`inventory_report`](examples/inventory_report.rs) | Cross-aggregate projection |
 | [`subscription_billing`](examples/subscription_billing.rs) | Real-world billing domain |
 | [`read_your_writes`](examples/read_your_writes.rs) | Consistency tokens for live read models |
+| [`coordination`](examples/coordination.rs) | Calling a service, and coordinating two aggregates |
 | [`reactor_failure`](examples/reactor_failure.rs) | Shutting down when a reactor fails |
 | [`versioned_events`](examples/versioned_events.rs) | Schema migration via serde |
 | [`optimistic_concurrency`](examples/optimistic_concurrency.rs) | Conflict detection and retry |

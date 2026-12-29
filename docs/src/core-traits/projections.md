@@ -1,6 +1,6 @@
 # Projections
 
-Projections are read models built by replaying events. They are query-oriented and eventually consistent.
+Projections are read models built by replaying events. They are designed for queries. `load_projection` includes every event saved so far, while a [subscription](../advanced/subscriptions.md) may be slightly behind.
 
 ## Recommended Default Path
 
@@ -172,8 +172,8 @@ Projections support snapshots for faster loading. See [Snapshots — Projection 
 | State source | Own events only | Any events |
 | Receives IDs | No (in envelope) | Yes (in `EventContext`) |
 | Receives metadata | No | Yes (in `EventContext`) |
-| Consistency | Strong | Eventual |
-| Mutability | Via commands only | Rebuilt on demand |
+| Consistency | Strong | Strong when loaded, eventual in a subscription |
+| Changed by | Commands | Events |
 
 ## Next
 

@@ -151,25 +151,35 @@ impl ApplyProjection<PaymentReceived> for Dashboard { /* ... */ }
 impl ApplyProjection<ShipmentDispatched> for Dashboard { /* ... */ }
 ```
 
-## Minimal Infrastructure
+## Synchronous Command Handlers
 
-**Decision**: No outbox, no scheduler, no event streaming, no saga orchestrator.
+**Decision**: `Handle<C>` and `HandleCreate<C>` are ordinary functions, not async ones, and aren't given any services.
 
 **Why**:
-- Event sourcing is the foundation; infrastructure varies by use case
-- Message brokers differ (Kafka, RabbitMQ, NATS, none)
-- Database choices affect outbox patterns
-- Keeps dependencies minimal
-- May be added later.
+- The result depends only on the aggregate's state and the command, so it's easy to test
+- A handler can run again after a conflict, which would repeat any side effect
 
-**What we do provide**:
-- Core traits for aggregates and projections
-- Repository for command execution
-- In-memory store for testing
-- Test framework for aggregate testing
+**Trade-off**: You [call services yourself](../core-traits/commands.md#calling-a-service), before running the command.
 
-**What you add**:
-- Production event store
-- Outbox pattern (if needed)
-- Process managers / sagas
-- Event publishing to message broker
+## One Aggregate per Command
+
+**Decision**: A command saves events to one aggregate. There is no transaction across several.
+
+**Why**:
+- Each aggregate protects its own rules, so commands on different aggregates don't conflict
+- Stores only need to save one stream at a time, which makes them simpler to write
+
+**Trade-off**: A change that affects several aggregates happens in steps, [coordinated by a reactor](../advanced/reactors.md#coordinating-two-aggregates).
+
+## Focused Infrastructure
+
+**Decision**: Sourcery covers everything between a command and its effects: saving events, keeping read models up to date, and reacting to events. It doesn't connect to other systems or run work at a set time.
+
+**Why**:
+- Saving events and following them reliably depend on each other, and are easy to get wrong
+- Message brokers and schedulers differ between applications
+
+**What you might add**:
+- **Publishing to a message broker.** Do it from a [reactor](../advanced/reactors.md). You don't need a separate outbox table, because the events are already saved and the reactor's checkpoint records how far it got.
+- **Timed work**, such as cancelling an order that isn't paid within a day. Use your own scheduler to send the command.
+- **A store for another database.** See [Custom Stores](../advanced/custom-stores.md).

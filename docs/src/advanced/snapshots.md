@@ -128,7 +128,7 @@ let subscription = repo
 
 ## Implementing a Custom Store
 
-For production, implement `snapshot::Store` with your database. See [Custom Stores](custom-stores.md) for a complete guide.
+For PostgreSQL, use `snapshot::postgres::Store`. For another database, implement `snapshot::Store` yourself. See [Custom Stores](custom-stores.md) for a complete guide.
 
 ## Snapshot Invalidation
 

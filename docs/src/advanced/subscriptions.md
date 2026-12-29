@@ -64,7 +64,7 @@ while let Some(projection) = updates.next().await {
 }
 ```
 
-The stream yields states, not events. If several events arrive before the consumer polls again, it sees only the newest state, so a slow consumer never delays the subscription. To act on every event, use a reactor instead. The stream ends when the subscription stops or fails.
+The stream yields states, not events. If several events arrive before the consumer polls again, it sees only the newest state, so a slow consumer never delays the subscription. To act on every event, use a [reactor](reactors.md) instead. The stream ends when the subscription stops or fails.
 
 For a one-off read, such as a guard check, call `current()` instead. It composes with `wait_for` (see [Read-Your-Writes](#read-your-writes-consistency)):
 
@@ -206,4 +206,4 @@ See [`examples/read_your_writes.rs`](https://github.com/danieleades/sourcery/blo
 
 ## Next
 
-[Custom Stores](custom-stores.md) — Implementing your own persistence layer
+[Reactors](reactors.md) — Acting on events, and coordinating aggregates

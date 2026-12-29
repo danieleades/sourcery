@@ -23,17 +23,19 @@ Works for:
 
 ## Strategy 2: Explicit Versioning
 
-Keep old event types, migrate at deserialisation:
+Keep the old type under its original `KIND`, and give the new type a new one:
 
 ```rust,ignore
 // Original event (still in storage)
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, DomainEvent)]
+#[event(kind = "user.registered")]
 pub struct UserRegisteredV1 {
     pub email: String,
 }
 
 // Current event
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, DomainEvent)]
+#[event(kind = "user.registered.v2")]
 pub struct UserRegistered {
     pub email: String,
     pub marketing_consent: bool,
@@ -48,6 +50,18 @@ impl From<UserRegisteredV1> for UserRegistered {
     }
 }
 ```
+
+List both in the aggregate's `events(...)`, and convert the old one where it is applied:
+
+```rust,ignore
+impl Apply<UserRegisteredV1> for User {
+    fn apply(&mut self, event: &UserRegisteredV1) {
+        self.apply(&UserRegistered::from(event.clone()));
+    }
+}
+```
+
+Projections and reactors that use the event need to handle both types too.
 
 ## Strategy 3: Using serde-evolve
 

@@ -17,15 +17,17 @@ It adds complexity, so consider simpler approaches for CRUD-heavy applications w
 
 | Included | Not Included |
 |----------|--------------|
-| Core traits for aggregates, events, projections | Command bus / message broker |
-| Derive macros to reduce boilerplate | Outbox pattern |
-| Repository for command execution | Snapshot scheduler |
-| Push-based subscriptions for live projections | |
-| In-memory store for testing | |
-| PostgreSQL store (optional) | |
-| Test framework (given-when-then) | |
+| Traits and derive macros for aggregates, events and projections | Command bus |
+| Repository for running commands, with conflict detection | Message broker, or a connector for one |
+| [Subscriptions](advanced/subscriptions.md) that keep read models up to date | Scheduler for timed work |
+| [Reactors](advanced/reactors.md) that act on events and coordinate aggregates | |
+| [Snapshots](advanced/snapshots.md) for faster loading | |
+| PostgreSQL store (optional), and an in-memory store for testing | Stores for other databases |
+| [Test framework](testing/test-framework.md) (given-when-then) | |
 
 The crate is intentionally minimal. You wire the repository into whichever pipeline you prefer—whether that's a web framework, actor system, or CLI tool.
+
+If you're choosing between libraries, see [How Sourcery Compares](reference/comparison.md).
 
 ## A Taste of the API
 

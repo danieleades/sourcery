@@ -68,7 +68,7 @@ let summary = repository
 
 ## Eventual Consistency
 
-With CQRS, read models may not immediately reflect the latest write. This is fine for most UIs—users expect slight delays. For operations requiring strong consistency, read from the aggregate itself (via `repo.load()`).
+With CQRS, read models may not immediately reflect the latest write. In this crate, that applies to read models kept by a [subscription](../advanced/subscriptions.md). This is fine for most UIs—users expect slight delays. When it isn't, [wait for the write](../advanced/subscriptions.md#read-your-writes-consistency), or use `load` or `load_projection`, which always include every event saved so far.
 
 ## Next
 

@@ -30,6 +30,19 @@ let store: inmemory::Store<String, MyMetadata> = inmemory::Store::new();
 
 The in-memory store uses `serde_json` and supports globally ordered positions.
 
+## Built-in: PostgreSQL
+
+For production, with the `postgres` feature:
+
+```rust,ignore
+use sourcery::event::postgres;
+
+let store: postgres::Store<String, MyMetadata> = postgres::Store::new(pool);
+store.migrate().await?;
+```
+
+`pool` is a `sqlx::PgPool`. `migrate` creates the tables if they don't exist. It needs PostgreSQL 13 or later.
+
 ## Committing Events
 
 ```rust,ignore
