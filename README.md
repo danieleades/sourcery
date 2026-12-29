@@ -94,7 +94,7 @@ Pre-1.0. APIs will evolve as real-world usage grows. Feedback and contributions 
 
 ## Licensing
 
-Sourcery is open source under the **GNU Affero General Public License v3.0**. A commercial licence (free for most organisations) is available for proprietary use — see [LICENSING.md](LICENSING.md).
+Sourcery is free for most users, including in closed-source software. You can use it under the **AGPL v3.0**, or under a **commercial licence** that is free for individuals and organisations with revenue under $10M. There's nothing to sign or register. See [LICENSING.md](LICENSING.md).
 
 ---
 
