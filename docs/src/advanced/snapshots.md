@@ -71,17 +71,25 @@ Pass a snapshot store to `load_projection_with_snapshot`:
 
 ```rust,ignore
 #[derive(Default, Serialize, Deserialize, sourcery::Projection)]
-#[projection(kind = "loyalty.summary")]
+#[projection(kind = "loyalty.summary", events(PointsEarned))]
 struct LoyaltySummary {
     total_earned: u64,
 }
 
-// (Projection impl defines filters and associated types)
+impl ApplyProjection<PointsEarned> for LoyaltySummary {
+    fn apply_projection(
+        &mut self,
+        _ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
+        event: &PointsEarned,
+    ) {
+        self.total_earned += event.points;
+    }
+}
 
-let snapshots = inmemory::Store::new();
+let snapshots = snapshot::inmemory::Store::new();
 
 let summary: LoyaltySummary = repo
-    .load_projection_with_snapshot::<LoyaltySummary, _>(&instance_id, &snapshots, snapshot::Policy::Every(100))
+    .load_projection_with_snapshot::<LoyaltySummary, _>(&(), &snapshots, snapshot::Policy::Every(100))
     .await?;
 ```
 

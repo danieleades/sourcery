@@ -30,7 +30,7 @@ The crate is intentionally minimal. You wire the repository into whichever pipel
 ## A Taste of the API
 
 ```rust,ignore
-#[derive(Aggregate)]
+#[derive(Default, Aggregate)]
 #[aggregate(id = String, events(FundsDeposited, FundsWithdrawn))]
 pub struct Account {
     balance: i64,
