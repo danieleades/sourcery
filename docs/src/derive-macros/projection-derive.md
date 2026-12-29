@@ -45,8 +45,8 @@ That is the recommended default path.
 |-----------|---------|-------------|
 | `kind = "name"` | kebab-case struct name | Projection identifier for snapshots |
 | `events(E1, E2, ...)` | none | Auto-generate `Projection::filters()` with `.event::<E>()` calls |
+| `aggregate = Type` | none | One instance per aggregate, reading only that aggregate's events |
 | `id = Type` | `String` | Sets `Projection::Id` |
-| `instance_id = Type` | `()` | Sets `Projection::InstanceId` |
 | `metadata = Type` | `()` | Sets `Projection::Metadata` |
 
 ## What Is Generated
@@ -60,11 +60,11 @@ impl Projection for MyProjection {
     type InstanceId = ();
     type Metadata = ();
 
-    fn init(_instance_id: &Self::InstanceId) -> Self {
+    fn init((): &()) -> Self {
         Self::default()
     }
 
-    fn filters<S>(_instance_id: &Self::InstanceId) -> Filters<S, Self>
+    fn filters<S>((): &()) -> Filters<S, Self>
     where
         S: EventStore<Id = Self::Id, Metadata = Self::Metadata>,
     {
@@ -78,12 +78,33 @@ When `events(...)` is present, the generated `filters(...)` body becomes:
 - `Filters::new().event::<Event1>()...`
 - one `.event::<...>()` call per listed event type
 
+## One Instance per Aggregate
+
+By default, a projection has a single instance that reads every event of the listed types. Set `aggregate` to have one per aggregate instead:
+
+```rust,ignore
+#[derive(Debug, Default, sourcery::Projection)]
+#[projection(aggregate = Account, events(FundsDeposited, FundsWithdrawn))]
+pub struct AccountBalance {
+    balance: i64,
+}
+
+// Only reads events from account ACC-001
+let account = repository
+    .load_projection::<AccountBalance>(&"ACC-001".to_string())
+    .await?;
+```
+
+`InstanceId` is the aggregate's ID type, and each event becomes an `event_for` filter. Listing an event that the aggregate doesn't have is a compile error.
+
+Leave out `events(...)` to read all of the aggregate's events. This uses `events_for`, so implement `ApplyProjection<AccountEvent>` for the generated event enum.
+
 ## When to Go Manual
 
 Manually implement `Projection` when you need:
 
+- Instances that aren't one per aggregate, such as one that follows an order and its payment
 - Dynamic filtering
-- `event_for` / `events_for`
 - Non-default initialisation
 - Full control over filter construction
 

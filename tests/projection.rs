@@ -130,28 +130,10 @@ impl ApplyProjection<ValueAdded> for TotalsProjection {
 // Filtered projection for event_for tests
 // ============================================================================
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Projection)]
+#[projection(aggregate = Counter, events(ValueAdded))]
 struct FilteredTotalsProjection {
     totals: HashMap<String, i32>,
-}
-
-impl Projection for FilteredTotalsProjection {
-    type Id = String;
-    type InstanceId = String;
-    type Metadata = ();
-
-    const KIND: &'static str = "filtered-totals-projection";
-
-    fn init(_id: &String) -> Self {
-        Self::default()
-    }
-
-    fn filters<S>(aggregate_id: &String) -> Filters<S, Self>
-    where
-        S: EventStore<Id = String, Metadata = ()>,
-    {
-        Filters::new().event_for::<Counter, ValueAdded>(aggregate_id)
-    }
 }
 
 impl ApplyProjection<ValueAdded> for FilteredTotalsProjection {
@@ -362,30 +344,12 @@ impl ApplyProjection<MultiEventCounterEvent> for EnumProjection {
 }
 
 /// Projection using `events_for()` to load from a specific aggregate instance
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Projection)]
+#[projection(aggregate = MultiEventCounter)]
 struct EventsForProjection {
     additions: i32,
     resets: i32,
     last_value: Option<i32>,
-}
-
-impl Projection for EventsForProjection {
-    type Id = String;
-    type InstanceId = String;
-    type Metadata = ();
-
-    const KIND: &'static str = "events-for-projection";
-
-    fn init(_id: &String) -> Self {
-        Self::default()
-    }
-
-    fn filters<S>(aggregate_id: &String) -> Filters<S, Self>
-    where
-        S: EventStore<Id = String, Metadata = ()>,
-    {
-        Filters::new().events_for::<MultiEventCounter>(aggregate_id)
-    }
 }
 
 impl ApplyProjection<MultiEventCounterEvent> for EventsForProjection {
@@ -470,10 +434,9 @@ async fn events_for_loads_events_for_specific_aggregate_instance() {
 // Tests for projection snapshots (exercises Snapshots wrapper delegation)
 // ============================================================================
 
-/// Projection with Serialize/Deserialize for snapshot support.
-/// Uses String as both aggregate ID and instance ID for simplicity.
+/// One instance per counter, with Serialize/Deserialize for snapshot support.
 #[derive(Debug, Default, Serialize, Deserialize, Projection)]
-#[projection(instance_id = String, events(ValueAdded))]
+#[projection(aggregate = Counter, events(ValueAdded))]
 struct SnapshotProjection {
     total: i32,
     event_count: u32,
@@ -531,7 +494,7 @@ async fn one_repo_snapshots_projections_of_different_instance_id_types() {
     let snaps = SnapshotStore::<u64>::new();
 
     let by_string: SnapshotProjection = repo
-        .load_projection_with_snapshot(&"label".to_string(), &snaps, snapshot::Policy::Always)
+        .load_projection_with_snapshot(&"c1".to_string(), &snaps, snapshot::Policy::Always)
         .await
         .unwrap();
     let by_unit: GlobalTotal = repo
@@ -548,7 +511,7 @@ async fn one_repo_snapshots_projections_of_different_instance_id_types() {
         .await
         .unwrap();
     let resumed: SnapshotProjection = repo
-        .load_projection_with_snapshot(&"label".to_string(), &snaps, snapshot::Policy::Always)
+        .load_projection_with_snapshot(&"c1".to_string(), &snaps, snapshot::Policy::Always)
         .await
         .unwrap();
     assert_eq!(resumed.total, 22);
@@ -574,11 +537,7 @@ async fn projection_with_snapshot_exercises_snapshots_wrapper_load() {
 
     // Build projection with snapshot support
     let projection: SnapshotProjection = repo
-        .load_projection_with_snapshot(
-            &"proj-instance".to_string(),
-            &snapshots,
-            snapshot::Policy::Always,
-        )
+        .load_projection_with_snapshot(&"c1".to_string(), &snapshots, snapshot::Policy::Always)
         .await
         .unwrap();
 
@@ -600,7 +559,7 @@ async fn projection_with_snapshot_saves_snapshot_after_load() {
         .unwrap();
 
     // Load projection with snapshot - this should save a snapshot after load
-    let instance_id = "proj-instance".to_string();
+    let instance_id = "c1".to_string();
     let projection: SnapshotProjection = repo
         .load_projection_with_snapshot(&instance_id, &snapshots, snapshot::Policy::Always)
         .await

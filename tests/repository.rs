@@ -11,7 +11,7 @@ use std::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value as JsonValue;
 use sourcery::{
-    Aggregate, Apply, ApplyProjection, Create, Created, DomainEvent, EventContext, Filters, Handle,
+    Aggregate, Apply, ApplyProjection, Create, Created, DomainEvent, EventContext, Handle,
     HandleCreate, Projection, Repository, StorageKey,
     event::EventKind,
     repository::CommandError,
@@ -456,28 +456,10 @@ impl SnapshotStore<String> for TrackingSnapshotStore {
 
 /// A per-counter read model with snapshot support, used to exercise
 /// `load_projection_with_snapshot`.
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize, Projection)]
+#[projection(aggregate = Counter)]
 struct CounterTotal {
     total: i32,
-}
-
-impl Projection for CounterTotal {
-    type Id = String;
-    type InstanceId = String;
-    type Metadata = ();
-
-    const KIND: &'static str = "counter-total";
-
-    fn init(_instance_id: &String) -> Self {
-        Self::default()
-    }
-
-    fn filters<S>(instance_id: &String) -> Filters<S, Self>
-    where
-        S: EventStore<Id = String, Metadata = ()>,
-    {
-        Filters::new().events_for::<Counter>(instance_id)
-    }
 }
 
 impl ApplyProjection<CounterEvent> for CounterTotal {
@@ -686,29 +668,11 @@ async fn per_aggregate_ids_share_one_string_store() {
 /// `String`, but `Order` keys on the `OrderId` newtype — exercising
 /// `Filters::events_for::<Order>` with an `&OrderId`, the case the old
 /// `A: Aggregate<Id = S::Id>` bound made impossible.
-#[derive(Default)]
+#[derive(Default, Projection)]
+#[projection(aggregate = Order)]
 struct OrderSummary {
     lines: u32,
     quantity: u32,
-}
-
-impl Projection for OrderSummary {
-    type Id = String;
-    type InstanceId = OrderId;
-    type Metadata = ();
-
-    const KIND: &'static str = "order-summary";
-
-    fn init(_instance_id: &OrderId) -> Self {
-        Self::default()
-    }
-
-    fn filters<S>(instance_id: &OrderId) -> Filters<S, Self>
-    where
-        S: EventStore<Id = String, Metadata = ()>,
-    {
-        Filters::new().events_for::<Order>(instance_id)
-    }
 }
 
 impl ApplyProjection<OrderEvent> for OrderSummary {

@@ -61,7 +61,7 @@ let report = repository
 Use manual filters when you need:
 
 - Dynamic filtering
-- Scoped filtering (`event_for` / `events_for`)
+- Instances that aren't [one per aggregate](../derive-macros/projection-derive.md#one-instance-per-aggregate)
 - Non-default initialisation
 - Full control over `Id`, `InstanceId`, or `Metadata`
 

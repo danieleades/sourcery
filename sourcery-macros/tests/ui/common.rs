@@ -178,6 +178,15 @@ where
     {
         self
     }
+
+    pub fn event_for<A, E>(self, _aggregate_id: &A::Id) -> Self
+    where
+        A: Aggregate,
+        E: event::DomainEvent + serde::de::DeserializeOwned,
+        P: ApplyProjection<E>,
+    {
+        self
+    }
 }
 
 pub trait ApplyProjection<E>: Projection {

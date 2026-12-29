@@ -7,8 +7,8 @@ use darling::{FromDeriveInput, FromMeta, util::PathList};
 use heck::{ToKebabCase, ToUpperCamelCase};
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
-use quote::{ToTokens, quote};
-use syn::{DeriveInput, Ident, Path, parse_macro_input, parse_quote};
+use quote::{ToTokens, quote, quote_spanned};
+use syn::{DeriveInput, Ident, Path, parse_macro_input, parse_quote, spanned::Spanned};
 
 #[allow(clippy::doc_markdown, reason = "false positive")]
 /// Build a PascalCase enum variant name from a type path.
@@ -99,7 +99,7 @@ struct ProjectionArgs {
     #[darling(default)]
     id: Option<TypeExpr>,
     #[darling(default)]
-    instance_id: Option<TypeExpr>,
+    aggregate: Option<TypeExpr>,
     #[darling(default)]
     metadata: Option<TypeExpr>,
     #[darling(default)]
@@ -372,18 +372,22 @@ fn generate_aggregate_impl(args: AggregateArgs, input: &DeriveInput) -> TokenStr
 /// `init()`, and `filters()`. Uses `Default` for `init()`, so the struct must
 /// implement `Default`.
 ///
-/// For projections that need custom `filters()` logic (e.g. scoped
-/// subscriptions, non-`()` `InstanceId` with custom init), implement
-/// `Projection` manually instead of using this derive.
+/// By default, the projection has a single instance (`InstanceId = ()`) and
+/// reads every event of the listed types. With `aggregate = Type`, it has one
+/// instance per aggregate, which only reads that aggregate's events. For
+/// anything else, such as an instance that follows several aggregates,
+/// implement `Projection` manually.
 ///
 /// # Attributes
 ///
 /// ## Optional
 /// - `kind = "name"` - Projection type identifier (default: kebab-case struct
 ///   name)
-/// - `events(Event1, Event2, ...)` - Subscribe to these event types globally.
+/// - `events(Event1, Event2, ...)` - Subscribe to these event types.
+/// - `aggregate = Type` - Only read events from the aggregate whose ID is the
+///   instance ID. Without `events(...)`, reads all of its events through
+///   `ApplyProjection<Type::Event>`.
 /// - `id = Type` - Override `Projection::Id` (default: `String`)
-/// - `instance_id = Type` - Override `Projection::InstanceId` (default: `()`)
 /// - `metadata = Type` - Override `Projection::Metadata` (default: `()`)
 ///
 /// # Example
@@ -414,14 +418,33 @@ fn generate_projection_impl(args: ProjectionArgs, input: &DeriveInput) -> TokenS
     let kind = default_kind(struct_name, args.kind);
 
     let id_ty = args.id.map_or_else(|| parse_quote!(String), |ty| ty.0);
-    let instance_id_ty = args.instance_id.map_or_else(|| parse_quote!(()), |ty| ty.0);
     let metadata_ty = args.metadata.map_or_else(|| parse_quote!(()), |ty| ty.0);
-    let subscribed_events: Vec<&Path> = args.events.iter().collect();
+    let events: Vec<&Path> = args.events.iter().collect();
 
-    let filters_body = if subscribed_events.is_empty() {
-        quote! { ::sourcery::Filters::new() }
-    } else {
-        quote! { ::sourcery::Filters::new() #(.event::<#subscribed_events>())* }
+    let (instance_id_ty, filters) = match args.aggregate {
+        None => (
+            quote! { () },
+            quote! { ::sourcery::Filters::new() #(.event::<#events>())* },
+        ),
+        Some(TypeExpr(aggregate)) => {
+            let aggregate_ty = quote! { <#aggregate as ::sourcery::Aggregate> };
+            // Rejects events the aggregate doesn't have, which would never
+            // match anything.
+            let checks = events.iter().map(|event| {
+                quote_spanned! { event.span() =>
+                    let _ = <#aggregate_ty::Event as ::core::convert::From<#event>>::from;
+                }
+            });
+            let calls = if events.is_empty() {
+                quote! { .events_for::<#aggregate>(instance_id) }
+            } else {
+                quote! { #(.event_for::<#aggregate, #events>(instance_id))* }
+            };
+            (
+                quote! { #aggregate_ty::Id },
+                quote! { #(#checks)* ::sourcery::Filters::new() #calls },
+            )
+        }
     };
 
     let predicates = where_clause.iter().flat_map(|clause| &clause.predicates);
@@ -441,11 +464,12 @@ fn generate_projection_impl(args: ProjectionArgs, input: &DeriveInput) -> TokenS
                 Self::default()
             }
 
-            fn filters<S>(_instance_id: &Self::InstanceId) -> ::sourcery::Filters<S, Self>
+            #[allow(unused_variables)]
+            fn filters<S>(instance_id: &Self::InstanceId) -> ::sourcery::Filters<S, Self>
             where
                 S: ::sourcery::store::EventStore<Id = Self::Id, Metadata = Self::Metadata>,
             {
-                #filters_body
+                #filters
             }
         }
     }
@@ -628,7 +652,6 @@ mod tests {
         let input: DeriveInput = parse_quote! {
             #[projection(
                 id = uuid::Uuid,
-                instance_id = String,
                 metadata = EventMetadata,
                 events(FundsDeposited)
             )]
@@ -639,7 +662,29 @@ mod tests {
         let compact = compact(&expanded);
 
         assert!(compact.contains("typeId=uuid::Uuid"));
-        assert!(compact.contains("typeInstanceId=String"));
         assert!(compact.contains("typeMetadata=EventMetadata"));
+    }
+
+    #[test]
+    /// Confirms `aggregate = ...` filters listed events by instance.
+    fn generate_projection_impl_with_aggregate_scopes_listed_events() {
+        let compact = compact(&derive_projection_impl(&parse_quote! {
+            #[projection(aggregate = Account, events(FundsDeposited))]
+            pub struct Balance;
+        }));
+
+        assert!(compact.contains("typeInstanceId=<Accountas::sourcery::Aggregate>::Id;"));
+        assert!(compact.contains("new().event_for::<Account,FundsDeposited>(instance_id)}"));
+    }
+
+    #[test]
+    /// Confirms `aggregate = ...` alone reads all of the aggregate's events.
+    fn generate_projection_impl_with_only_aggregate_reads_all_its_events() {
+        let compact = compact(&derive_projection_impl(&parse_quote! {
+            #[projection(aggregate = Account)]
+            pub struct Balance;
+        }));
+
+        assert!(compact.contains("new().events_for::<Account>(instance_id)}"));
     }
 }
