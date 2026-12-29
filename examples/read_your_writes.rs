@@ -132,13 +132,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let subscription = repository.subscribe::<AccountBalances>(()).start().await?;
 
     let token = repository
-        .create_tracked::<Account, OpenAccount>(
+        .create::<Account>(
             &account_id,
             &OpenAccount {
                 owner: "Ada".to_string(),
             },
             &(),
         )
+        .tracked()
+        .execute()
         .await?;
     let balances = subscription.read_after(token).await?;
     println!(
@@ -148,7 +150,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(balances.balances[&account_id], 0);
 
     let token = repository
-        .update_tracked::<Account, Deposit>(&account_id, &Deposit { amount: 100 }, &())
+        .update::<Account>(&account_id, &Deposit { amount: 100 }, &())
+        .tracked()
+        .execute()
         .await?;
     let balances = subscription.read_after(token).await?;
     println!(

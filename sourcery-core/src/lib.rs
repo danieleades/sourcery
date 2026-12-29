@@ -26,6 +26,7 @@
 //! which re-exports these types with a cleaner API surface.
 
 pub mod aggregate;
+pub mod command;
 pub mod concurrency;
 pub mod event;
 pub mod key;

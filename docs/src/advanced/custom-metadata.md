@@ -41,11 +41,12 @@ let metadata = EventMetadata {
     timestamp: Utc::now(),
 };
 
-repository.update::<Account, Deposit>(
+repository.update::<Account>(
     &account_id,
     &Deposit { amount: 100 },
     &metadata,
 )
+.execute()
 .await?;
 ```
 
@@ -110,7 +111,8 @@ If you don't need metadata, use `()`:
 let store: inmemory::Store<String, ()> = inmemory::Store::new();
 
 repository
-    .create::<Account, OpenAccount>(&id, &OpenAccount { initial_balance: 0 }, &())
+    .create::<Account>(&id, &OpenAccount { initial_balance: 0 }, &())
+    .execute()
     .await?;
 ```
 

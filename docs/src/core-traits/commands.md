@@ -32,12 +32,14 @@ impl Handle<Deposit> for Account {
 ```rust,ignore
 // First command for a new stream
 repository
-    .create::<Account, OpenAccount>(&account_id, &OpenAccount { initial_balance: 0 }, &metadata)
+    .create::<Account>(&account_id, &OpenAccount { initial_balance: 0 }, &metadata)
+    .execute()
     .await?;
 
 // Subsequent commands for an existing stream
 repository
-    .update::<Account, Deposit>(&account_id, &Deposit { amount: 100 }, &metadata)
+    .update::<Account>(&account_id, &Deposit { amount: 100 }, &metadata)
+    .execute()
     .await?;
 ```
 

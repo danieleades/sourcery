@@ -126,12 +126,9 @@ impl FulfillmentCoordinator {
             };
             classify(
                 self.repo
-                    .update_with_retry::<Product, ReleaseReservation>(
-                        &line.product_id,
-                        &command,
-                        md,
-                        MAX_RETRIES,
-                    )
+                    .update::<Product>(&line.product_id, &command, md)
+                    .retry_conflicts(MAX_RETRIES)
+                    .execute()
                     .await,
             )?;
         }
@@ -146,13 +143,14 @@ impl FulfillmentCoordinator {
     ) -> Result<(), ReactError> {
         classify(
             self.repo
-                .update::<Order, CancelOrder>(
+                .update::<Order>(
                     &order_id,
                     &CancelOrder {
                         reason: reason.to_string(),
                     },
                     md,
                 )
+                .execute()
                 .await,
         )
     }
@@ -201,15 +199,12 @@ impl React<OrderPlaced> for FulfillmentCoordinator {
                 };
                 match self
                     .repo
-                    .update_with_retry::<Product, Reserve>(
-                        &line.product_id,
-                        &command,
-                        &md,
-                        MAX_RETRIES,
-                    )
+                    .update::<Product>(&line.product_id, &command, &md)
+                    .retry_conflicts(MAX_RETRIES)
+                    .execute()
                     .await
                 {
-                    Ok(_) => reserved.push(line),
+                    Ok(()) => reserved.push(line),
                     Err(CommandError::Aggregate(ProductError::InsufficientStock { .. })) => {
                         // Compensate: release what we reserved, then cancel the
                         // order.
@@ -242,7 +237,8 @@ impl React<OrderPlaced> for FulfillmentCoordinator {
                 };
                 classify(
                     self.repo
-                        .create::<Payment, Authorize>(&payment_id, &command, &md)
+                        .create::<Payment>(&payment_id, &command, &md)
+                        .execute()
                         .await,
                 )?;
             }
@@ -273,7 +269,8 @@ impl React<PaymentCaptured> for FulfillmentCoordinator {
             if order.status() == OrderStatus::Placed {
                 classify(
                     self.repo
-                        .update::<Order, ConfirmOrder>(&order_id, &ConfirmOrder, &md)
+                        .update::<Order>(&order_id, &ConfirmOrder, &md)
+                        .execute()
                         .await,
                 )?;
             }
@@ -285,12 +282,9 @@ impl React<PaymentCaptured> for FulfillmentCoordinator {
                 };
                 classify(
                     self.repo
-                        .update_with_retry::<Product, CommitReservation>(
-                            &line.product_id,
-                            &command,
-                            &md,
-                            MAX_RETRIES,
-                        )
+                        .update::<Product>(&line.product_id, &command, &md)
+                        .retry_conflicts(MAX_RETRIES)
+                        .execute()
                         .await,
                 )?;
             }

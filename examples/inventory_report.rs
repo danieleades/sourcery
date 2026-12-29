@@ -419,7 +419,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Restock products
     println!("1. Restocking products...");
     repository
-        .create::<Product, Restock>(
+        .create::<Product>(
             &"WIDGET-001".to_string(),
             &Restock {
                 quantity: 100,
@@ -427,10 +427,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
             &(),
         )
+        .execute()
         .await?;
 
     repository
-        .create::<Product, Restock>(
+        .create::<Product>(
             &"GADGET-002".to_string(),
             &Restock {
                 quantity: 50,
@@ -438,6 +439,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
             &(),
         )
+        .execute()
         .await?;
 
     // Make sales - using type-safe composite SaleId that encodes product
@@ -456,7 +458,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Convert to String for storage (via Display impl)
     repository
-        .create::<Sale, CompleteSale>(
+        .create::<Sale>(
             &sale1_id.to_string(),
             &CompleteSale {
                 quantity: 10,
@@ -464,10 +466,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
             &(),
         )
+        .execute()
         .await?;
 
     repository
-        .create::<Sale, CompleteSale>(
+        .create::<Sale>(
             &sale2_id.to_string(),
             &CompleteSale {
                 quantity: 5,
@@ -475,12 +478,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
             &(),
         )
+        .execute()
         .await?;
 
     // Adjust inventory
     println!("3. Adjusting inventory for damaged goods...");
     repository
-        .update::<Product, AdjustInventory>(
+        .update::<Product>(
             &"WIDGET-001".to_string(),
             &AdjustInventory {
                 quantity_delta: -3,
@@ -488,22 +492,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
             &(),
         )
+        .execute()
         .await?;
 
     // Process refund
     println!("4. Processing refund...");
     repository
-        .update::<Sale, RefundSale>(
+        .update::<Sale>(
             &sale1_id.to_string(),
             &RefundSale { amount_cents: 5000 },
             &(),
         )
+        .execute()
         .await?;
 
     // Additional restocking
     println!("5. Additional restocking...");
     repository
-        .update::<Product, Restock>(
+        .update::<Product>(
             &"WIDGET-001".to_string(),
             &Restock {
                 quantity: 25,
@@ -511,6 +517,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
             &(),
         )
+        .execute()
         .await?;
 
     // Load global report

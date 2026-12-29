@@ -123,10 +123,11 @@ async fn add_item(repo: &Repository<inmemory::Store<String, ()>>, id: &str, name
     };
     let id = id.to_string();
 
-    match repo.create::<Inventory, AddItem>(&id, &command, &()).await {
+    match repo.create::<Inventory>(&id, &command, &()).execute().await {
         Ok(()) => {}
         Err(CommandError::Lifecycle(_)) => {
-            repo.update::<Inventory, AddItem>(&id, &command, &())
+            repo.update::<Inventory>(&id, &command, &())
+                .execute()
                 .await
                 .unwrap();
         }
@@ -322,7 +323,8 @@ async fn record_note(repo: &Repository<inmemory::Store<String, ()>>, id: &str, t
     let command = RecordNote {
         text: text.to_string(),
     };
-    repo.create::<Notebook, RecordNote>(&id, &command, &())
+    repo.create::<Notebook>(&id, &command, &())
+        .execute()
         .await
         .expect("record note");
 }
@@ -427,7 +429,7 @@ async fn consistency_token_is_none_when_empty() {
     assert!(repo.consistency_token().await.unwrap().is_none());
 }
 
-/// The one-shot `create_tracked`/`update_tracked` return a token bound to the
+/// The one-shot `tracked` commands return a token bound to the
 /// write; awaiting it resolves and the projection reflects the write.
 #[tokio::test]
 async fn tracked_write_returns_resolvable_token() {
@@ -437,15 +439,17 @@ async fn tracked_write_returns_resolvable_token() {
     let subscription = repo.subscribe::<ItemCount>(()).start().await.unwrap();
 
     let token = repo
-        .create_tracked::<Inventory, AddItem>(
+        .create::<Inventory>(
             &"inv1".to_string(),
             &AddItem {
                 name: "apple".to_string(),
             },
             &(),
         )
+        .tracked()
+        .execute()
         .await
-        .expect("create_tracked")
+        .expect("tracked create")
         .expect("token for committed write");
 
     // The token names exactly this write: position 0 (first, gap-free).
@@ -478,15 +482,17 @@ async fn read_after_reflects_write_without_draining_stream() {
 
     for name in ["apple", "banana", "cherry"] {
         let token = repo
-            .upsert_tracked::<Inventory, AddItem>(
+            .upsert::<Inventory>(
                 &"inv1".to_string(),
                 &AddItem {
                     name: name.to_string(),
                 },
                 &(),
             )
+            .tracked()
+            .execute()
             .await
-            .expect("upsert_tracked")
+            .expect("tracked upsert")
             .expect("token");
 
         let projection = tokio::time::timeout(
@@ -517,9 +523,11 @@ async fn tracked_write_without_events_returns_none() {
 
     // `AddNothing` handles to an empty event vec on the existing stream.
     let token = repo
-        .update_tracked::<Inventory, AddNothing>(&"inv1".to_string(), &AddNothing, &())
+        .update::<Inventory>(&"inv1".to_string(), &AddNothing, &())
+        .tracked()
+        .execute()
         .await
-        .expect("update_tracked");
+        .expect("tracked update");
 
     assert!(token.is_none(), "no events committed, so no token");
 }

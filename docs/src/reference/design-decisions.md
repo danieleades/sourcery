@@ -37,10 +37,12 @@ struct PaymentReceived { /* ... */ }
 ```rust,ignore
 // ID is infrastructure
 repository
-    .create::<Account, OpenAccount>(&account_id, &open, &metadata)
+    .create::<Account>(&account_id, &open, &metadata)
+    .execute()
     .await?;
 repository
-    .update::<Account, Deposit>(&account_id, &deposit, &metadata)
+    .update::<Account>(&account_id, &deposit, &metadata)
+    .execute()
     .await?;
 
 // Event doesn't contain ID

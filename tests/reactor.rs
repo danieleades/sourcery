@@ -131,10 +131,11 @@ async fn add_item(repo: &Repository<inmemory::Store<String, ()>>, id: &str, name
     };
     let id = id.to_string();
 
-    match repo.create::<Inventory, AddItem>(&id, &command, &()).await {
+    match repo.create::<Inventory>(&id, &command, &()).execute().await {
         Ok(()) => {}
         Err(CommandError::Lifecycle(_)) => {
-            repo.update::<Inventory, AddItem>(&id, &command, &())
+            repo.update::<Inventory>(&id, &command, &())
+                .execute()
                 .await
                 .unwrap();
         }
@@ -176,13 +177,15 @@ async fn reactor_wait_for_resolves_after_live_event() {
         .unwrap();
 
     let token = repo
-        .create_tracked::<Inventory, AddItem>(
+        .create::<Inventory>(
             &"inv1".to_string(),
             &AddItem {
                 name: "cherry".to_string(),
             },
             &(),
         )
+        .tracked()
+        .execute()
         .await
         .unwrap()
         .expect("token");
@@ -479,7 +482,8 @@ impl React<ItemAdded> for MirroringReactor {
             let repo = Repository::new(store);
             let id = "mirror".to_string();
             let command = AddItem { name };
-            repo.upsert::<Inventory, AddItem>(&id, &command, &())
+            repo.upsert::<Inventory>(&id, &command, &())
+                .execute()
                 .await
                 .map_err(|error| ReactError::retry(io::Error::other(error.to_string())))?;
             Ok(())
@@ -501,25 +505,29 @@ async fn reactor_issues_commands_in_reaction_to_events() {
         .await
         .unwrap();
 
-    repo.create_tracked::<Inventory, AddItem>(
+    repo.create::<Inventory>(
         &"inv1".to_string(),
         &AddItem {
             name: "apple".to_string(),
         },
         &(),
     )
+    .tracked()
+    .execute()
     .await
     .unwrap()
     .expect("token");
 
     let token = repo
-        .update_tracked::<Inventory, AddItem>(
+        .update::<Inventory>(
             &"inv1".to_string(),
             &AddItem {
                 name: "banana".to_string(),
             },
             &(),
         )
+        .tracked()
+        .execute()
         .await
         .unwrap()
         .expect("token");
@@ -738,13 +746,15 @@ async fn reactor_handle_reports_liveness_and_progress() {
     );
 
     let token = repo
-        .create_tracked::<Inventory, AddItem>(
+        .create::<Inventory>(
             &"inv1".to_string(),
             &AddItem {
                 name: "fig".to_string(),
             },
             &(),
         )
+        .tracked()
+        .execute()
         .await
         .unwrap()
         .expect("token");
