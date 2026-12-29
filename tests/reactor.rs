@@ -754,6 +754,73 @@ async fn reactor_handle_reports_liveness_and_progress() {
     reactor.stop().await.unwrap();
 }
 
+/// Rejects one item, and panics on another.
+struct FussyReactor;
+
+impl Reactor for FussyReactor {
+    type AggregateId = String;
+    type Metadata = ();
+
+    const KIND: &'static str = "fussy-reactor";
+
+    fn filters<S>(&self) -> reactor::Filters<S, Self>
+    where
+        S: sourcery::event::Store<Id = Self::AggregateId, Metadata = Self::Metadata>,
+    {
+        reactor::Filters::new().event::<ItemAdded>()
+    }
+}
+
+impl React<ItemAdded> for FussyReactor {
+    fn react(
+        &self,
+        _ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
+        event: &ItemAdded,
+    ) -> impl Future<Output = Result<(), reactor::Failure>> + Send {
+        assert_ne!(event.name, "wasp");
+        std::future::ready(if event.name == "sprout" {
+            Err(reactor::Failure::fatal(std::io::Error::other("no sprouts")))
+        } else {
+            Ok(())
+        })
+    }
+}
+
+#[tokio::test]
+async fn stopped_waits_for_the_reactor_to_fail() {
+    let repo = Repository::new(inmemory::Store::new());
+    let reactor = repo.react(FussyReactor).start().await.unwrap();
+
+    // It isn't woken by progress.
+    add_item(&repo, "inv1", "apple").await;
+    let healthy = tokio::time::timeout(Duration::from_millis(50), reactor.stopped()).await;
+    assert!(healthy.is_err(), "a healthy reactor hasn't stopped");
+    assert!(reactor.processed().is_some());
+
+    add_item(&repo, "inv1", "sprout").await;
+    tokio::time::timeout(Duration::from_secs(5), reactor.stopped())
+        .await
+        .expect("the reactor has failed");
+    let error = reactor.stop().await.unwrap_err();
+    assert!(matches!(error, reactor::Error::Reaction(_)));
+}
+
+#[tokio::test]
+async fn stopped_notices_a_panic() {
+    let repo = Repository::new(inmemory::Store::new());
+    let reactor = repo.react(FussyReactor).start().await.unwrap();
+
+    add_item(&repo, "inv1", "wasp").await;
+    tokio::time::timeout(Duration::from_secs(5), reactor.stopped())
+        .await
+        .expect("the reactor has panicked");
+    let error = reactor.stop().await.unwrap_err();
+    assert!(matches!(
+        error,
+        reactor::Error::Runner(subscription::Error::TaskPanicked)
+    ));
+}
+
 /// A reactor that uses [`reactor::Filters::events_for`] to subscribe to every
 /// event kind emitted by a specific aggregate instance rather than a single
 /// event type.

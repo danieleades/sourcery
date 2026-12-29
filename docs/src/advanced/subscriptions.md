@@ -82,6 +82,20 @@ subscription.stop().await?;
 
 The subscription processes any remaining events, saves a snapshot if the policy says one is due, then terminates. Dropping the subscription sends a best-effort stop signal, but use `stop()` when you need deterministic shutdown and error handling.
 
+## Noticing a Failure
+
+A subscription or reactor runs until you stop it, unless something goes wrong, such as an event that can't be decoded. Your application carries on without it: a read model stops updating, or emails stop being sent.
+
+`stopped()` waits for that to happen. Use it in `select!` with whatever else your application is waiting for, then call `stop()`:
+
+```rust,ignore
+{{#include ../../../examples/reactor_failure.rs:stopped}}
+```
+
+This handles both ways of getting there. If the server finished, `stop()` shuts the reactor down cleanly. If the reactor failed, `stop()` returns the reason.
+
+Run the whole example with `cargo run --example reactor_failure`.
+
 ## Subscription Snapshots
 
 By default, subscriptions don't persist snapshots. Use `with_snapshots` to provide a snapshot store for faster restart:
