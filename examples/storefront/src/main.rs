@@ -77,8 +77,9 @@ async fn main() -> Result<(), DynError> {
         .start()
         .await?;
 
-    // Catch-up is complete once `start()` returns: the historical order has
-    // been reserved and a payment authorized for it.
+    // Once it has caught up, the historical order has been reserved and a
+    // payment authorized for it.
+    reactor.caught_up().await?;
     let historical_payment = PaymentId::for_order(historical_order);
     let payment = repo.load::<Payment>(&historical_payment).await?;
     assert!(

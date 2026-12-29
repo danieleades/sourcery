@@ -107,16 +107,15 @@ impl<C> ConsistencyToken<C> {
     }
 }
 
-/// Error returned by [`Subscription::wait_for`] when the requested checkpoint
-/// cannot be awaited.
+/// Error returned when waiting for a subscription or reactor to process some
+/// events, which it now never will.
 #[derive(Debug, thiserror::Error)]
 pub enum WaitError {
-    /// The subscription stopped (gracefully or due to a failure) before
-    /// processing up to the requested checkpoint.
+    /// It stopped before processing those events.
     ///
-    /// To recover the underlying failure, call
-    /// [`Subscription::stop`](Subscription::stop) and inspect its error.
-    #[error("subscription stopped before reaching the requested checkpoint")]
+    /// To find out why, call [`Subscription::stop`] or
+    /// [`Running::stop`](crate::reactor::Running::stop).
+    #[error("stopped before processing the requested events")]
     Stopped,
 }
 
@@ -150,6 +149,9 @@ pub trait Store: event::Store {
     /// Returns a stream that:
     /// 1. Yields all historical events after `from` (catch-up phase)
     /// 2. Yields live events as they are committed (live phase)
+    ///
+    /// The stream must never end. If it does, the subscription or reactor stops
+    /// with [`Error::StreamEnded`].
     ///
     /// `from` is **exclusive**: the stream yields events strictly *after* the
     /// given checkpoint. Pass `None` to start from the beginning.
@@ -239,9 +241,9 @@ where
     /// An event could not be decoded.
     #[error("failed to decode event: {0}")]
     EventDecode(#[source] event::DecodeError<StoreError>),
-    /// The subscription ended before completing catch-up.
-    #[error("subscription ended before catch-up completed")]
-    CatchupInterrupted,
+    /// The store's event stream ended, though it should go on for ever.
+    #[error("the store's event stream ended")]
+    StreamEnded,
     /// The subscription task panicked.
     #[error("subscription task panicked")]
     TaskPanicked,
@@ -496,13 +498,7 @@ where
         Cp: PartialOrd + Send + Sync,
         StoreError: Send,
     {
-        let target = token.checkpoint();
-        let mut progress = self.progress.clone();
-        progress
-            .wait_for(|processed| processed.as_ref().is_some_and(|cp| cp >= target))
-            .await
-            .map(|_| ())
-            .map_err(|_| WaitError::Stopped)
+        wait_until_processed(&self.progress, Some(token.checkpoint())).await
     }
 }
 
@@ -644,18 +640,19 @@ where
 
     /// Start the subscription.
     ///
-    /// This method returns only after catch-up completes.
+    /// Loads the most recent snapshot, if there is one, then spawns a
+    /// background task that applies the events since, and carries on with new
+    /// ones as they are committed.
     ///
-    /// Spawns a background task that:
-    /// 1. Loads the most recent snapshot and its checkpoint (if available)
-    /// 2. Subscribes to the event stream from that checkpoint
-    /// 3. Replays historical events (catch-up phase)
-    /// 4. Waits until catch-up is complete
-    /// 5. Continues processing live events and yielding projection updates
+    /// This returns once every matching event that was committed before the
+    /// call has been applied, so [`current`](Subscription::current) never
+    /// returns a state from before then. To limit how long that may take, put
+    /// a timeout around this call. Dropping the future stops the task.
     ///
     /// # Errors
     ///
-    /// Returns an error if the initial snapshot load or stream setup fails.
+    /// Returns an error if the store fails, or if an event can't be decoded. A
+    /// snapshot that can't be loaded is logged and ignored.
     ///
     /// # Type Requirements
     ///
@@ -694,11 +691,6 @@ where
             .map_err(Error::Store)?;
 
         let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
-        let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
-
-        // `caught_up` is true from the start when there is nothing to replay;
-        // the catch-up and live phases otherwise share a single loop in `run`.
-        let caught_up = catchup_target.is_none() || from_checkpoint >= catchup_target;
 
         let strategy = ProjectionStrategy {
             snapshots,
@@ -712,7 +704,6 @@ where
         let runner = EventRunner {
             strategy,
             progress_tx,
-            catchup_target,
             // `last_checkpoint` tracks matching events; `observed` is the
             // global progress cursor (max of matching checkpoints and
             // frontiers). They start equal at the resume point but diverge as
@@ -720,24 +711,19 @@ where
             // moving `last_checkpoint`.
             last_checkpoint: from_checkpoint.clone(),
             observed: from_checkpoint.clone(),
-            caught_up,
         };
 
-        let task =
-            tokio::spawn(runner.run(store, event_filters, from_checkpoint, stop_rx, ready_tx));
+        let task = tokio::spawn(runner.run(store, event_filters, from_checkpoint, stop_rx));
 
-        match ready_rx.await {
+        match wait_until_processed(&progress_rx, catchup_target.as_ref()).await {
             Ok(()) => Ok(Subscription {
                 progress: progress_rx,
                 state,
-                handle: SubscriptionHandle {
-                    stop_tx: Some(stop_tx),
-                    task: Some(task),
-                    store_error: PhantomData,
-                },
+                handle: SubscriptionHandle::new(stop_tx, task),
             }),
-            Err(_) => match task.await {
-                Ok(Ok(())) => Err(Error::CatchupInterrupted),
+            Err(WaitError::Stopped) => match task.await {
+                // It returns `Ok` only when asked to stop, which it wasn't.
+                Ok(Ok(())) => Err(Error::StreamEnded),
                 Ok(Err(error)) => Err(error),
                 Err(_) => Err(Error::TaskPanicked),
             },
@@ -788,10 +774,8 @@ where
 {
     pub(crate) strategy: Strategy,
     pub(crate) progress_tx: watch::Sender<Option<S::Checkpoint>>,
-    pub(crate) catchup_target: Option<S::Checkpoint>,
     pub(crate) last_checkpoint: Option<S::Checkpoint>,
     pub(crate) observed: Option<S::Checkpoint>,
-    pub(crate) caught_up: bool,
 }
 
 impl<S, Strategy> EventRunner<S, Strategy>
@@ -801,62 +785,54 @@ where
     S::Metadata: Send + Sync,
     Strategy: RunStrategy<S> + 'static,
 {
-    /// Drive the shared catch-up + live loop until stopped or the stream ends.
+    /// Drive the shared catch-up + live loop. Returns `Ok` only when asked to
+    /// stop.
     pub(crate) async fn run(
         mut self,
         store: S,
         event_filters: Vec<event::Filter<S::Id, S::Position>>,
         from_checkpoint: Option<S::Checkpoint>,
         mut stop_rx: tokio::sync::oneshot::Receiver<()>,
-        ready_tx: tokio::sync::oneshot::Sender<()>,
     ) -> Result<(), Strategy::Error> {
-        let mut ready_tx = Some(ready_tx);
-        if self.caught_up {
-            signal(&mut ready_tx);
-        }
-
         let mut stream = store.subscribe(&event_filters, from_checkpoint);
 
-        loop {
+        let result = loop {
             tokio::select! {
                 biased;
                 _ = &mut stop_rx => {
                     tracing::debug!("subscription stopped");
-                    break;
+                    break Ok(());
                 }
                 item = stream.next() => {
                     let Some(result) = item else {
-                        tracing::debug!("subscription stream ended");
-                        break;
+                        break Err(Error::StreamEnded.into());
                     };
                     if matches!(
                         self
-                        .handle_delivery(result, &store, &mut stop_rx, &mut ready_tx)
+                        .handle_delivery(result, &store, &mut stop_rx)
                         .await?,
                         RunEventOutcome::Stop
                     ) {
                         tracing::debug!("subscription stopped during event handling");
-                        break;
+                        break Ok(());
                     }
                 }
             }
-        }
+        };
 
         if let Some(checkpoint) = &self.last_checkpoint {
             self.strategy.persist(checkpoint, None).await?;
         }
-        Ok(())
+        result
     }
 
     /// Apply one stream item: advance the global cursor on a frontier, or
-    /// deduplicate, dispatch, advance progress, signal catch-up readiness, and
-    /// persist progress on a matching event.
+    /// deduplicate, dispatch, persist and advance progress on a matching event.
     async fn handle_delivery(
         &mut self,
         result: Result<Delivery<S>, S::Error>,
         store: &S,
         stop_rx: &mut tokio::sync::oneshot::Receiver<()>,
-        ready_tx: &mut Option<tokio::sync::oneshot::Sender<()>>,
     ) -> Result<RunEventOutcome, Strategy::Error> {
         let checkpoint = match result.map_err(Error::Store)? {
             Delivery::Frontier(frontier) => {
@@ -891,14 +867,6 @@ where
         }
 
         advance_observed(&mut self.observed, &self.progress_tx, checkpoint);
-
-        // Signal readiness once we've replayed up to the target.
-        if !self.caught_up
-            && (self.catchup_target.is_none() || self.last_checkpoint >= self.catchup_target)
-        {
-            self.caught_up = true;
-            signal(ready_tx);
-        }
 
         Ok(RunEventOutcome::Processed)
     }
@@ -975,12 +943,24 @@ where
     }
 }
 
-/// Signal one-time catch-up readiness, consuming the sender so later calls are
-/// no-ops. A dropped receiver is ignored.
-fn signal(ready_tx: &mut Option<tokio::sync::oneshot::Sender<()>>) {
-    if let Some(tx) = ready_tx.take() {
-        let _ = tx.send(());
-    }
+/// Wait until a runner's progress reaches `target`, where `None` is the start
+/// of the log.
+///
+/// Progress outlives the runner, so this succeeds if the runner reached
+/// `target` before it stopped.
+pub(crate) async fn wait_until_processed<Cp>(
+    progress: &watch::Receiver<Option<Cp>>,
+    target: Option<&Cp>,
+) -> Result<(), WaitError>
+where
+    Cp: PartialOrd + Send + Sync,
+{
+    progress
+        .clone()
+        .wait_for(|processed| processed.as_ref() >= target)
+        .await
+        .map(|_| ())
+        .map_err(|_| WaitError::Stopped)
 }
 
 /// Advance `observed` to `candidate` when it is greater, publishing the new
@@ -1082,9 +1062,9 @@ mod tests {
     }
 
     #[test]
-    fn runner_error_catchup_interrupted_displays() {
-        let err: Error<io::Error> = Error::CatchupInterrupted;
-        assert!(err.to_string().contains("catch-up"));
+    fn runner_error_stream_ended_displays() {
+        let err: Error<io::Error> = Error::StreamEnded;
+        assert!(err.to_string().contains("stream ended"));
     }
 
     #[test]

@@ -24,7 +24,7 @@ while let Some(dashboard) = updates.next().await {
 ```
 
 The instance ID argument matches the projection's `InstanceId` type. For singleton projections (`InstanceId = ()`), pass `()`.
-`start()` returns only after catch-up completes.
+`start()` returns once every event committed before the call has been applied, so `current()` never returns a state from before then. To limit how long that may take, put a timeout around `start()`.
 The projection must be `Clone`. It needs `Serialize` and `DeserializeOwned` only if you call `with_snapshots`.
 
 ## How Subscriptions Work
@@ -80,7 +80,26 @@ The `start()` method returns a `Subscription` handle. Call `stop()` for graceful
 subscription.stop().await?;
 ```
 
-The subscription processes any remaining events, saves a snapshot if the policy says one is due, then terminates. Dropping the subscription sends a best-effort stop signal, but use `stop()` when you need deterministic shutdown and error handling.
+The subscription finishes the event it's working on, saves a snapshot if the policy says one is due, then terminates. Dropping the subscription sends a best-effort stop signal, but use `stop()` when you need deterministic shutdown and error handling.
+
+## Starting a Reactor
+
+A reactor's `start()` doesn't wait for old events to be handled. By default, a reaction is retried until it succeeds, so one old event that keeps failing would otherwise stop your application from starting.
+
+If something depends on the old events having been handled, wait with `caught_up()`:
+
+```rust,ignore
+let reactor = repository.react(Fulfillment).start().await?;
+
+match tokio::time::timeout(Duration::from_secs(30), reactor.caught_up()).await {
+    Ok(result) => result?,
+    Err(_) => tracing::warn!("still fulfilling old orders"),
+}
+```
+
+It covers the events that were committed before the reactor started. For later ones, use a [token](#read-your-writes-consistency). Giving up on waiting leaves the reactor running, and you can call `caught_up()` again. If the reactor fails first, it returns `subscription::WaitError::Stopped`, and `stop()` returns the reason.
+
+Keep the handle for as long as the reactor should run, because dropping it stops the reactor.
 
 ## Noticing a Failure
 
