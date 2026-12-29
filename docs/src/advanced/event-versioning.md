@@ -131,7 +131,9 @@ impl Apply<NicknameChanged> for User {
 }
 ```
 
-For the same reason, deploy code that understands a new event everywhere before anything starts saving it.
+The same goes for projections and reactors that follow all of an aggregate's events, with `events_for` or `#[projection(aggregate = ...)]`. An unlisted event is an error when loading a projection, and stops a running subscription or reactor. Filters that name their events, such as `event` and `events`, skip the others.
+
+So deploy code that understands a new event everywhere before anything starts saving it.
 
 ## Testing Migrations
 
