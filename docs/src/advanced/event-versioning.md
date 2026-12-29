@@ -51,48 +51,21 @@ impl From<UserRegisteredV1> for UserRegistered {
 
 ## Strategy 3: Using serde-evolve
 
-The [`serde-evolve`](https://crates.io/crates/serde-evolve) crate automates version chains:
+The [`serde-evolve`](https://crates.io/crates/serde-evolve) crate saves a version number with each event, and migrates old events as they are loaded. List every version you have saved:
 
 ```rust,ignore
-use serde_evolve::Evolve;
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct UserRegisteredV1 {
-    pub email: String,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct UserRegisteredV2 {
-    pub email: String,
-    pub marketing_consent: bool,
-}
-
-impl From<UserRegisteredV1> for UserRegisteredV2 {
-    fn from(v1: UserRegisteredV1) -> Self {
-        Self { email: v1.email, marketing_consent: false }
-    }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, Evolve)]
-#[evolve(ancestors(UserRegisteredV1, UserRegisteredV2))]
-pub struct UserRegistered {
-    pub email: String,
-    pub marketing_consent: bool,
-    pub signup_source: Option<String>,  // New in V3
-}
-
-impl From<UserRegisteredV2> for UserRegistered {
-    fn from(v2: UserRegisteredV2) -> Self {
-        Self {
-            email: v2.email,
-            marketing_consent: v2.marketing_consent,
-            signup_source: None,
-        }
-    }
-}
+{{#include ../../../examples/versioned_events.rs:versioned_event}}
 ```
 
-When deserialising, `serde-evolve` tries each ancestor in order and applies the `From` chain.
+Then keep a type for each version, and write the conversion from each one to the next:
+
+```rust,ignore
+{{#include ../../../examples/versioned_events.rs:event_versions}}
+```
+
+An event is saved as `{"v3": {...}}`. When it is loaded, the version is read first, and then the conversions run from that version up to `OrderPlaced`. A missing conversion is a compile error.
+
+Decide on this before you save the first event of a kind. Events that were saved without a version can't be loaded this way.
 
 ## Which Strategy to Use?
 

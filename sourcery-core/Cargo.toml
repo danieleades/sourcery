@@ -34,5 +34,4 @@ uuid = { version = "1", default-features = false, features = ["std", "v4"] }
 
 [dev-dependencies]
 anyhow = { version = "1", default-features = false, features = ["std"] }
-serde-evolve = "0.1.0"
 tokio = { version = "1", default-features = false, features = ["macros", "rt-multi-thread"] }
