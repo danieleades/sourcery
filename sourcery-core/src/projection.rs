@@ -501,6 +501,18 @@ mod tests {
     }
 
     #[test]
+    fn unserialisable_aggregate_id_has_no_snapshot_kind() {
+        // JSON objects can't have tuples as keys.
+        type Id = std::collections::BTreeMap<(u8, u8), u8>;
+        let id = Id::from([((1, 2), 3)]);
+        let filters = [event::Filter::for_stream("a", id)];
+        assert_eq!(
+            snapshot_kind::<Report, event::inmemory::Store<Id, ()>>(&filters),
+            None
+        );
+    }
+
+    #[test]
     fn error_display_store_mentions_loading() {
         let error: Error<io::Error> =
             Error::Store(io::Error::new(io::ErrorKind::NotFound, "not found"));
