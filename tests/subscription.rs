@@ -553,6 +553,10 @@ async fn updates_stream_ends_when_subscription_fails() {
         .expect("stream must end rather than hang");
     assert!(next.is_none());
 
+    tokio::time::timeout(std::time::Duration::from_secs(5), subscription.stopped())
+        .await
+        .expect("stopped must resolve once the subscription has failed");
+
     // Subscribing after the failure ends immediately too.
     assert!(subscription.updates().1.next().await.is_none());
     assert!(matches!(

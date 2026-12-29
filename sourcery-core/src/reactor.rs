@@ -508,6 +508,22 @@ where
         self.handle.stop().await
     }
 
+    /// Wait for the reactor to stop by itself, which means that it has
+    /// failed.
+    ///
+    /// This never resolves while the reactor is healthy, so use it in
+    /// `select!` with whatever else your application is waiting for. Then call
+    /// [`stop`](Self::stop) to find out what went wrong.
+    pub async fn stopped(&self)
+    where
+        Cp: Send + Sync,
+        StoreError: Send,
+    {
+        // The task holds the sender, so this closes however the task ends.
+        let mut progress = self.progress.clone();
+        while progress.changed().await.is_ok() {}
+    }
+
     /// Check if the reactor task is still running.
     #[must_use]
     pub fn is_running(&self) -> bool {
