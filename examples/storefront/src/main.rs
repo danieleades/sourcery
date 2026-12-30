@@ -10,9 +10,9 @@
 
 use std::{error::Error, time::Duration};
 
-use sourcery::{reactor, snapshot, subscription::ConsistencyToken};
+use sourcery::{snapshot, subscription::ConsistencyToken};
 use storefront::{
-    app::{AppError, AppRepo, build_repo},
+    app::{AppError, AppRepo, RunningCoordinator, build_repo},
     coordinator::FulfillmentCoordinator,
     domain::{
         ids::{CustomerId, OrderId, PaymentId, ProductId},
@@ -144,7 +144,7 @@ async fn seed_catalogue(repo: &AppRepo) -> Result<Catalogue, DynError> {
 /// The happy path: place an order, capture its payment, and ship it.
 async fn happy_path(
     repo: &AppRepo,
-    reactor: &reactor::Running<u64, AppError>,
+    reactor: &RunningCoordinator,
     catalogue: &Catalogue,
 ) -> Result<(), DynError> {
     println!("\n== happy path ==");
@@ -189,7 +189,7 @@ async fn happy_path(
 /// The out-of-stock path: the coordinator cannot reserve, so it compensates.
 async fn out_of_stock(
     repo: &AppRepo,
-    reactor: &reactor::Running<u64, AppError>,
+    reactor: &RunningCoordinator,
     catalogue: &Catalogue,
 ) -> Result<(), DynError> {
     println!("\n== out of stock ==");
@@ -216,7 +216,7 @@ async fn out_of_stock(
 /// coordinator releases the reservations and cancels.
 async fn payment_failure(
     repo: &AppRepo,
-    reactor: &reactor::Running<u64, AppError>,
+    reactor: &RunningCoordinator,
     catalogue: &Catalogue,
 ) -> Result<(), DynError> {
     println!("\n== payment failure ==");
@@ -400,13 +400,10 @@ async fn place_order(
 }
 
 /// Wait (with a timeout) for the coordinator to process up to `token`.
-async fn settle<E>(
-    reactor: &reactor::Running<u64, E>,
+async fn settle(
+    reactor: &RunningCoordinator,
     token: Option<ConsistencyToken<u64>>,
-) -> Result<(), DynError>
-where
-    E: Error + Send + Sync + 'static,
-{
+) -> Result<(), DynError> {
     if let Some(token) = token {
         tokio::time::timeout(Duration::from_secs(5), reactor.wait_for(token)).await??;
     }

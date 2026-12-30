@@ -116,17 +116,20 @@ where
 }
 
 /// The reason that a running reactor failed.
+///
+/// `CheckpointError` is as in [`StartError`].
 #[derive(Debug, thiserror::Error)]
-pub enum Error<StoreError>
+pub enum Error<StoreError, CheckpointError>
 where
     StoreError: StdError + 'static,
+    CheckpointError: StdError + 'static,
 {
     /// Shared runner failure.
     #[error(transparent)]
     Runner(#[from] subscription::Error<StoreError>),
     /// Saving the checkpoint exhausted retries.
     #[error("failed to save the checkpoint: {0}")]
-    Checkpoint(#[source] Box<dyn StdError + Send + Sync>),
+    Checkpoint(#[source] CheckpointError),
     /// A reaction returned a fatal error or exhausted retries.
     #[error("reaction failed: {0}")]
     Reaction(#[source] Box<dyn StdError + Send + Sync>),
@@ -447,7 +450,7 @@ where
     /// can't be read. Later failures are returned by [`Running::stop`].
     pub async fn start(
         self,
-    ) -> Result<Running<S::Checkpoint, S::Error>, StartError<S::Error, CS::Error>> {
+    ) -> Result<Running<S::Checkpoint, S::Error, CS::Error>, StartError<S::Error, CS::Error>> {
         let Self {
             store,
             reactor,
@@ -502,29 +505,32 @@ where
 /// reactor should run. Call [`stop`](Self::stop) to also wait for it to finish,
 /// and to find out whether it failed.
 #[must_use = "dropping this stops the reactor"]
-pub struct Running<Cp, StoreError>
+pub struct Running<Cp, StoreError, CheckpointError>
 where
     StoreError: StdError + 'static,
+    CheckpointError: StdError + 'static,
 {
     progress: tokio::sync::watch::Receiver<Option<Cp>>,
     /// The last matching event when the reactor started, if there was one.
     catchup_target: Option<Cp>,
-    handle: SubscriptionHandle<StoreError, Error<StoreError>>,
+    handle: SubscriptionHandle<StoreError, Error<StoreError, CheckpointError>>,
 }
 
-impl<Cp, StoreError> Running<Cp, StoreError>
+impl<Cp, StoreError, CheckpointError> Running<Cp, StoreError, CheckpointError>
 where
     StoreError: StdError + 'static,
+    CheckpointError: StdError + 'static,
 {
     /// Stop the reactor gracefully and wait for it to finish.
     ///
     /// # Errors
     ///
     /// Returns the reactor's error if it failed before being stopped.
-    pub async fn stop(self) -> Result<(), Error<StoreError>>
+    pub async fn stop(self) -> Result<(), Error<StoreError, CheckpointError>>
     where
         Cp: Send + Sync,
         StoreError: Send,
+        CheckpointError: Send,
     {
         self.handle.stop().await
     }
@@ -539,6 +545,7 @@ where
     where
         Cp: Send + Sync,
         StoreError: Send,
+        CheckpointError: Send,
     {
         // The task holds the sender, so this closes however the task ends.
         let mut progress = self.progress.clone();
@@ -580,6 +587,7 @@ where
     where
         Cp: PartialOrd + Send + Sync,
         StoreError: Send,
+        CheckpointError: Send,
     {
         wait_until_processed(&self.progress, self.catchup_target.as_ref()).await
     }
@@ -594,6 +602,7 @@ where
     where
         Cp: PartialOrd + Send + Sync,
         StoreError: Send,
+        CheckpointError: Send,
     {
         wait_until_processed(&self.progress, Some(token.checkpoint())).await
     }
@@ -624,7 +633,7 @@ where
     R: Reactor<AggregateId = S::Id, Metadata = S::Metadata> + Send + Sync + 'static,
     CS: snapshot::Store<String, Position = S::Checkpoint> + Send + Sync + 'static,
 {
-    type Error = Error<S::Error>;
+    type Error = Error<S::Error, CS::Error>;
 
     fn on_event<'a>(
         &'a mut self,
@@ -704,7 +713,7 @@ where
                 match next {
                     Some(RunEventOutcome::Processed) => {}
                     Some(RunEventOutcome::Stop) => return Ok(RunEventOutcome::Stop),
-                    None => return Err(Error::Checkpoint(Box::new(error))),
+                    None => return Err(Error::Checkpoint(error)),
                 }
             }
         }
@@ -783,14 +792,15 @@ mod tests {
 
     #[test]
     fn reactor_error_checkpoint_has_source() {
-        let err: Error<io::Error> = Error::Checkpoint(Box::new(io::Error::other("db unavailable")));
+        let err: Error<io::Error, io::Error> =
+            Error::Checkpoint(io::Error::other("db unavailable"));
         assert!(err.to_string().contains("checkpoint"));
         assert!(err.source().is_some());
     }
 
     #[test]
     fn reactor_error_reaction_has_source() {
-        let err: Error<io::Error> =
+        let err: Error<io::Error, io::Error> =
             Error::Reaction(Box::new(io::Error::other("side-effect failed")));
         assert!(err.to_string().contains("reaction failed"));
         assert!(err.source().is_some());
@@ -799,7 +809,7 @@ mod tests {
     #[test]
     fn reactor_error_runner_displays_transparently() {
         let inner: subscription::Error<io::Error> = subscription::Error::TaskPanicked;
-        let err: Error<io::Error> = Error::Runner(inner);
+        let err: Error<io::Error, io::Error> = Error::Runner(inner);
         assert!(err.to_string().contains("panicked"));
     }
 }

@@ -457,9 +457,12 @@ impl React<ItemAdded> for AlwaysFailsReactor {
 }
 
 /// Check that a reactor fails before it catches up, and return the reason.
-async fn failure_during_catch_up(
-    reactor: reactor::Running<u64, inmemory::Error>,
-) -> reactor::Error<inmemory::Error> {
+async fn failure_during_catch_up<CheckpointError>(
+    reactor: reactor::Running<u64, inmemory::Error, CheckpointError>,
+) -> reactor::Error<inmemory::Error, CheckpointError>
+where
+    CheckpointError: std::error::Error + Send + 'static,
+{
     let waited = tokio::time::timeout(Duration::from_secs(5), reactor.caught_up())
         .await
         .expect("caught_up must notice the failure");
@@ -650,13 +653,18 @@ async fn reactor_checkpoint_load_failure_surfaces_as_checkpoint_error() {
 /// Without a checkpoint store, there is no checkpoint error to handle. This
 /// only has to compile.
 #[tokio::test]
-async fn start_without_checkpoints_can_only_fail_to_read_the_store() {
+async fn without_checkpoints_there_is_no_checkpoint_error() {
     let repo = Repository::new(inmemory::Store::new());
     let reactor = RecordingReactor::new(Arc::new(Mutex::new(Vec::new())));
 
-    match repo.react(reactor).start().await {
-        Ok(reactor) => reactor.stop().await.unwrap(),
+    let reactor = match repo.react(reactor).start().await {
+        Ok(reactor) => reactor,
         Err(reactor::StartError::Store(error)) => panic!("{error}"),
+    };
+    match reactor.stop().await {
+        Ok(()) => {}
+        Err(reactor::Error::Runner(error)) => panic!("{error}"),
+        Err(reactor::Error::Reaction(error)) => panic!("{error}"),
     }
 }
 
@@ -756,7 +764,10 @@ async fn reactor_stops_when_checkpoint_retries_run_out() {
         .unwrap();
 
     let error = failure_during_catch_up(reactor).await;
-    assert!(matches!(error, reactor::Error::Checkpoint(_)));
+    let reactor::Error::Checkpoint(error) = error else {
+        panic!("expected a checkpoint error, got {error}");
+    };
+    assert_eq!(error.to_string(), "checkpoint store unreachable");
 }
 
 #[tokio::test]
