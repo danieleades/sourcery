@@ -493,13 +493,13 @@ where
     ///
     /// `loaded` is the aggregate that handled the command, or `None` for a new
     /// stream.
-    async fn commit<A, E>(
+    async fn commit<A>(
         &self,
         id: &S::Id,
         stream: Stream<A, S::Position>,
         events: NonEmpty<A::Event>,
         metadata: &S::Metadata,
-    ) -> Result<S::Checkpoint, command::Error<E, S::Position, S::Error>>
+    ) -> Result<S::Checkpoint, event::OptimisticCommitError<S::Position, S::Error>>
     where
         A: Aggregate + Send,
         A::Event: event::Kind + Serialize + Send + Sync,
@@ -532,16 +532,7 @@ where
         let committed = self
             .store
             .commit_events_optimistic::<A::Event>(A::KIND, id, version, events, metadata)
-            .await
-            .map_err(|error| match error {
-                event::OptimisticCommitError::Conflict(conflict) => {
-                    command::Error::Conflict(conflict)
-                }
-                event::OptimisticCommitError::Store(err)
-                | event::OptimisticCommitError::Serialization { source: err, .. } => {
-                    command::Error::Store(err)
-                }
-            })?;
+            .await?;
 
         if let Some(data) = snapshot {
             let position = committed.last_position;
@@ -557,9 +548,9 @@ where
     ///
     /// # Errors
     ///
-    /// Returns [`command::Error`] when the aggregate rejects the command,
+    /// Returns [`command::CreateError`] when the aggregate rejects the command,
     /// events cannot be encoded, or the store fails to persist. Returns
-    /// [`command::Error::AlreadyExists`] if the stream already exists.
+    /// [`command::CreateError::AlreadyExists`] if the stream already exists.
     pub const fn create<'a, A: Aggregate>(
         &'a self,
         id: &'a A::Id,
@@ -575,7 +566,7 @@ where
         id: &S::Id,
         command: &Cmd,
         metadata: &S::Metadata,
-    ) -> Result<Option<S::Checkpoint>, command::Error<A::Error, S::Position, S::Error>>
+    ) -> Result<Option<S::Checkpoint>, command::CreateError<A::Error, S::Error>>
     where
         A: Aggregate + HandleCreate<Cmd> + Send,
         A::Event: event::Kind + Serialize + Send + Sync,
@@ -585,17 +576,14 @@ where
     {
         let (stream, events) = <A as HandleCreate<Cmd>>::handle_create(command)
             .map(new_stream)
-            .map_err(command::Error::Rejected)?;
+            .map_err(command::CreateError::Rejected)?;
 
         // No preflight existence check: the commit expects a new stream, so it
-        // conflicts if there already is one. Trying again can't change that.
-        self.commit::<A, _>(id, stream, events, metadata)
+        // conflicts if there already is one.
+        self.commit(id, stream, events, metadata)
             .await
             .map(Some)
-            .map_err(|error| match error {
-                command::Error::Conflict(_) => command::Error::AlreadyExists,
-                error => error,
-            })
+            .map_err(command::CreateError::from_commit)
     }
 
     /// Execute a command against an existing aggregate stream.
@@ -646,9 +634,10 @@ where
             return Ok(None);
         };
 
-        self.commit::<A, _>(id, Stream::Existing(loaded), events, metadata)
+        self.commit(id, Stream::Existing(loaded), events, metadata)
             .await
             .map(Some)
+            .map_err(command::Error::from_commit)
     }
 
     /// Execute a command that may create or update an aggregate stream.
@@ -711,17 +700,19 @@ where
                 return Ok(None);
             };
 
-            self.commit::<A, _>(id, Stream::Existing(loaded), events, metadata)
+            self.commit(id, Stream::Existing(loaded), events, metadata)
                 .await
                 .map(Some)
+                .map_err(command::Error::from_commit)
         } else {
             let (stream, events) = <A as HandleCreate<Cmd>>::handle_create(command)
                 .map(new_stream)
                 .map_err(command::Error::Rejected)?;
 
-            self.commit::<A, _>(id, stream, events, metadata)
+            self.commit(id, stream, events, metadata)
                 .await
                 .map(Some)
+                .map_err(command::Error::from_commit)
         }
     }
 }

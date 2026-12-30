@@ -67,10 +67,7 @@ where
     Se: Error + Send + Sync + 'static,
 {
     match result {
-        Ok(_)
-        | Err(
-            command::Error::Rejected(_) | command::Error::NotFound | command::Error::AlreadyExists,
-        ) => Ok(()),
+        Ok(_) | Err(command::Error::Rejected(_) | command::Error::NotFound) => Ok(()),
         Err(command::Error::Conflict(e)) => Err(reactor::Failure::retry(e)),
         Err(command::Error::Load(e)) => Err(reactor::Failure::retry(e)),
         Err(command::Error::Store(e)) => Err(reactor::Failure::retry(e)),
@@ -232,12 +229,22 @@ impl React<OrderPlaced> for FulfillmentCoordinator {
                     amount_cents,
                     currency: "USD".to_string(),
                 };
-                classify(
-                    self.repo
-                        .create::<Payment>(&payment_id, &md)
-                        .execute(&command)
-                        .await,
-                )?;
+                let result = self
+                    .repo
+                    .create::<Payment>(&payment_id, &md)
+                    .execute(&command)
+                    .await;
+                match result {
+                    // As in `classify`: unless saving failed, there's nothing
+                    // left to do.
+                    Ok(())
+                    | Err(
+                        command::CreateError::AlreadyExists | command::CreateError::Rejected(_),
+                    ) => {}
+                    Err(command::CreateError::Store(error)) => {
+                        return Err(reactor::Failure::retry(error));
+                    }
+                }
             }
             Ok(())
         }

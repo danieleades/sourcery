@@ -47,7 +47,7 @@ match repo
 For an `upsert`, that includes another writer creating the stream first. In that case
 `conflict.expected` is `None`.
 
-`create` doesn't load anything, and returns `command::Error::AlreadyExists` if the stream
+`create` doesn't load anything, and returns `command::CreateError::AlreadyExists` if the stream
 exists, even if another writer created it a moment ago. Retrying couldn't help, so `create`
 has no `retry_conflicts`.
 

@@ -130,7 +130,7 @@ async fn add_item(repo: &Repository<inmemory::Store<String, ()>>, id: &str, name
 
     match repo.create::<Inventory>(&id, &()).execute(&command).await {
         Ok(()) => {}
-        Err(command::Error::NotFound | command::Error::AlreadyExists) => {
+        Err(command::CreateError::AlreadyExists) => {
             repo.update::<Inventory>(&id, &())
                 .execute(&command)
                 .await

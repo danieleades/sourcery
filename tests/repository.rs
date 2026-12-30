@@ -1079,7 +1079,7 @@ async fn create_that_loses_the_race_reports_that_the_aggregate_exists() {
         .await
         .unwrap_err();
 
-    assert!(matches!(error, command::Error::AlreadyExists));
+    assert!(matches!(error, command::CreateError::AlreadyExists));
 }
 
 /// `CommandFor` implies the bounds that a command needs, so generic code
@@ -1185,7 +1185,6 @@ async fn callers_get_the_error_of_the_command_they_ran() {
     match repo.update::<Counter>(&id, &()).execute(&DoubleValue).await {
         Ok(()) => {}
         Err(command::Error::NotFound) => panic!("not found"),
-        Err(command::Error::AlreadyExists) => panic!("already exists"),
         Err(command::Error::Conflict(error)) => panic!("{error}"),
         Err(command::Error::Load(error)) => panic!("{error}"),
         Err(command::Error::Store(error)) => panic!("{error}"),
@@ -1205,21 +1204,24 @@ async fn tracked_commands_can_be_spawned() {
             repo.create::<Counter>(&a, &())
                 .tracked()
                 .execute(&add)
-                .await,
+                .await
+                .unwrap(),
             repo.update::<Counter>(&a, &())
                 .tracked()
                 .execute(&add)
-                .await,
+                .await
+                .unwrap(),
             repo.upsert::<Counter>(&b, &())
                 .tracked()
                 .execute(&add)
-                .await,
+                .await
+                .unwrap(),
         ]
     })
     .await
     .unwrap();
 
-    assert!(tokens.iter().all(|token| matches!(token, Ok(Some(_)))));
+    assert!(tokens.iter().all(Option::is_some));
 }
 
 #[tokio::test]

@@ -32,7 +32,9 @@ pub use sourcery_macros::{Aggregate, DomainEvent, Projection};
 ///     .await?;
 /// ```
 pub mod command {
-    pub use sourcery_core::command::{Builder, CommandFor, Create, Error, Update, Upsert};
+    pub use sourcery_core::command::{
+        Builder, CommandFor, Create, CreateError, Error, Operation, Update, Upsert,
+    };
 }
 
 /// Storing events, and reading them back.
