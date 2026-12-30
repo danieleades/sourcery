@@ -100,6 +100,8 @@ replays them into the projection.
 | `Aggregate` | Trait for command-side entities |
 | `Projection` | Base trait for projections (`KIND`, identity types, `init`, `filters`) |
 | `ApplyProjection<E>` | Per-event handler for projections |
+| `Reactor` | Trait for acting on saved events |
+| `React<E>` | Per-event handler for reactors |
 | `projection::Filters` | Builder for event filter specs + handler closures |
 | `DomainEvent` | Marker trait for event structs |
 

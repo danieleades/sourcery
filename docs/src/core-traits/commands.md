@@ -55,6 +55,22 @@ if cmd.amount == 0 {
 }
 ```
 
+## Calling a Service
+
+Handlers can't call a service, such as one that looks up a price. They are synchronous on purpose: the result depends only on the aggregate and the command, so a handler is easy to test, and safe to run again after a conflict.
+
+Call the service first, and put what you learn in the command:
+
+```rust,ignore
+{{#include ../../../examples/coordination.rs:command}}
+```
+
+This is for fetching information. To *do* something, such as charging a card or sending an email, save the event first and act on it in a [reactor](../advanced/reactors.md). Otherwise the command could still be rejected after the card has been charged.
+
+## Changing Two Aggregates
+
+A command changes one aggregate. To change another as a result, [use a reactor](../advanced/reactors.md#coordinating-two-aggregates).
+
 ## Trait Reference
 
 ### The `Handle<C>` Trait

@@ -34,6 +34,7 @@
 - [Event Versioning](advanced/event-versioning.md)
 - [Custom Metadata](advanced/custom-metadata.md)
 - [Subscriptions](advanced/subscriptions.md)
+- [Reactors](advanced/reactors.md)
 - [Custom Stores](advanced/custom-stores.md)
 
 # Testing
