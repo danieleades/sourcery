@@ -74,7 +74,7 @@ let dashboard = subscription.current();
 
 ## Stopping a Subscription
 
-The `start()` method returns a `Subscription` handle. Call `stop()` for graceful shutdown:
+The `start()` method returns a `subscription::Running` handle. Call `stop()` for graceful shutdown:
 
 ```rust,ignore
 subscription.stop().await?;

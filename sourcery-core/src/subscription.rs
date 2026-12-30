@@ -46,7 +46,7 @@ pub struct CheckpointedEvents<S: Store + ?Sized> {
 /// closes that gap: it reports the highest *stable* global checkpoint through
 /// which the store guarantees no (further) matching event exists, letting a
 /// subscriber advance a global progress cursor across filtered-out events. This
-/// is what makes [`Subscription::wait_for`] resolve a global
+/// is what makes [`Running::wait_for`] resolve a global
 /// [`ConsistencyToken`] instead of stalling when a write does not touch the
 /// projection's filter.
 ///
@@ -67,7 +67,7 @@ pub enum Delivery<S: Store + ?Sized> {
 ///
 /// A token is produced *after a write* by
 /// [`Repository::consistency_token`](crate::repository::Repository::consistency_token)
-/// and consumed by [`Subscription::wait_for`], which blocks until a read-side
+/// and consumed by [`Running::wait_for`], which blocks until a read-side
 /// subscription has processed at least up to that point. Awaiting a token
 /// before querying a subscription-fed read model guarantees the model reflects
 /// the write — turning an eventually-consistent projection into a monotonic,
@@ -113,7 +113,7 @@ impl<C> ConsistencyToken<C> {
 pub enum WaitError {
     /// It stopped before processing those events.
     ///
-    /// To find out why, call [`Subscription::stop`] or
+    /// To find out why, call [`Running::stop`] or
     /// [`Running::stop`](crate::reactor::Running::stop).
     #[error("stopped before processing the requested events")]
     Stopped,
@@ -168,7 +168,7 @@ pub trait Store: event::Store {
     /// so that no matching event with checkpoint `<= F` can ever be delivered
     /// afterwards (i.e. `F` is below the store's stability boundary). This lets
     /// subscribers advance a *global* progress cursor across filtered-out
-    /// events, which [`Subscription::wait_for`] relies on. Stores that
+    /// events, which [`Running::wait_for`] relies on. Stores that
     /// cannot cheaply compute a frontier may omit it, at the cost of
     /// `wait_for` stalling for tokens beyond the projection's own events.
     fn subscribe(
@@ -210,7 +210,7 @@ pub trait Store: event::Store {
     ///
     /// This mints a global, projection-independent read-your-writes token: call
     /// it after a write to capture "the log now includes my commit", then await
-    /// the token on any subscription via [`Subscription::wait_for`]. Unlike
+    /// the token on any subscription via [`Running::wait_for`]. Unlike
     /// [`latest_matching_checkpoint`](Self::latest_matching_checkpoint), it is unfiltered, so
     /// the token is meaningful regardless of which projection later
     /// consumes it.
@@ -338,7 +338,7 @@ where
 ///
 /// [`stop()`]: Self::stop
 #[must_use = "dropping this stops the subscription"]
-pub struct Subscription<P, Cp, StoreError>
+pub struct Running<P, Cp, StoreError>
 where
     StoreError: std::error::Error + 'static,
 {
@@ -353,7 +353,7 @@ where
     handle: SubscriptionHandle<StoreError>,
 }
 
-impl<P, Cp, StoreError> Subscription<P, Cp, StoreError>
+impl<P, Cp, StoreError> Running<P, Cp, StoreError>
 where
     StoreError: std::error::Error + 'static,
 {
@@ -646,7 +646,7 @@ where
     /// ones as they are committed.
     ///
     /// This returns once every matching event that was committed before the
-    /// call has been applied, so [`current`](Subscription::current) never
+    /// call has been applied, so [`current`](Running::current) never
     /// returns a state from before then. To limit how long that may take, put
     /// a timeout around this call. Dropping the future stops the task.
     ///
@@ -659,7 +659,7 @@ where
     ///
     /// `P` must implement [`Clone`] because each stream item yields an owned
     /// snapshot of the projection state.
-    pub async fn start(self) -> Result<Subscription<P, S::Checkpoint, S::Error>, Error<S::Error>>
+    pub async fn start(self) -> Result<Running<P, S::Checkpoint, S::Error>, Error<S::Error>>
     where
         P: Clone,
     {
@@ -717,7 +717,7 @@ where
         let task = tokio::spawn(runner.run(store, event_filters, from_checkpoint, stop_rx));
 
         match wait_until_processed(&progress_rx, catchup_target.as_ref()).await {
-            Ok(()) => Ok(Subscription {
+            Ok(()) => Ok(Running {
                 progress: progress_rx,
                 state,
                 handle: SubscriptionHandle::new(stop_tx, task),
@@ -965,7 +965,7 @@ where
 }
 
 /// Advance `observed` to `candidate` when it is greater, publishing the new
-/// global progress cursor to [`Subscription::wait_for`] waiters. `send_replace`
+/// global progress cursor to [`Running::wait_for`] waiters. `send_replace`
 /// ignores a dropped receiver.
 fn advance_observed<Cp>(
     observed: &mut Option<Cp>,

@@ -296,7 +296,7 @@ impl<'a, S: event::Store, M, A: Aggregate, Mode> Builder<'a, S, M, A, Mode> {
     /// Return a [`ConsistencyToken`] for the command's events.
     ///
     /// Pass it to
-    /// [`Subscription::wait_for`](crate::subscription::Subscription::wait_for)
+    /// [`Running::wait_for`](crate::subscription::Running::wait_for)
     /// to be sure that a live read model includes them. The token is `None` if
     /// the command produced no events.
     pub const fn tracked(
