@@ -7,9 +7,9 @@ use std::marker::PhantomData;
 
 use serde::{Serialize, de::DeserializeOwned};
 use sourcery_core::snapshot::{self, Snapshot};
-use sqlx::{AssertSqlSafe, PgPool, Type, TypeInfo, types::Json};
+use sqlx::{AssertSqlSafe, PgPool, types::Json};
 
-use crate::subscription::Watermark;
+use crate::subscription::Checkpoint;
 
 /// Error type for `PostgreSQL` snapshot operations.
 #[derive(Debug, thiserror::Error)]
@@ -34,7 +34,7 @@ pub enum Error {
 /// | Used for | `Pos` | Table |
 /// |---|---|---|
 /// | Aggregates | `i64`, the position in the stream | `es_snapshots` |
-/// | Projections, subscriptions and reactors | [`Watermark`] | `es_checkpoints` |
+/// | Projections, subscriptions and reactors | [`Checkpoint`] | `es_checkpoints` |
 ///
 /// The tables are separate so that an aggregate and a projection can share a
 /// kind and an id.
@@ -63,33 +63,39 @@ pub struct Store<Pos> {
 }
 
 mod private {
-    use sqlx::{Decode, Encode, Postgres, Type};
-
-    use crate::subscription::Watermark;
+    use crate::subscription::Checkpoint;
 
     /// A position that a snapshot can record.
-    pub trait Position: From<Self::Column> + Into<Self::Column> + Send + Sync {
+    pub trait Position: Send + Sync {
         /// Goes into SQL unescaped, so it must be a plain name.
         const TABLE: &'static str;
-        /// How it is stored. Postgres must order these as `Self` does.
-        type Column: Type<Postgres>
-            + for<'q> Encode<'q, Postgres>
-            + for<'r> Decode<'r, Postgres>
-            + Send
-            + Unpin;
+
+        fn from_column(position: i64) -> Self;
+        fn into_column(self) -> i64;
     }
 
     impl Position for i64 {
-        type Column = Self;
-
         const TABLE: &'static str = "es_snapshots";
+
+        fn from_column(position: i64) -> Self {
+            position
+        }
+
+        fn into_column(self) -> i64 {
+            self
+        }
     }
 
-    impl Position for Watermark {
-        /// Postgres compares arrays element by element.
-        type Column = [i64; 2];
-
+    impl Position for Checkpoint {
         const TABLE: &'static str = "es_checkpoints";
+
+        fn from_column(position: i64) -> Self {
+            Self(position)
+        }
+
+        fn into_column(self) -> i64 {
+            self.0
+        }
     }
 }
 
@@ -124,7 +130,7 @@ impl<Pos> Store<Pos> {
 #[tracing::instrument(skip(pool))]
 pub async fn migrate(pool: &PgPool) -> Result<(), sqlx::Error> {
     create_table::<i64>(pool).await?;
-    create_table::<Watermark>(pool).await
+    create_table::<Checkpoint>(pool).await
 }
 
 async fn create_table<Pos: private::Position>(pool: &PgPool) -> Result<(), sqlx::Error> {
@@ -133,14 +139,13 @@ async fn create_table<Pos: private::Position>(pool: &PgPool) -> Result<(), sqlx:
         CREATE TABLE IF NOT EXISTS {table} (
             kind       TEXT NOT NULL,
             id         TEXT NOT NULL,
-            position   {position} NOT NULL,
+            position   BIGINT NOT NULL,
             data       JSONB NOT NULL,
             created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
             PRIMARY KEY (kind, id)
         )
         ",
         table = Pos::TABLE,
-        position = Pos::Column::type_info().name(),
     )))
     .execute(pool)
     .await?;
@@ -169,19 +174,18 @@ where
             "SELECT position, data FROM {} WHERE kind = $1 AND id = $2",
             Pos::TABLE
         );
-        let row: Option<(Pos::Column, Json<serde_json::Value>)> =
-            sqlx::query_as(AssertSqlSafe(query))
-                .bind(kind)
-                .bind(id_key(id)?)
-                .fetch_optional(&self.pool)
-                .await?;
+        let row: Option<(i64, Json<serde_json::Value>)> = sqlx::query_as(AssertSqlSafe(query))
+            .bind(kind)
+            .bind(id_key(id)?)
+            .fetch_optional(&self.pool)
+            .await?;
 
         tracing::trace!(found = row.is_some(), "snapshot lookup");
         row.map(|(position, Json(data))| {
             let data =
                 serde_json::from_value(data).map_err(|e| Error::Deserialization(Box::new(e)))?;
             Ok(Snapshot {
-                position: position.into(),
+                position: Pos::from_column(position),
                 data,
             })
         })
@@ -210,7 +214,7 @@ where
         )))
         .bind(kind)
         .bind(id_key(id)?)
-        .bind(snapshot.position.into())
+        .bind(snapshot.position.into_column())
         .bind(Json(data))
         .execute(&self.pool)
         .await?;

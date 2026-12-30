@@ -61,7 +61,7 @@ pub mod event {
     pub mod postgres {
         pub use sourcery_postgres::{
             Error, Store,
-            subscription::{NOTIFY_CHANNEL, Watermark},
+            subscription::{Checkpoint, NOTIFY_CHANNEL},
         };
     }
 }

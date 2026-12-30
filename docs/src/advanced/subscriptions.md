@@ -158,7 +158,7 @@ When there is no single write to hang a token on, `repository.consistency_token(
 
 ### Why filtered-out writes still resolve
 
-A `ConsistencyToken` is **global** — a point in the commit order, independent of which events a given projection consumes. So a token can name a write the subscription filters out entirely. The subscription still resolves it: alongside matching events, the store delivers `Delivery::Frontier` markers that advance a global progress cursor across filtered-out commits. Without frontiers, `wait_for` would stall forever on such a token because the projection's own cursor would never reach it.
+A `ConsistencyToken` is **global** — a point in the order of all events, independent of which events a given projection consumes. So a token can name a write the subscription filters out entirely. The subscription still resolves it: alongside matching events, the store delivers `Delivery::Frontier` markers that advance a global progress cursor across filtered-out commits. Without frontiers, `wait_for` would stall forever on such a token because the projection's own cursor would never reach it.
 
 ### Across process boundaries
 
@@ -190,8 +190,18 @@ Each stream item is a `Delivery`:
 Both built-in stores implement the trait:
 
 - The in-memory store uses `tokio::sync::broadcast`, with the global position as its checkpoint.
-- The PostgreSQL store uses `LISTEN/NOTIFY` for low-latency wake-ups plus a polling fallback, and a transaction-id high-water-mark for its checkpoint, so events are never skipped when positions become visible out of order under concurrent commits.
+- The PostgreSQL store uses `LISTEN/NOTIFY` for low-latency wake-ups, and also polls in case a notification is lost. Events that commit out of order are [never skipped](#subscriptions-on-postgresql).
 - PostgreSQL subscriptions survive outages. If the database is busy or unreachable, they log a warning, keep retrying, and carry on from where they were. Subscriptions sharing a store also share one listener connection, opened in addition to your pool.
+
+## Subscriptions on PostgreSQL
+
+Transactions can commit in a different order from the one they inserted their events in. To avoid skipping one that commits late, a subscription holds back later events until the transactions that were writing before them have ended. The library's own writes take milliseconds, so you'll rarely notice.
+
+- **Keep your own changes to `es_events` short.** If you change that table with your own SQL and leave the transaction open, every subscription and reactor waits for it, and so does a subscription's `start()`. Projection snapshots aren't saved in the meantime. Transactions that don't change `es_events` never hold anything up.
+- **Connect to the primary server.** Every connection in the pool must lead to it. A read replica doesn't know what is being written on the primary, so subscribing to one is an error. You can load aggregates and projections from a replica if you give it a pool and store of its own.
+- **Let that server assign the positions.** Subscriptions rely on them increasing. Don't insert events with positions you chose yourself, or set a `CACHE` on the sequence. For the same reason, you can't subscribe to a database that receives its events through logical replication.
+
+You can restore a `pg_dump` into a new server, and subscriptions resume from the checkpoints in it. But if you ever lose committed events, for example by restoring an older backup or failing over to a replica that was behind, new events reuse the lost positions. Restart the application, so that running subscriptions go back as well. If you keep snapshots in another database, delete those that were saved after that point.
 
 ## When to Use Subscriptions
 

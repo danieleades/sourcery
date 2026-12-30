@@ -1,34 +1,14 @@
 //! Push-based subscriptions for the `PostgreSQL` event store.
 //!
-//! # The problem
+//! Events are delivered in the order of their position. Transactions can commit
+//! in a different order, so an event is held back for as long as an earlier one
+//! might still appear.
 //!
-//! A `BIGSERIAL` position is assigned when a row is *inserted* but only becomes
-//! visible when its transaction *commits*. Under concurrent writers those two
-//! orders diverge: a transaction can reserve a low position, run for a while,
-//! and commit *after* a higher-positioned transaction. A naive subscriber that
-//! tracks "highest position seen" would step over the lower position forever —
-//! and the gap is invisible, because uncommitted rows don't appear in queries.
-//!
-//! # The fix: transaction-id high-water-mark
-//!
-//! Every event is stamped with the writing transaction's id
-//! (`xid BIGINT DEFAULT pg_current_xact_id()::text::bigint`). A subscriber
-//! reads `pg_snapshot_xmin(pg_current_snapshot())` — the oldest transaction
-//! still running — and delivers only events whose `xid` is **below** it.
-//! Everything below `xmin` is settled forever, so it can never sprout a
-//! lower-positioned sibling. Events at or above `xmin` are withheld until the
-//! snapshot advances.
-//!
-//! Delivery is ordered by `(xid, position)` and the cursor is the
-//! [`Watermark`] of the last delivered event. Because we never deliver a
-//! transaction until its `xid < xmin`, and `xmin` only advances, every
-//! subsequently delivered event has a strictly greater `xid` than anything
-//! delivered before — so delivery is gap-free and strictly increasing in
-//! `(xid, position)`, exactly what [`subscription::Store`] requires.
-//!
-//! `LISTEN/NOTIFY` provides low-latency wake-ups; a periodic poll is the
-//! correctness safety-net, because a rolled-back oldest transaction advances
-//! `xmin` without emitting a notification, and notifications are best-effort.
+//! `LISTEN/NOTIFY` only makes delivery faster. Subscriptions also check
+//! regularly, because notifications can be lost, and there is none when a
+//! transaction that held back events is rolled back.
+
+// The module `boundary` explains how to tell which events are final.
 
 use std::{fmt::Display, str::FromStr, sync::Arc, time::Duration};
 
@@ -38,15 +18,18 @@ use sourcery_core::{
     event,
     subscription::{self, Checkpointed, Delivery},
 };
-use sqlx::{PgPool, Postgres, QueryBuilder, Row};
+use sqlx::{PgConnection, PgPool, Postgres, QueryBuilder};
 
 pub use crate::wakeup::NOTIFY_CHANNEL;
-use crate::{Error, Store};
+use crate::{
+    Error, Store,
+    boundary::{Boundary, Observation},
+    row_to_stored_event,
+};
 
-/// How often a subscriber re-polls when no notification arrives. This is the
-/// safety-net that releases events gated behind a transaction that rolled back
-/// (a rollback advances `xmin` without firing a notification).
-const POLL_INTERVAL: Duration = Duration::from_millis(250);
+/// First wait between attempts while the database is unavailable. It doubles
+/// each time, up to [`MAX_RETRY_DELAY`].
+const RETRY_DELAY: Duration = Duration::from_millis(50);
 
 /// Longest wait between attempts while the database is unavailable.
 const MAX_RETRY_DELAY: Duration = Duration::from_secs(5);
@@ -54,50 +37,18 @@ const MAX_RETRY_DELAY: Duration = Duration::from_secs(5);
 /// Maximum rows drained per query while catching up.
 const BATCH_LIMIT: usize = 1024;
 
-/// A result row: the writing transaction id paired with the decoded event.
-type EventRow<Id, M> = (i64, event::Envelope<Id, i64, serde_json::Value, M>);
+/// Longest wait between attempts to find a settled checkpoint, which makes 75
+/// ms in total.
+const MAX_SETTLE_DELAY: Duration = Duration::from_millis(40);
 
-/// Commit-ordered subscription cursor: `(xid, position)`, lexicographically
-/// ordered (the `xid` field first, so derived `Ord` gives the right order).
+/// Marks how far a subscription has got.
 ///
-/// `xid` is the writing transaction's id; `position` breaks ties between
-/// events written by the same transaction.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct Watermark {
-    /// Writing transaction id (`pg_current_xact_id()`), stored as `BIGINT`.
-    pub xid: i64,
-    /// Global event position (`BIGSERIAL`).
-    pub position: i64,
-}
-
-impl From<[i64; 2]> for Watermark {
-    fn from([xid, position]: [i64; 2]) -> Self {
-        Self { xid, position }
-    }
-}
-
-impl From<Watermark> for [i64; 2] {
-    fn from(Watermark { xid, position }: Watermark) -> Self {
-        [xid, position]
-    }
-}
-
-impl Watermark {
-    /// Sorts before every event.
-    const START: Self = Self {
-        xid: 0,
-        position: 0,
-    };
-
-    /// Sorts after every event of the transactions before `xid`, and before
-    /// every other event.
-    fn last_before(xid: i64) -> Option<Self> {
-        Some(Self {
-            xid: xid.checked_sub(1)?,
-            position: i64::MAX,
-        })
-    }
-}
+/// It is the position of an event. It has a type of its own so that it can't be
+/// mixed up with the version of a stream: only a checkpoint is safe to resume
+/// from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Checkpoint(pub(crate) i64);
 
 /// Append the filter match clause: an `OR` of per-filter predicates, wrapped in
 /// parentheses. An empty filter set matches nothing (`false`), and an event
@@ -135,31 +86,18 @@ pub(crate) fn push_filter_predicate<Id: Display>(
 /// Select the events that match `filters` after a checkpoint, leaving room for
 /// more conditions and the order.
 fn select_after<Id: Display>(
-    from: Option<&Watermark>,
+    from: Option<Checkpoint>,
     filters: &[event::Filter<Id, i64>],
 ) -> QueryBuilder<Postgres> {
-    let from = from.copied().unwrap_or(Watermark::START);
     let mut qb = QueryBuilder::new(
-        "SELECT event_id, aggregate_kind, aggregate_id, event_kind, position, xid, data, metadata \
-         FROM es_events WHERE (xid, position) > (",
+        "SELECT event_id, aggregate_kind, aggregate_id, event_kind, position, data, metadata FROM \
+         es_events WHERE ",
     );
-    qb.push_bind(from.xid)
-        .push(", ")
-        .push_bind(from.position)
-        .push(") AND ");
     push_filter_predicate(&mut qb, filters);
+    if let Some(from) = from {
+        qb.push(" AND position > ").push_bind(from.0);
+    }
     qb
-}
-
-/// Build an [`event::Envelope`] and its `xid` from a result row.
-fn row_to_event<Id, M>(row: &sqlx::postgres::PgRow) -> Result<EventRow<Id, M>, Error>
-where
-    Id: FromStr,
-    <Id as FromStr>::Err: std::error::Error + Send + Sync + 'static,
-    M: serde::de::DeserializeOwned,
-{
-    let xid: i64 = row.try_get("xid")?;
-    Ok((xid, crate::row_to_stored_event::<Id, M>(row)?))
 }
 
 /// Whether an error comes from the database being busy or unreachable, rather
@@ -184,64 +122,91 @@ fn is_transient(error: &Error) -> bool {
     }
 }
 
-/// Run a read, retrying with increasing delays for as long as the database is
-/// unavailable. Any other error is returned.
-///
-/// A subscription must outlive an outage: it holds its place in the stream, so
-/// it can carry on exactly where it left off.
-async fn retry<T, F>(mut read: impl FnMut() -> F) -> Result<T, Error>
-where
-    F: Future<Output = Result<T, Error>>,
-{
-    let mut delay = Duration::from_millis(50);
-    loop {
-        match read().await {
-            Err(error) if is_transient(&error) => {
-                tracing::warn!(%error, ?delay, "database unavailable; subscription will retry");
-                tokio::time::sleep(delay).await;
-                delay = (delay * 2).min(MAX_RETRY_DELAY);
-            }
-            result => return result,
-        }
-    }
+async fn is_replica(connection: &mut PgConnection) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT pg_is_in_recovery()")
+        .fetch_one(connection)
+        .await
 }
 
-/// The current stability boundary: `pg_snapshot_xmin` of a fresh snapshot.
-///
-/// Every transaction with `xid < xmin` is settled forever, so its events can
-/// never be undercut by a lower-positioned in-flight sibling. Captured once per
-/// drain cycle and shared by [`load_stable_batch`] and the frontier derivation
-/// so both agree on exactly which events are stable.
-async fn current_xmin(pool: &PgPool) -> Result<i64, Error> {
-    let row = sqlx::query("SELECT pg_snapshot_xmin(pg_current_snapshot())::text::bigint AS xmin")
-        .fetch_one(pool)
-        .await?;
-    Ok(row.get("xmin"))
+type Event<Id, M> = event::Envelope<Id, i64, serde_json::Value, M>;
+
+/// Reads the events of one subscription.
+struct Reader<Id> {
+    pool: PgPool,
+    filters: Vec<event::Filter<Id, i64>>,
+    /// How far the subscription has got.
+    cursor: Option<Checkpoint>,
+    boundary: Boundary,
+    /// Whether any read has succeeded yet.
+    has_started: bool,
 }
 
-/// Load the next stable batch after `cursor`, ordered by `(xid, position)`.
-///
-/// Only events from settled transactions (`xid < xmin`) are returned, using the
-/// caller-supplied `xmin` so the batch and the cycle's frontier share one
-/// boundary.
-async fn load_stable_batch<Id, M>(
-    pool: &PgPool,
-    filters: &[event::Filter<Id, i64>],
-    cursor: Watermark,
-    xmin: i64,
-) -> Result<Vec<EventRow<Id, M>>, Error>
+impl<Id> Reader<Id>
 where
     Id: Display + FromStr + Sync,
     <Id as FromStr>::Err: std::error::Error + Send + Sync + 'static,
-    M: serde::de::DeserializeOwned,
 {
-    let mut qb = select_after(Some(&cursor), filters);
-    qb.push(" AND xid < ").push_bind(xmin);
-    qb.push(" ORDER BY xid, position LIMIT ")
-        .push_bind(i64::try_from(BATCH_LIMIT).expect("BATCH_LIMIT fits in i64"));
+    /// Read the next events that are final. If there are fewer than
+    /// [`BATCH_LIMIT`], those are all of them.
+    async fn read<M: serde::de::DeserializeOwned>(&mut self) -> Result<Vec<Event<Id, M>>, Error> {
+        // The pool could give the next connection to another server.
+        let mut connection = self.pool.acquire().await?;
+        let observation = Observation::read(&mut connection).await?;
+        self.boundary.update(observation);
+        self.has_started = true;
 
-    let rows = qb.build().fetch_all(pool).await?;
-    rows.iter().map(row_to_event::<Id, M>).collect()
+        match self.boundary.settled() {
+            Some(settled) if self.cursor < Some(settled) => {
+                self.load_batch(&mut connection, settled).await
+            }
+            _ => Ok(Vec::new()),
+        }
+    }
+
+    async fn load_batch<M: serde::de::DeserializeOwned>(
+        &self,
+        connection: &mut PgConnection,
+        settled: Checkpoint,
+    ) -> Result<Vec<Event<Id, M>>, Error> {
+        let mut query = select_after(self.cursor, &self.filters);
+        query.push(" AND position <= ").push_bind(settled.0);
+        query
+            .push(" ORDER BY position LIMIT ")
+            .push_bind(i64::try_from(BATCH_LIMIT).expect("BATCH_LIMIT fits in i64"));
+
+        let rows = query.build().fetch_all(connection).await?;
+        rows.iter().map(row_to_stored_event).collect()
+    }
+
+    /// Like [`read`](Self::read), but keep trying while the database is
+    /// unavailable.
+    ///
+    /// A subscription must outlive an outage: it holds its place in the stream,
+    /// so it can carry on exactly where it left off.
+    async fn read_with_retries<M: serde::de::DeserializeOwned>(
+        &mut self,
+    ) -> Result<Vec<Event<Id, M>>, Error> {
+        let mut delay = RETRY_DELAY;
+        loop {
+            match self.read().await {
+                Err(error) if self.can_retry(&error) => {
+                    tracing::warn!(%error, ?delay, "subscription interrupted; will retry");
+                    tokio::time::sleep(delay).await;
+                    delay = (delay * 2).min(MAX_RETRY_DELAY);
+                }
+                result => return result,
+            }
+        }
+    }
+
+    fn can_retry(&self, error: &Error) -> bool {
+        match error {
+            // During a failover, the server can be a replica for a while. But
+            // if it is one from the start, that's a mistake.
+            Error::ReadReplica => self.has_started,
+            error => is_transient(error),
+        }
+    }
 }
 
 impl<Id, M> subscription::Store for Store<Id, M>
@@ -255,75 +220,66 @@ where
         filters: &[event::Filter<Self::Id, Self::Position>],
         from: Option<Self::Checkpoint>,
     ) -> impl Stream<Item = Result<Delivery<Self>, Self::Error>> + Send + '_ {
-        let pool = self.pool.clone();
         let wakeups = Arc::clone(&self.wakeups);
-        let filters = filters.to_vec();
-        let mut cursor = from.unwrap_or(Watermark::START);
+        let mut reader = Reader {
+            pool: self.pool.clone(),
+            filters: filters.to_vec(),
+            cursor: from,
+            boundary: Boundary::default(),
+            has_started: false,
+        };
 
-        async_stream::stream! {
+        async_stream::try_stream! {
             let mut wakeups = wakeups.subscribe();
-            let mut ticker = tokio::time::interval(POLL_INTERVAL);
-            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-
             loop {
-                // Capture the stability boundary once, then drain and derive the
-                // frontier against the *same* `xmin`. This is the correctness
-                // crux: if the frontier used a fresher `xmin` than the drain, a
-                // matching event could have become stable in `(cursor, frontier]`
-                // without being delivered, and advancing a waiter past it would
-                // break read-your-writes. Tying both to one `xmin` makes the
-                // frontier provably cover only delivered matching events.
-                let xmin = match retry(|| current_xmin(&pool)).await {
-                    Ok(xmin) => xmin,
-                    Err(error) => {
-                        yield Err(error);
-                        return;
-                    }
-                };
-
-                // Drain every stable event (`xid < xmin`) past the cursor.
-                loop {
-                    let batch = match retry(|| load_stable_batch::<Id, M>(&pool, &filters, cursor, xmin)).await {
-                        Ok(batch) => batch,
-                        Err(error) => {
-                            yield Err(error);
-                            return;
-                        }
-                    };
-
-                    let drained = batch.len();
-                    for (xid, event) in batch {
-                        cursor = Watermark { xid, position: event.position };
-                        yield Ok(Delivery::Event(Checkpointed { checkpoint: cursor, event }));
-                    }
-
-                    if drained < BATCH_LIMIT {
-                        break;
-                    }
+                let events = reader.read_with_retries().await?;
+                let has_more = events.len() == BATCH_LIMIT;
+                for event in events {
+                    let checkpoint = Checkpoint(event.position);
+                    reader.cursor = Some(checkpoint);
+                    yield Delivery::Event(Checkpointed { checkpoint, event });
+                }
+                if has_more {
+                    continue;
                 }
 
-                // Every matching event with `xid < xmin` is now delivered, so the
-                // highest checkpoint guaranteed delivered is everything strictly
-                // below the boundary: `(xmin - 1, i64::MAX)`. This synthetic
-                // watermark only advances waiters' global progress; it is never a
-                // resume or dedup cursor (those use real event watermarks), and a
-                // later real event has `xid >= xmin`, so it sorts strictly above
-                // the frontier and is never skipped.
-                if let Some(frontier) = Watermark::last_before(xmin) {
-                    yield Ok(Delivery::Frontier(frontier));
+                // The rest of the final events don't match the filters.
+                if let Some(settled) = reader.boundary.settled()
+                    && reader.cursor < Some(settled)
+                {
+                    reader.cursor = Some(settled);
+                    yield Delivery::Frontier(settled);
                 }
 
-                // Wait for a commit notification or the poll tick.
                 tokio::select! {
                     Ok(()) = wakeups.changed() => {}
-                    _ = ticker.tick() => {}
+                    () = tokio::time::sleep(reader.boundary.next_check()) => {}
                 }
             }
         }
     }
 
     async fn frontier(&self) -> Result<Option<Self::Checkpoint>, Self::Error> {
-        Ok(Watermark::last_before(current_xmin(&self.pool).await?))
+        let mut boundary = Boundary::default();
+        loop {
+            // Don't hold the connection while waiting.
+            let mut connection = self.pool.acquire().await?;
+            let observation = match Observation::read(&mut connection).await {
+                // Loading from a replica is fine, but it can't tell what is
+                // final.
+                Err(Error::ReadReplica) => return Ok(None),
+                observation => observation?,
+            };
+            drop(connection);
+            boundary.update(observation);
+            // The library's own writers take a few milliseconds. Others could
+            // take any time, and aren't worth waiting for.
+            let settled = boundary.settled();
+            if settled.is_some() || boundary.next_check() > MAX_SETTLE_DELAY {
+                return Ok(settled);
+            }
+            tokio::time::sleep(boundary.next_check()).await;
+        }
     }
 
     fn load_range(
@@ -331,24 +287,23 @@ where
         filters: &[event::Filter<Self::Id, Self::Position>],
         after: Option<&Self::Checkpoint>,
         up_to: Option<&Self::Checkpoint>,
-    ) -> impl Stream<Item = Result<event::Envelope<Id, i64, serde_json::Value, M>, Self::Error>> + Send
-    {
-        let mut query = select_after(after, filters);
+    ) -> impl Stream<Item = Result<Event<Id, M>, Self::Error>> + Send {
+        let mut query = select_after(after.copied(), filters);
         if let Some(up_to) = up_to {
-            query
-                .push(" AND (xid, position) <= (")
-                .push_bind(up_to.xid)
-                .push(", ")
-                .push_bind(up_to.position)
-                .push(")");
+            query.push(" AND position <= ").push_bind(up_to.0);
         }
-        query.push(" ORDER BY xid, position");
+        query.push(" ORDER BY position");
+        let needs_primary = up_to.is_some();
 
         // Planned each time, as in `load_events`.
         async_stream::try_stream! {
-            for await row in query.build().persistent(false).fetch(&self.pool) {
-                let (_, event) = row_to_event::<Id, M>(&row?)?;
-                yield event;
+            let mut connection = self.pool.acquire().await?;
+            // A replica may not have received every event up to a frontier.
+            if needs_primary && is_replica(&mut connection).await? {
+                Err(Error::ReadReplica)?;
+            }
+            for await row in query.build().persistent(false).fetch(&mut *connection) {
+                yield row_to_stored_event(&row?)?;
             }
         }
     }
@@ -357,30 +312,20 @@ where
         &self,
         filters: &[event::Filter<Self::Id, Self::Position>],
     ) -> Result<Option<Self::Checkpoint>, Self::Error> {
-        let mut qb = QueryBuilder::<Postgres>::new("SELECT xid, position FROM es_events WHERE ");
+        // Not `max(position)`, which would read every match.
+        let mut qb = QueryBuilder::<Postgres>::new("SELECT position FROM es_events WHERE ");
         push_filter_predicate(&mut qb, filters);
-        qb.push(" ORDER BY xid DESC, position DESC LIMIT 1");
-
-        let row = qb.build().fetch_optional(&self.pool).await?;
-        Ok(row.map(|row| Watermark {
-            xid: row.get("xid"),
-            position: row.get("position"),
-        }))
+        qb.push(" ORDER BY position DESC LIMIT 1");
+        let latest = qb.build_query_scalar().fetch_optional(&self.pool).await?;
+        Ok(latest.map(Checkpoint))
     }
 
     async fn latest_checkpoint(&self) -> Result<Option<Self::Checkpoint>, Self::Error> {
-        // Unfiltered, plain visibility: the caller's just-committed write is
-        // included. Not `xmin`-gated — the token need only *become* stable,
-        // which it does once the writing transaction finishes and `xmin` passes
-        // it.
-        let row = sqlx::query(
-            "SELECT xid, position FROM es_events ORDER BY xid DESC, position DESC LIMIT 1",
-        )
-        .fetch_optional(&self.pool)
-        .await?;
-        Ok(row.map(|row| Watermark {
-            xid: row.get("xid"),
-            position: row.get("position"),
-        }))
+        // This doesn't have to be settled yet. It includes what the caller has
+        // just written, and subscriptions reach it once it is.
+        let latest: Option<i64> = sqlx::query_scalar("SELECT max(position) FROM es_events")
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(latest.map(Checkpoint))
     }
 }
