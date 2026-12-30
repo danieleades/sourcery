@@ -536,7 +536,6 @@ async fn reactor_exhausting_max_retries_surfaces_as_reaction_error() {
 }
 
 /// Issues a command in reaction to an event: mirrors each `ItemAdded` from
-/// Issues a command in reaction to an event: mirrors each `ItemAdded` from
 /// `source_id` into the "mirror" inventory. Scoped with `event_for` so its own
 /// writes do not feed back into it.
 #[derive(Clone)]
@@ -547,15 +546,20 @@ struct MirroringReactor {
 
 impl Reactor for MirroringReactor {
     type AggregateId = String;
+    type InstanceId = String;
     type Metadata = ();
 
     const KIND: &'static str = "mirroring-reactor";
 
-    fn filters<S>(&self) -> reactor::Filters<S, Self>
+    fn instance_id(&self) -> &String {
+        &self.source_id
+    }
+
+    fn filters<S>(source_id: &String) -> reactor::Filters<S, Self>
     where
         S: sourcery::event::Store<Id = Self::AggregateId, Metadata = Self::Metadata>,
     {
-        reactor::Filters::new().event_for::<Inventory, ItemAdded>(&self.source_id)
+        reactor::Filters::new().event_for::<Inventory, ItemAdded>(source_id)
     }
 }
 
@@ -632,7 +636,7 @@ async fn reactor_issues_commands_in_reaction_to_events() {
 /// Checkpoint store that always returns an error on `load`.
 struct UnreachableCheckpointStore;
 
-impl snapshot::Store<String> for UnreachableCheckpointStore {
+impl snapshot::Store<()> for UnreachableCheckpointStore {
     type Error = io::Error;
     type Position = u64;
 
@@ -644,7 +648,7 @@ impl snapshot::Store<String> for UnreachableCheckpointStore {
     async fn load<T>(
         &self,
         _kind: &str,
-        _id: &String,
+        (): &(),
     ) -> Result<Option<Snapshot<Self::Position, T>>, Self::Error>
     where
         T: serde::de::DeserializeOwned,
@@ -655,7 +659,7 @@ impl snapshot::Store<String> for UnreachableCheckpointStore {
     fn save<T>(
         &self,
         _: &str,
-        _: &String,
+        (): &(),
         _: Snapshot<Self::Position, T>,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send
     where
@@ -716,18 +720,18 @@ impl FlakyCheckpointStore {
     }
 }
 
-impl snapshot::Store<String> for FlakyCheckpointStore {
+impl snapshot::Store<()> for FlakyCheckpointStore {
     type Error = io::Error;
     type Position = u64;
 
-    async fn load<T>(&self, kind: &str, id: &String) -> Result<Option<Snapshot<u64, T>>, io::Error>
+    async fn load<T>(&self, kind: &str, (): &()) -> Result<Option<Snapshot<u64, T>>, io::Error>
     where
         T: serde::de::DeserializeOwned,
     {
-        self.inner.load(kind, id).await.map_err(io::Error::other)
+        self.inner.load(kind, &()).await.map_err(io::Error::other)
     }
 
-    async fn save<T>(&self, kind: &str, id: &String, new: Snapshot<u64, T>) -> Result<(), io::Error>
+    async fn save<T>(&self, kind: &str, (): &(), new: Snapshot<u64, T>) -> Result<(), io::Error>
     where
         T: Serialize + Send,
     {
@@ -738,7 +742,7 @@ impl snapshot::Store<String> for FlakyCheckpointStore {
             return Err(io::Error::other("checkpoint store unreachable"));
         }
         self.inner
-            .save(kind, id, new)
+            .save(kind, &(), new)
             .await
             .map_err(io::Error::other)
     }
@@ -773,7 +777,7 @@ async fn reactor_survives_failing_to_save_its_checkpoint() {
     // The failed saves are retried without repeating any reactions.
     assert_eq!(*seen.lock().unwrap(), ["apple", "banana"]);
     let saved = checkpoints
-        .load::<()>(RecordingReactor::KIND, &"default".to_string())
+        .load::<()>(RecordingReactor::KIND, &())
         .await
         .unwrap();
     assert_eq!(saved.map(|saved| saved.position), Some(1));
@@ -990,15 +994,20 @@ struct AllEventsReactor {
 
 impl Reactor for AllEventsReactor {
     type AggregateId = String;
+    type InstanceId = String;
     type Metadata = ();
 
     const KIND: &'static str = "all-events-reactor";
 
-    fn filters<S>(&self) -> reactor::Filters<S, Self>
+    fn instance_id(&self) -> &String {
+        &self.source_id
+    }
+
+    fn filters<S>(source_id: &String) -> reactor::Filters<S, Self>
     where
         S: sourcery::event::Store<Id = Self::AggregateId, Metadata = Self::Metadata>,
     {
-        reactor::Filters::new().events_for::<Inventory>(&self.source_id)
+        reactor::Filters::new().events_for::<Inventory>(source_id)
     }
 }
 
@@ -1085,11 +1094,16 @@ struct OverlappingReactor {
 
 impl Reactor for OverlappingReactor {
     type AggregateId = String;
+    type InstanceId = ();
     type Metadata = ();
 
     const KIND: &'static str = "overlapping-reactor";
 
-    fn filters<S>(&self) -> reactor::Filters<S, Self>
+    fn instance_id(&self) -> &() {
+        &()
+    }
+
+    fn filters<S>((): &()) -> reactor::Filters<S, Self>
     where
         S: sourcery::event::Store<Id = Self::AggregateId, Metadata = Self::Metadata>,
     {
@@ -1157,6 +1171,61 @@ async fn overlapping_filters_run_and_retry_each_handler_separately() {
     assert_eq!(*seen.lock().unwrap(), ["event", "enum", "enum"]);
 }
 
+/// Sends the name of every item to one URL.
+#[derive(Reactor)]
+#[reactor(kind = "webhook", events(ItemAdded))]
+struct Webhook {
+    #[reactor(instance_id)]
+    url: &'static str,
+    sent: Arc<Mutex<Vec<(&'static str, String)>>>,
+}
+
+impl React<ItemAdded> for Webhook {
+    fn react(
+        &self,
+        _: EventContext<'_, String, ()>,
+        event: &ItemAdded,
+    ) -> impl Future<Output = Result<(), reactor::Failure>> + Send {
+        self.sent
+            .lock()
+            .unwrap()
+            .push((self.url, event.name.clone()));
+        std::future::ready(Ok(()))
+    }
+}
+
+#[tokio::test]
+async fn each_reactor_instance_has_its_own_progress() {
+    let repo = Repository::new(inmemory::Store::new());
+    let checkpoints = snapshot::inmemory::Store::<u64>::new();
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let run = async |url| {
+        let webhook = Webhook {
+            url,
+            sent: Arc::clone(&sent),
+        };
+        let reactor = repo
+            .react(webhook)
+            .with_checkpoints(checkpoints.clone(), snapshot::Policy::Always)
+            .start()
+            .await
+            .unwrap();
+        reactor.caught_up().await.unwrap();
+        reactor.stop().await.unwrap();
+    };
+
+    add_item(&repo, "inv1", "apple").await;
+    run("a").await;
+    // "a" is past this event, but "b" isn't.
+    run("b").await;
+    add_item(&repo, "inv1", "pear").await;
+    run("a").await;
+
+    let sent = sent.lock().unwrap();
+    let expected = [("a", "apple"), ("b", "apple"), ("a", "pear")];
+    assert_eq!(*sent, expected.map(|(url, name)| (url, name.to_string())));
+}
+
 /// An event that `Inventory` doesn't list, as if it had been removed.
 #[derive(Clone, Serialize, Deserialize, DomainEvent)]
 #[event(kind = "item-removed")]
@@ -1167,11 +1236,16 @@ struct InventoryReactor(Arc<AtomicUsize>);
 
 impl Reactor for InventoryReactor {
     type AggregateId = String;
+    type InstanceId = ();
     type Metadata = ();
 
     const KIND: &'static str = "inventory-reactor";
 
-    fn filters<S>(&self) -> reactor::Filters<S, Self>
+    fn instance_id(&self) -> &() {
+        &()
+    }
+
+    fn filters<S>((): &()) -> reactor::Filters<S, Self>
     where
         S: sourcery::event::Store<Id = String, Metadata = ()>,
     {
@@ -1271,11 +1345,16 @@ struct RecordingReactorV2(Arc<Mutex<Vec<String>>>);
 
 impl Reactor for RecordingReactorV2 {
     type AggregateId = String;
+    type InstanceId = ();
     type Metadata = ();
 
     const KIND: &'static str = RecordingReactor::KIND;
 
-    fn filters<S>(&self) -> reactor::Filters<S, Self>
+    fn instance_id(&self) -> &() {
+        &()
+    }
+
+    fn filters<S>((): &()) -> reactor::Filters<S, Self>
     where
         S: event::Store<Id = String, Metadata = ()>,
     {

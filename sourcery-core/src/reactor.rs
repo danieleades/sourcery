@@ -4,7 +4,7 @@
 //! subscription, but performs side effects instead of folding a read model.
 //! With a checkpoint store configured, delivery is at-least-once with resume.
 
-use std::{borrow::Cow, error::Error as StdError, future::Future, pin::Pin, time::Duration};
+use std::{error::Error as StdError, future::Future, pin::Pin, time::Duration};
 
 use serde::de::DeserializeOwned;
 
@@ -41,14 +41,24 @@ pub trait Reactor: Send + Sync + Sized + 'static {
     type AggregateId;
     /// Metadata type expected by this reactor's handlers.
     type Metadata;
+    /// What tells apart reactors of this type that run side by side, such as
+    /// the URL that each one sends events to.
+    ///
+    /// Use `()` if there is only one.
+    type InstanceId;
 
-    /// Stable checkpoint-store instance id for this logical reactor instance.
-    fn checkpoint_id(&self) -> Cow<'static, str> {
-        Cow::Borrowed("default")
-    }
+    /// Which instance this is.
+    ///
+    /// Its progress is saved under this, together with [`KIND`](Self::KIND).
+    /// Two reactors with the same `InstanceId` would share their progress, and
+    /// miss events after a restart.
+    fn instance_id(&self) -> &Self::InstanceId;
 
     /// Declare the event filters and handlers this reactor consumes.
-    fn filters<S>(&self) -> Filters<S, Self>
+    ///
+    /// They can only depend on the instance ID, because the saved progress is
+    /// only valid for the events that they select.
+    fn filters<S>(instance_id: &Self::InstanceId) -> Filters<S, Self>
     where
         S: event::Store<Id = Self::AggregateId, Metadata = Self::Metadata>;
 }
@@ -388,7 +398,8 @@ where
     pub fn with_checkpoints<CS2>(self, store: CS2, policy: snapshot::Policy) -> Builder<S, R, CS2>
     where
         S: subscription::Store,
-        CS2: snapshot::Store<String, Position = S::Checkpoint>,
+        R::InstanceId: Sync,
+        CS2: snapshot::Store<R::InstanceId, Position = S::Checkpoint>,
     {
         Builder {
             store: self.store,
@@ -413,7 +424,8 @@ where
     S::Data: Send,
     S::Metadata: Send + Sync,
     R: Reactor<AggregateId = S::Id, Metadata = S::Metadata> + Send + Sync + 'static,
-    CS: snapshot::Store<String, Position = S::Checkpoint> + Send + Sync + 'static,
+    R::InstanceId: Sync,
+    CS: snapshot::Store<R::InstanceId, Position = S::Checkpoint> + Send + Sync + 'static,
 {
     /// Start the reactor in a background task.
     ///
@@ -437,16 +449,15 @@ where
             retry_policy,
         } = self;
 
-        let checkpoint_id = reactor.checkpoint_id().into_owned();
         let from_checkpoint = checkpoints
             .store
-            .load::<()>(R::KIND, &checkpoint_id)
+            .load::<()>(R::KIND, reactor.instance_id())
             .await
             .map_err(StartError::Checkpoint)?
             .map(|snapshot| snapshot.position);
         let (progress_tx, progress) = tokio::sync::watch::channel(from_checkpoint.clone());
 
-        let routes = reactor.filters::<S>().routes;
+        let routes = R::filters::<S>(reactor.instance_id()).routes;
         let event_filters = routes.event_filters();
         let catchup_target = store
             .latest_matching_checkpoint(&event_filters)
@@ -456,7 +467,6 @@ where
         let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
         let strategy = ReactorStrategy {
             reactor,
-            checkpoint_id,
             checkpoints,
             routes,
             retry_policy,
@@ -599,7 +609,6 @@ where
     R: Reactor<AggregateId = S::Id, Metadata = S::Metadata>,
 {
     reactor: R,
-    checkpoint_id: String,
     checkpoints: snapshot::Enabled<CS>,
     routes: Routes<S, ReactHandler<R, S>>,
     retry_policy: RetryPolicy,
@@ -610,7 +619,8 @@ impl<S, R, CS> ReactorStrategy<S, R, CS>
 where
     S: subscription::Store,
     R: Reactor<AggregateId = S::Id, Metadata = S::Metadata>,
-    CS: snapshot::Store<String, Position = S::Checkpoint>,
+    R::InstanceId: Sync,
+    CS: snapshot::Store<R::InstanceId, Position = S::Checkpoint>,
 {
     /// Save the checkpoint if `policy` says so.
     async fn save_checkpoint(
@@ -625,7 +635,7 @@ where
             };
             self.checkpoints
                 .store
-                .save(R::KIND, &self.checkpoint_id, snapshot)
+                .save(R::KIND, self.reactor.instance_id(), snapshot)
                 .await?;
             self.events_since_checkpoint = 0;
         }
@@ -643,7 +653,8 @@ where
     S::Data: Send,
     S::Metadata: Send + Sync,
     R: Reactor<AggregateId = S::Id, Metadata = S::Metadata> + Send + Sync + 'static,
-    CS: snapshot::Store<String, Position = S::Checkpoint> + Send + Sync + 'static,
+    R::InstanceId: Sync,
+    CS: snapshot::Store<R::InstanceId, Position = S::Checkpoint> + Send + Sync + 'static,
 {
     type Error = Error<S::Error, CS::Error>;
 

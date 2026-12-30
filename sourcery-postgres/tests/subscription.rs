@@ -902,11 +902,16 @@ struct Ignore;
 
 impl Reactor for Ignore {
     type AggregateId = Uuid;
+    type InstanceId = ();
     type Metadata = TestMetadata;
 
     const KIND: &'static str = Seen::KIND;
 
-    fn filters<S>(&self) -> reactor::Filters<S, Self>
+    fn instance_id(&self) -> &() {
+        &()
+    }
+
+    fn filters<S>((): &()) -> reactor::Filters<S, Self>
     where
         S: event::Store<Id = Uuid, Metadata = TestMetadata>,
     {

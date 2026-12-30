@@ -3,7 +3,10 @@
 #![allow(clippy::option_if_let_else)]
 #![allow(clippy::needless_continue)]
 
-use darling::{FromDeriveInput, FromMeta, util::PathList};
+use darling::{
+    FromDeriveInput, FromField, FromMeta, ast,
+    util::{Flag, Ignored, PathList},
+};
 use heck::ToUpperCamelCase;
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
@@ -109,12 +112,23 @@ struct ProjectionArgs {
 #[darling(attributes(reactor), supports(any))]
 struct ReactorArgs {
     ident: Ident,
+    data: ast::Data<Ignored, ReactorField>,
     kind: String,
     #[darling(default)]
     aggregate_id: Option<TypeExpr>,
     #[darling(default)]
     metadata: Option<TypeExpr>,
     events: PathList,
+}
+
+/// Configuration for the `#[reactor(...)]` attribute on a field.
+#[derive(Debug, FromField)]
+#[darling(attributes(reactor))]
+struct ReactorField {
+    ident: Option<Ident>,
+    ty: syn::Type,
+    /// Whether this field tells apart reactors of the same type.
+    instance_id: Flag,
 }
 
 /// Configuration for the `#[event(...)]` attribute.
@@ -543,13 +557,20 @@ fn generate_projection_impl(args: ProjectionArgs, input: &DeriveInput) -> TokenS
 ///   `String`)
 /// - `metadata = Type` - Override `Reactor::Metadata` (default: `()`)
 ///
+/// ## On a field
+/// - `instance_id` - What tells apart reactors of this type that run side by
+///   side, such as the URL that each one sends events to. Each saves its own
+///   progress under it. Without this, there must only be one
+///
 /// # Example
 ///
 /// ```ignore
 /// #[derive(Reactor)]
-/// #[reactor(kind = "shipping", events(OrderPlaced))]
-/// struct Shipping {
-///     shop: Shop,
+/// #[reactor(kind = "webhook", events(OrderPlaced))]
+/// struct Webhook {
+///     #[reactor(instance_id)]
+///     url: String,
+///     client: HttpClient,
 /// }
 /// ```
 #[proc_macro_derive(Reactor, attributes(reactor))]
@@ -579,13 +600,41 @@ fn generate_reactor_impl(args: ReactorArgs, input: &DeriveInput) -> TokenStream2
     let metadata_ty = type_or(args.metadata, || parse_quote!(()));
     let events = args.events.iter();
 
+    let fields = args
+        .data
+        .take_struct()
+        .map_or_else(Vec::new, |fields| fields.fields);
+    let mut instance_ids = fields
+        .into_iter()
+        .enumerate()
+        .filter(|(_, field)| field.instance_id.is_present());
+    let (instance_id_ty, instance_id) = match instance_ids.next() {
+        Some((index, field)) => {
+            let member = field.ident.map_or_else(|| index.into(), syn::Member::Named);
+            (field.ty, quote!(self.#member))
+        }
+        None => (parse_quote!(()), quote!(())),
+    };
+    if let Some((_, field)) = instance_ids.next() {
+        return darling::Error::custom(
+            "only one field can be the instance ID: to use several, put them in a struct",
+        )
+        .with_span(&field.instance_id.span())
+        .write_errors();
+    }
+
     quote! {
         impl #impl_generics ::sourcery::Reactor for #name #ty_generics #where_clause {
             const KIND: &'static str = #kind;
             type AggregateId = #aggregate_id_ty;
             type Metadata = #metadata_ty;
+            type InstanceId = #instance_id_ty;
 
-            fn filters<S>(&self) -> ::sourcery::reactor::Filters<S, Self>
+            fn instance_id(&self) -> &Self::InstanceId {
+                &#instance_id
+            }
+
+            fn filters<S>(_: &Self::InstanceId) -> ::sourcery::reactor::Filters<S, Self>
             where
                 S: ::sourcery::event::Store<Id = Self::AggregateId, Metadata = Self::Metadata>,
             {
