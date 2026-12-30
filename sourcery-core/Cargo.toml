@@ -31,7 +31,7 @@ thiserror = { version = "2", default-features = false, features = ["std"] }
 tokio = { version = "1", default-features = false, features = ["sync", "rt", "macros", "time"] }
 tokio-stream = { version = "0.1", default-features = false, features = ["sync"] }
 tracing = { version = "0.1", default-features = false, features = ["attributes", "std"] }
-uuid = { version = "1", default-features = false, features = ["std", "v4", "v5"] }
+uuid = { version = "1", default-features = false, features = ["serde", "std", "v4", "v5"] }
 
 [dev-dependencies]
 anyhow = { version = "1", default-features = false, features = ["std"] }

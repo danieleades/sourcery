@@ -51,14 +51,6 @@ Policies work the same way for subscriptions, reactor checkpoints and projection
 {{#include ../../../sourcery-core/src/snapshot.rs:snapshot_store_trait}}
 ```
 
-A `Key` says what the snapshot is of:
-
-```rust,ignore
-{{#include ../../../sourcery-core/src/snapshot.rs:snapshot_key}}
-```
-
-Every part of it must match when loading. The `revision` is what [rebuilds a projection when its events change](#changing-a-projection). It's always the default for aggregates and reactors.
-
 Stores only load and save; the repository applies the policy. Writers can finish out of order, so `save` must never replace a snapshot with one from the same or an earlier position.
 
 ## The `Snapshot` Type
@@ -125,16 +117,17 @@ let subscription = repo
     .await?;
 ```
 
-To read a saved snapshot yourself, such as in a test, build its key with `Key::projection`, `Key::aggregate` or `Key::reactor`:
-
-```rust,ignore
-let key = snapshot::Key::projection::<LoyaltySummary, event::inmemory::Store<String, ()>>(&());
-let saved = snapshots.load::<LoyaltySummary>(key).await?;
-```
+A custom store that only handles certain id types must implement `snapshot::Store` for `projection::SnapshotId<'_, InstanceId>` to be used with projections. The built-in stores accept any id that can be serialised.
 
 ### Changing a Projection
 
-A snapshot only includes the events that the projection received when it was saved. If you then list another event, the snapshot is missing the older ones of that kind. So the key of a projection's snapshot has a `revision`, which is a hash of its filters. A projection with different filters doesn't find the old snapshot:
+A snapshot only includes the events that the projection received when it was saved. If you then list another event, the snapshot is missing the older ones of that kind. So a projection's snapshots are saved under its `KIND` and a `SnapshotId`:
+
+```rust,ignore
+{{#include ../../../sourcery-core/src/projection.rs:snapshot_id}}
+```
+
+A projection with different filters has another `revision`, so it doesn't find the old snapshot:
 
 | Change | What happens |
 |--------|--------------|
@@ -153,6 +146,13 @@ WHERE kind = 'loyalty.summary'
 ```
 
 Deleting one that is still in use only means that it's rebuilt. The table also holds reactor checkpoints, which must not be deleted, so keep the condition on `kind`.
+
+To read a saved snapshot yourself, such as in a test, use the same id:
+
+```rust,ignore
+let id = projection::SnapshotId::new::<LoyaltySummary, event::inmemory::Store<String, ()>>(&());
+let saved = snapshots.load::<LoyaltySummary>(LoyaltySummary::KIND, &id).await?;
+```
 
 [Reactors](subscriptions.md#changing-a-reactors-events) keep their checkpoint when their events change. Aggregates aren't affected, because loading one fails if it has [an event that the aggregate doesn't list](event-versioning.md#removing-an-event).
 

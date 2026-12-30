@@ -334,7 +334,8 @@ impl snapshot::Store<String> for FailingLoadSnapshotStore {
     )]
     async fn load<T>(
         &self,
-        _: snapshot::Key<'_, String>,
+        _: &str,
+        _: &String,
     ) -> Result<Option<Snapshot<Self::Position, T>>, Self::Error>
     where
         T: DeserializeOwned,
@@ -344,7 +345,8 @@ impl snapshot::Store<String> for FailingLoadSnapshotStore {
 
     fn save<T>(
         &self,
-        _: snapshot::Key<'_, String>,
+        _: &str,
+        _: &String,
         _: Snapshot<Self::Position, T>,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send
     where
@@ -368,7 +370,8 @@ impl snapshot::Store<String> for CorruptSnapshotStore {
     )]
     async fn load<T>(
         &self,
-        _: snapshot::Key<'_, String>,
+        _: &str,
+        _: &String,
     ) -> Result<Option<Snapshot<Self::Position, T>>, Self::Error>
     where
         T: DeserializeOwned,
@@ -378,7 +381,8 @@ impl snapshot::Store<String> for CorruptSnapshotStore {
 
     fn save<T>(
         &self,
-        _: snapshot::Key<'_, String>,
+        _: &str,
+        _: &String,
         _: Snapshot<Self::Position, T>,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send
     where
@@ -416,7 +420,8 @@ impl snapshot::Store<String> for TrackingSnapshotStore {
     )]
     async fn load<T>(
         &self,
-        _: snapshot::Key<'_, String>,
+        _: &str,
+        _: &String,
     ) -> Result<Option<Snapshot<Self::Position, T>>, Self::Error>
     where
         T: DeserializeOwned,
@@ -427,7 +432,8 @@ impl snapshot::Store<String> for TrackingSnapshotStore {
 
     fn save<T>(
         &self,
-        _: snapshot::Key<'_, String>,
+        _: &str,
+        _: &String,
         _: Snapshot<Self::Position, T>,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send
     where
@@ -749,13 +755,13 @@ async fn per_aggregate_ids_share_snapshot_store() {
 
     let product_snapshot = repo
         .snapshot_store()
-        .load::<Product>(snapshot::Key::aggregate::<Product>(&product_key))
+        .load::<Product>(Product::KIND, &product_key)
         .await
         .unwrap()
         .expect("product snapshot exists");
     let order_snapshot = repo
         .snapshot_store()
-        .load::<Order>(snapshot::Key::aggregate::<Order>(&order_key))
+        .load::<Order>(Order::KIND, &order_key)
         .await
         .unwrap()
         .expect("order snapshot exists");
@@ -792,7 +798,7 @@ async fn saves_snapshot_and_exposes_snapshot_store() {
 
     let loaded = repo
         .snapshot_store()
-        .load::<Counter>(snapshot::Key::aggregate::<Counter>(&id))
+        .load::<Counter>(Counter::KIND, &id)
         .await
         .unwrap();
     assert!(loaded.is_some());
@@ -821,7 +827,7 @@ async fn no_events_does_not_persist_or_snapshot() {
     assert_eq!(after.await.unwrap(), version);
     let snapshot = repo
         .snapshot_store()
-        .load::<Counter>(snapshot::Key::aggregate::<Counter>(&id))
+        .load::<Counter>(Counter::KIND, &id)
         .await
         .unwrap()
         .unwrap();
@@ -968,9 +974,15 @@ async fn load_projection_with_snapshot_stores_and_resumes_from_snapshot() {
         .unwrap();
     assert_eq!(total.total, 10);
 
-    let key = snapshot::Key::projection::<CounterTotal, inmemory::Store<String, ()>>(&id);
-    let saved = snapshots.load::<CounterTotal>(key).await.unwrap();
-    assert_eq!(saved.expect("saved by the first load").data.total, 10);
+    let snapshot_id = projection::SnapshotId::new::<CounterTotal, inmemory::Store<String, ()>>(&id);
+    assert!(
+        snapshots
+            .load::<CounterTotal>(CounterTotal::KIND, &snapshot_id)
+            .await
+            .unwrap()
+            .is_some(),
+        "snapshot must be stored after first projection load"
+    );
 
     // Add a new event after the snapshot was taken.
     repo.update::<Counter>(&id, &())

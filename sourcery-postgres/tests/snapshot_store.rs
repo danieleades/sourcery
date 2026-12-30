@@ -3,7 +3,7 @@
 //! These tests require Docker to be running and will spin up a `PostgreSQL`
 //! container using testcontainers.
 
-use sourcery_core::snapshot::{Key, Revision, Snapshot, Store as _};
+use sourcery_core::snapshot::{Snapshot, Store as _};
 use sourcery_postgres::snapshot::{Store, migrate};
 use sqlx::{AssertSqlSafe, PgPool};
 use testcontainers::{ContainerAsync, runners::AsyncRunner};
@@ -56,36 +56,28 @@ async fn load_returns_none_for_nonexistent_snapshot() {
     migrate(&db.pool).await.unwrap();
 
     let id = Uuid::new_v4();
-    let result = store
-        .load::<String>(key("test.aggregate", &id))
-        .await
-        .unwrap();
+    let result = store.load::<String>("test.aggregate", &id).await.unwrap();
 
     assert!(result.is_none());
 }
 
-fn key<'a, Id>(kind: &'static str, id: &'a Id) -> Key<'a, Id> {
-    Key {
-        kind,
-        revision: Revision::default(),
-        id,
-    }
-}
-
 /// Save `data` at `position`.
-async fn save<Id>(store: &Store<i64>, key: Key<'_, Id>, position: i64, data: &str)
+async fn save<Id>(store: &Store<i64>, kind: &str, id: &Id, position: i64, data: &str)
 where
     Id: serde::Serialize + Send + Sync,
 {
-    store.save(key, Snapshot { position, data }).await.unwrap();
+    store
+        .save(kind, id, Snapshot { position, data })
+        .await
+        .unwrap();
 }
 
 /// Load the stored position and data.
-async fn load<Id>(store: &Store<i64>, key: Key<'_, Id>) -> (i64, String)
+async fn load<Id>(store: &Store<i64>, kind: &str, id: &Id) -> (i64, String)
 where
     Id: serde::Serialize + Send + Sync,
 {
-    let snapshot = store.load(key).await.unwrap().unwrap();
+    let snapshot = store.load(kind, id).await.unwrap().unwrap();
     (snapshot.position, snapshot.data)
 }
 
@@ -102,8 +94,8 @@ async fn save_keeps_the_latest_position() {
         (10, "same", (10, "first")),
         (20, "newer", (20, "newer")),
     ] {
-        save(&store, key("test.aggregate", &id), position, data).await;
-        let (position, data) = load(&store, key("test.aggregate", &id)).await;
+        save(&store, "test.aggregate", &id, position, data).await;
+        let (position, data) = load(&store, "test.aggregate", &id).await;
         assert_eq!((position, data.as_str()), expected);
     }
 }
@@ -117,42 +109,13 @@ async fn kinds_and_ids_are_isolated() {
     // Any serialisable id works, not just `Uuid`.
     let sku = "WIDGET-001".to_string();
 
-    save(&store, key("kind.a", &a), 1, "a").await;
-    save(&store, key("kind.b", &a), 2, "other kind").await;
-    save(&store, key("kind.a", &b), 3, "other id").await;
-    save(&store, key("kind.a", &sku), 4, "string id").await;
+    save(&store, "kind.a", &a, 1, "a").await;
+    save(&store, "kind.b", &a, 2, "other kind").await;
+    save(&store, "kind.a", &b, 3, "other id").await;
+    save(&store, "kind.a", &sku, 4, "string id").await;
 
-    assert_eq!(load(&store, key("kind.a", &a)).await, (1, "a".into()));
-    assert_eq!(
-        load(&store, key("kind.b", &a)).await,
-        (2, "other kind".into())
-    );
-    assert_eq!(
-        load(&store, key("kind.a", &b)).await,
-        (3, "other id".into())
-    );
-    assert_eq!(
-        load(&store, key("kind.a", &sku)).await,
-        (4, "string id".into())
-    );
-}
-
-#[tokio::test]
-async fn revisions_are_separate() {
-    let db = TestDb::new().await;
-    let store = Store::new(db.pool.clone());
-    migrate(&db.pool).await.unwrap();
-    let old = key("test.projection", &());
-    let new = Key {
-        revision: Uuid::new_v4().into(),
-        ..old
-    };
-
-    // The position check must not apply across revisions.
-    save(&store, old, 10, "old").await;
-    assert!(store.load::<String>(new).await.unwrap().is_none());
-    save(&store, new, 5, "new").await;
-
-    assert_eq!(load(&store, old).await, (10, "old".into()));
-    assert_eq!(load(&store, new).await, (5, "new".into()));
+    assert_eq!(load(&store, "kind.a", &a).await, (1, "a".into()));
+    assert_eq!(load(&store, "kind.b", &a).await, (2, "other kind".into()));
+    assert_eq!(load(&store, "kind.a", &b).await, (3, "other id".into()));
+    assert_eq!(load(&store, "kind.a", &sku).await, (4, "string id".into()));
 }

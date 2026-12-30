@@ -8,7 +8,6 @@ use std::marker::PhantomData;
 use serde::{Serialize, de::DeserializeOwned};
 use sourcery_core::snapshot::{self, Snapshot};
 use sqlx::{AssertSqlSafe, PgPool, Type, TypeInfo, types::Json};
-use uuid::Uuid;
 
 use crate::subscription::Watermark;
 
@@ -133,12 +132,11 @@ async fn create_table<Pos: private::Position>(pool: &PgPool) -> Result<(), sqlx:
         r"
         CREATE TABLE IF NOT EXISTS {table} (
             kind       TEXT NOT NULL,
-            revision   UUID NOT NULL,
             id         TEXT NOT NULL,
             position   {position} NOT NULL,
             data       JSONB NOT NULL,
             created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-            PRIMARY KEY (kind, revision, id)
+            PRIMARY KEY (kind, id)
         )
         ",
         table = Pos::TABLE,
@@ -162,20 +160,18 @@ where
     type Error = Error;
     type Position = Pos;
 
-    #[tracing::instrument(skip_all, fields(kind = key.kind))]
-    async fn load<T>(&self, key: snapshot::Key<'_, Id>) -> Result<Option<Snapshot<Pos, T>>, Error>
+    #[tracing::instrument(skip(self, id))]
+    async fn load<T>(&self, kind: &str, id: &Id) -> Result<Option<Snapshot<Pos, T>>, Error>
     where
         T: DeserializeOwned,
     {
-        let snapshot::Key { kind, revision, id } = key;
         let query = format!(
-            "SELECT position, data FROM {} WHERE kind = $1 AND revision = $2 AND id = $3",
+            "SELECT position, data FROM {} WHERE kind = $1 AND id = $2",
             Pos::TABLE
         );
         let row: Option<(Pos::Column, Json<serde_json::Value>)> =
             sqlx::query_as(AssertSqlSafe(query))
                 .bind(kind)
-                .bind(Uuid::from(revision))
                 .bind(id_key(id)?)
                 .fetch_optional(&self.pool)
                 .await?;
@@ -192,16 +188,11 @@ where
         .transpose()
     }
 
-    #[tracing::instrument(skip_all, fields(kind = key.kind))]
-    async fn save<T>(
-        &self,
-        key: snapshot::Key<'_, Id>,
-        snapshot: Snapshot<Pos, T>,
-    ) -> Result<(), Error>
+    #[tracing::instrument(skip(self, id, snapshot))]
+    async fn save<T>(&self, kind: &str, id: &Id, snapshot: Snapshot<Pos, T>) -> Result<(), Error>
     where
         T: Serialize + Send,
     {
-        let snapshot::Key { kind, revision, id } = key;
         let data =
             serde_json::to_value(&snapshot.data).map_err(|e| Error::Serialization(Box::new(e)))?;
 
@@ -209,16 +200,15 @@ where
         // later snapshot with an earlier one.
         sqlx::query(AssertSqlSafe(format!(
             r"
-            INSERT INTO {0} (kind, revision, id, position, data)
-            VALUES ($1, $2, $3, $4, $5)
-            ON CONFLICT (kind, revision, id)
+            INSERT INTO {0} (kind, id, position, data)
+            VALUES ($1, $2, $3, $4)
+            ON CONFLICT (kind, id)
             DO UPDATE SET position = EXCLUDED.position, data = EXCLUDED.data, created_at = now()
             WHERE {0}.position < EXCLUDED.position
             ",
             Pos::TABLE
         )))
         .bind(kind)
-        .bind(Uuid::from(revision))
         .bind(id_key(id)?)
         .bind(snapshot.position.into())
         .bind(Json(data))

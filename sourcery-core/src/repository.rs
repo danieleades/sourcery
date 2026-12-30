@@ -235,7 +235,7 @@ where
 
     async fn load(&self, id: &S::Id) -> Option<Snapshot<S::Position, A>> {
         self.store
-            .load(snapshot::Key::aggregate::<A>(id))
+            .load(A::KIND, id)
             .await
             .inspect_err(|error| {
                 tracing::error!(%error, "failed to load snapshot, falling back to full replay");
@@ -245,8 +245,7 @@ where
     }
 
     async fn save(&self, id: &S::Id, snapshot: Snapshot<S::Position, A>) {
-        let key = snapshot::Key::aggregate::<A>(id);
-        if let Err(error) = self.store.save(key, snapshot).await {
+        if let Err(error) = self.store.save(A::KIND, id, snapshot).await {
             tracing::warn!(%error, "failed to store aggregate snapshot");
         }
     }
@@ -775,14 +774,17 @@ where
             + Sync,
         P::InstanceId: Send + Sync,
         S::Id: Display,
-        PS: snapshot::Store<P::InstanceId, Position = S::Checkpoint> + Sync,
+        PS: for<'a> snapshot::Store<
+                projection::SnapshotId<'a, P::InstanceId>,
+                Position = S::Checkpoint,
+            >,
         M: Sync,
     {
         tracing::debug!("loading projection with snapshot");
 
-        let key = snapshot::Key::projection::<P, S>(instance_id);
+        let id = projection::SnapshotId::new::<P, S>(instance_id);
         let (mut projection, checkpoint) =
-            subscription::load_snapshot::<P, PS>(snapshots, key).await;
+            subscription::load_snapshot::<P, S, PS>(snapshots, &id).await;
 
         let routes = P::filters::<S>(instance_id).routes;
         let event_filters = routes.event_filters();
@@ -802,7 +804,7 @@ where
                 position: last.checkpoint.clone(),
                 data: &projection,
             };
-            if let Err(error) = snapshots.save(key, snapshot).await {
+            if let Err(error) = snapshots.save(P::KIND, &id, snapshot).await {
                 tracing::warn!(%error, "failed to store projection snapshot");
             }
         }

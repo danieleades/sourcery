@@ -68,7 +68,7 @@ pub mod event {
 
 /// Choosing the events for a projection.
 pub mod projection {
-    pub use sourcery_core::projection::{Error, Filters};
+    pub use sourcery_core::projection::{Error, Filters, SnapshotId};
 }
 
 /// Write-side event reactors.
@@ -127,9 +127,7 @@ pub mod subscription {
 
 /// Snapshot interfaces and built-in snapshot store implementations.
 pub mod snapshot {
-    pub use sourcery_core::snapshot::{
-        Disabled, Enabled, Key, Policy, Revision, Snapshot, Store, inmemory,
-    };
+    pub use sourcery_core::snapshot::{Disabled, Enabled, Policy, Snapshot, Store, inmemory};
 
     #[cfg(feature = "postgres")]
     #[cfg_attr(docsrs, doc(cfg(feature = "postgres")))]

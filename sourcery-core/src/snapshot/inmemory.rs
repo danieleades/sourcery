@@ -31,8 +31,8 @@ impl Error {
     }
 }
 
-/// Inner map type: one snapshot per key.
-type SnapshotMap<Pos> = HashMap<StoredKey, Snapshot<Pos, serde_json::Value>>;
+/// Inner map type: one snapshot per (`kind`, `id`) pair.
+type SnapshotMap<Pos> = HashMap<SnapshotKey, Snapshot<Pos, serde_json::Value>>;
 /// Thread-safe shared handle to the snapshot map.
 type SharedSnapshots<Pos> = Arc<RwLock<SnapshotMap<Pos>>>;
 
@@ -42,7 +42,7 @@ type SharedSnapshots<Pos> = Arc<RwLock<SnapshotMap<Pos>>>;
 /// Production systems should implement [`snapshot::Store`] with durable
 /// storage.
 ///
-/// Ids are kept in their serde-serialised form, so this single store
+/// Keys are the serde-serialised form of `(kind, id)`, so this single store
 /// type serves *any* `Id: Serialize` — including `()` for singleton projections
 /// — and one instance can hold snapshots keyed by several different id types at
 /// once. This matches the Postgres snapshot store, whose `TEXT` key
@@ -94,15 +94,12 @@ where
     type Error = Error;
     type Position = Pos;
 
-    #[tracing::instrument(skip_all, fields(kind = key.kind))]
-    async fn load<T>(
-        &self,
-        key: snapshot::Key<'_, Id>,
-    ) -> Result<Option<Snapshot<Pos, T>>, Self::Error>
+    #[tracing::instrument(skip(self, id))]
+    async fn load<T>(&self, kind: &str, id: &Id) -> Result<Option<Snapshot<Pos, T>>, Self::Error>
     where
         T: DeserializeOwned,
     {
-        let key = StoredKey::new(key)?;
+        let key = SnapshotKey::new(kind, id)?;
         let stored = {
             let snapshots = self.snapshots.read().expect("snapshot store lock poisoned");
             snapshots.get(&key).cloned()
@@ -121,16 +118,17 @@ where
         Ok(snapshot)
     }
 
-    #[tracing::instrument(skip_all, fields(kind = key.kind))]
+    #[tracing::instrument(skip(self, id, snapshot))]
     async fn save<T>(
         &self,
-        key: snapshot::Key<'_, Id>,
+        kind: &str,
+        id: &Id,
         snapshot: Snapshot<Pos, T>,
     ) -> Result<(), Self::Error>
     where
         T: Serialize + Send,
     {
-        let key = StoredKey::new(key)?;
+        let key = SnapshotKey::new(kind, id)?;
         let new = Snapshot {
             position: snapshot.position,
             data: serde_json::to_value(&snapshot.data).map_err(Error::serialization)?,
@@ -150,21 +148,24 @@ where
     }
 }
 
-/// A [`snapshot::Key`] with its id serialised, so that ids of any type fit in
-/// one map.
+/// Hash-map key for snapshots partitioned by aggregate kind and ID.
+///
+/// The id is stored as its serde-serialised string form so the store is generic
+/// over any `Id: Serialize`.
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
-struct StoredKey {
-    kind: &'static str,
-    revision: snapshot::Revision,
+struct SnapshotKey {
+    kind: String,
     id: String,
 }
 
-impl StoredKey {
-    fn new<Id: Serialize>(key: snapshot::Key<'_, Id>) -> Result<Self, Error> {
-        let snapshot::Key { kind, revision, id } = key;
+impl SnapshotKey {
+    /// Build a snapshot key from aggregate identity, serialising the id.
+    fn new<Id>(kind: &str, id: &Id) -> Result<Self, Error>
+    where
+        Id: Serialize,
+    {
         Ok(Self {
-            kind,
-            revision,
+            kind: kind.to_string(),
             id: serde_json::to_string(id).map_err(Error::serialization)?,
         })
     }
@@ -172,18 +173,8 @@ impl StoredKey {
 
 #[cfg(test)]
 mod tests {
-    use uuid::Uuid;
-
     use super::*;
-    use crate::snapshot::{Key, Revision, Store as _};
-
-    fn key<'a, Id>(kind: &'static str, id: &'a Id) -> Key<'a, Id> {
-        Key {
-            kind,
-            revision: Revision::default(),
-            id,
-        }
-    }
+    use crate::snapshot::Store as _;
 
     const fn snapshot(position: u64, data: &str) -> Snapshot<u64, &str> {
         Snapshot { position, data }
@@ -193,7 +184,7 @@ mod tests {
     async fn load_returns_none_for_missing() {
         let store = Store::<u64>::new();
         let result: Option<Snapshot<u64, String>> =
-            store.load(key("test", &"id".to_string())).await.unwrap();
+            store.load("test", &"id".to_string()).await.unwrap();
         assert!(result.is_none());
     }
 
@@ -209,32 +200,11 @@ mod tests {
             (11, "newer", (11, "newer")),
         ] {
             store
-                .save(key("test", &id), snapshot(position, data))
+                .save("test", &id, snapshot(position, data))
                 .await
                 .unwrap();
-            let loaded: Snapshot<u64, String> =
-                store.load(key("test", &id)).await.unwrap().unwrap();
+            let loaded: Snapshot<u64, String> = store.load("test", &id).await.unwrap().unwrap();
             assert_eq!((loaded.position, loaded.data.as_str()), expected);
-        }
-    }
-
-    #[tokio::test]
-    async fn revisions_are_separate() {
-        let store = Store::<u64>::new();
-        let old = key("test", &());
-        let new = Key {
-            revision: Uuid::max().into(),
-            ..old
-        };
-
-        // The position check must not apply across revisions.
-        store.save(old, snapshot(10, "old")).await.unwrap();
-        assert!(store.load::<String>(new).await.unwrap().is_none());
-        store.save(new, snapshot(5, "new")).await.unwrap();
-
-        for (key, expected) in [(old, "old"), (new, "new")] {
-            let loaded = store.load::<String>(key).await.unwrap().unwrap();
-            assert_eq!(loaded.data, expected);
         }
     }
 
@@ -245,22 +215,13 @@ mod tests {
         let store = Store::<u64>::new();
         let s1 = "s1".to_string();
 
-        store
-            .save(key("agg", &s1), snapshot(1, "string"))
-            .await
-            .unwrap();
-        store
-            .save(key("one", &()), snapshot(2, "unit"))
-            .await
-            .unwrap();
-        store
-            .save(key("agg", &7u32), snapshot(3, "int"))
-            .await
-            .unwrap();
+        store.save("agg", &s1, snapshot(1, "string")).await.unwrap();
+        store.save("one", &(), snapshot(2, "unit")).await.unwrap();
+        store.save("agg", &7u32, snapshot(3, "int")).await.unwrap();
 
-        let by_string: Snapshot<u64, String> = store.load(key("agg", &s1)).await.unwrap().unwrap();
-        let by_unit: Snapshot<u64, String> = store.load(key("one", &())).await.unwrap().unwrap();
-        let by_int: Snapshot<u64, String> = store.load(key("agg", &7u32)).await.unwrap().unwrap();
+        let by_string: Snapshot<u64, String> = store.load("agg", &s1).await.unwrap().unwrap();
+        let by_unit: Snapshot<u64, String> = store.load("one", &()).await.unwrap().unwrap();
+        let by_int: Snapshot<u64, String> = store.load("agg", &7u32).await.unwrap().unwrap();
 
         assert_eq!(by_string.data, "string");
         assert_eq!(by_unit.data, "unit");

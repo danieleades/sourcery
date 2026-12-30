@@ -10,7 +10,7 @@ use tokio_stream::{StreamExt, wrappers::WatchStream};
 
 use crate::{
     event,
-    projection::{EventHandler, Projection, Routes},
+    projection::{self, EventHandler, Projection, Routes},
     repository::private,
     snapshot::{self, Snapshot},
 };
@@ -562,10 +562,11 @@ where
         + Send
         + Sync,
     P::InstanceId: Sync,
-    SS: snapshot::Store<P::InstanceId, Position = S::Checkpoint> + Sync,
+    SS: for<'a> snapshot::Store<projection::SnapshotId<'a, P::InstanceId>, Position = S::Checkpoint>,
 {
     async fn load(&self, instance_id: &P::InstanceId) -> (P, Option<S::Checkpoint>) {
-        load_snapshot(&self.store, snapshot::Key::projection::<P, S>(instance_id)).await
+        let id = projection::SnapshotId::new::<P, S>(instance_id);
+        load_snapshot::<P, S, SS>(&self.store, &id).await
     }
 
     async fn save_if_due(
@@ -575,16 +576,16 @@ where
         checkpoint: &S::Checkpoint,
         projection: &P,
     ) {
-        // Building the key hashes the filters, so don't do it for every event.
+        // Building the id hashes the filters, so don't do it for every event.
         if !self.policy.is_due(*events_since) {
             return;
         }
-        let key = snapshot::Key::projection::<P, S>(instance_id);
+        let id = projection::SnapshotId::new::<P, S>(instance_id);
         let snapshot = Snapshot {
             position: checkpoint.clone(),
             data: projection,
         };
-        if let Err(error) = self.save_if_due(key, events_since, snapshot).await {
+        if let Err(error) = self.save_if_due(P::KIND, &id, events_since, snapshot).await {
             tracing::warn!(%error, "failed to store projection snapshot");
         }
     }
@@ -629,7 +630,7 @@ where
     /// Persist the projection and its progress to `store` when `policy` says
     /// so, for a faster restart.
     ///
-    /// The store is keyed by `P::InstanceId`.
+    /// The store is keyed by [`projection::SnapshotId`].
     ///
     /// A snapshot is only used if it was saved with the same filters. After you
     /// change which events the projection receives, it starts again from the
@@ -643,7 +644,10 @@ where
     where
         S::Id: Display,
         P: Serialize + DeserializeOwned,
-        SS: snapshot::Store<P::InstanceId, Position = S::Checkpoint>,
+        SS: for<'a> snapshot::Store<
+                projection::SnapshotId<'a, P::InstanceId>,
+                Position = S::Checkpoint,
+            >,
     {
         Builder {
             store: self.store,
@@ -997,24 +1001,25 @@ fn advance_observed<Cp>(
 ///
 /// Snapshot load failures are logged and treated as cache misses so the caller
 /// can still start from event replay.
-pub(crate) async fn load_snapshot<P, SS>(
+pub(crate) async fn load_snapshot<P, S, SS>(
     snapshots: &SS,
-    key: snapshot::Key<'_, P::InstanceId>,
-) -> (P, Option<SS::Position>)
+    id: &projection::SnapshotId<'_, P::InstanceId>,
+) -> (P, Option<S::Checkpoint>)
 where
+    S: Store,
     P: Projection + DeserializeOwned,
     P::InstanceId: Sync,
-    SS: snapshot::Store<P::InstanceId>,
+    SS: for<'a> snapshot::Store<projection::SnapshotId<'a, P::InstanceId>, Position = S::Checkpoint>,
 {
     let snapshot = snapshots
-        .load::<P>(key)
+        .load::<P>(P::KIND, id)
         .await
         .inspect_err(|error| tracing::error!(%error, "failed to load projection snapshot"))
         .ok()
         .flatten();
     match snapshot {
         Some(Snapshot { position, data }) => (data, Some(position)),
-        None => (P::init(key.id), None),
+        None => (P::init(id.instance_id), None),
     }
 }
 
