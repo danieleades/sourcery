@@ -259,7 +259,7 @@ async fn subscription_with_snapshot_resumes() {
 }
 
 // ============================================================================
-// Read-your-writes: consistency tokens + Subscription::wait_for
+// Read-your-writes: consistency tokens + subscription::Running::wait_for
 // ============================================================================
 //
 // A separate aggregate whose event `ItemCount` does NOT subscribe to. Writes

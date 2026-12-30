@@ -283,7 +283,7 @@ fn demonstrate_event_versioning() -> Result<(), DynError> {
 /// Print all four read models.
 async fn print_reports(
     repo: &AppRepo,
-    subscription: &sourcery::subscription::Subscription<RevenueDashboard, u64, AppError>,
+    subscription: &sourcery::subscription::Running<RevenueDashboard, u64, AppError>,
     catalogue: &Catalogue,
 ) -> Result<(), DynError> {
     println!("\n== read models ==");
