@@ -620,14 +620,14 @@ async fn one_snapshot_store_type_serves_every_use() {
         .stop()
         .await
         .unwrap();
-    repo.react(Ignore)
+    let reactor = repo
+        .react(Ignore)
         .with_checkpoints(snapshot::Store::new(db.pool.clone()), Policy::Always)
         .start()
         .await
-        .unwrap()
-        .stop()
-        .await
         .unwrap();
+    reactor.caught_up().await.unwrap();
+    reactor.stop().await.unwrap();
 
     // An aggregate may share its kind and id with a projection.
     let aggregate = Snapshot {

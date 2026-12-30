@@ -24,7 +24,7 @@ while let Some(dashboard) = updates.next().await {
 ```
 
 The instance ID argument matches the projection's `InstanceId` type. For singleton projections (`InstanceId = ()`), pass `()`.
-`start()` returns only after catch-up completes.
+`start()` returns once every event committed before the call has been applied, so `current()` never returns a state from before then. To limit how long that may take, put a timeout around `start()`.
 The projection must be `Clone`. It needs `Serialize` and `DeserializeOwned` only if you call `with_snapshots`.
 
 ## How Subscriptions Work
@@ -74,13 +74,13 @@ let dashboard = subscription.current();
 
 ## Stopping a Subscription
 
-The `start()` method returns a `Subscription` handle. Call `stop()` for graceful shutdown:
+The `start()` method returns a `subscription::Running` handle. Call `stop()` for graceful shutdown:
 
 ```rust,ignore
 subscription.stop().await?;
 ```
 
-The subscription processes any remaining events, saves a snapshot if the policy says one is due, then terminates. Dropping the subscription sends a best-effort stop signal, but use `stop()` when you need deterministic shutdown and error handling.
+The subscription finishes the event it's working on, saves a snapshot if the policy says one is due, then terminates. Dropping the subscription sends a best-effort stop signal, but use `stop()` when you need deterministic shutdown and error handling.
 
 ## Noticing a Failure
 

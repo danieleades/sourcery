@@ -259,7 +259,7 @@ async fn subscription_with_snapshot_resumes() {
 }
 
 // ============================================================================
-// Read-your-writes: consistency tokens + Subscription::wait_for
+// Read-your-writes: consistency tokens + subscription::Running::wait_for
 // ============================================================================
 //
 // A separate aggregate whose event `ItemCount` does NOT subscribe to. Writes
@@ -563,6 +563,27 @@ async fn updates_stream_ends_when_subscription_fails() {
         subscription.stop().await,
         Err(subscription::Error::EventDecode(_))
     ));
+}
+
+#[tokio::test]
+async fn start_returns_the_error_that_stopped_catch_up() {
+    let store = inmemory::Store::<String, ()>::new();
+    store
+        .commit_events(
+            Inventory::KIND,
+            &"inv".to_string(),
+            NonEmpty::singleton(MalformedItem {}),
+            &(),
+        )
+        .await
+        .unwrap();
+
+    let result = Repository::new(store)
+        .subscribe::<ItemCount>(())
+        .start()
+        .await;
+
+    assert!(matches!(result, Err(subscription::Error::EventDecode(_))));
 }
 
 /// Without snapshots, a projection can hold things that can't be serialised.

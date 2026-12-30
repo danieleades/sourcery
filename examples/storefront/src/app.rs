@@ -8,7 +8,7 @@
 use sourcery::{
     Repository,
     event::{self, inmemory},
-    snapshot,
+    reactor, snapshot,
 };
 
 use crate::metadata::RequestContext;
@@ -26,6 +26,9 @@ pub type AppSnapshots = snapshot::inmemory::Store<u64>;
 
 /// The application repository: optimistic concurrency, snapshot-backed.
 pub type AppRepo = Repository<AppStore, snapshot::Enabled<AppSnapshots>>;
+
+/// The running coordinator, which saves its checkpoints in memory.
+pub type RunningCoordinator = reactor::Running<u64, AppError, snapshot::inmemory::Error>;
 
 /// Build a fresh repository over an empty store.
 #[must_use]

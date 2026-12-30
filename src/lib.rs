@@ -77,7 +77,9 @@ pub mod projection {
 /// subscription, but performs side effects instead of folding a read model.
 /// With a checkpoint store configured, delivery is at-least-once with resume.
 pub mod reactor {
-    pub use sourcery_core::reactor::{Builder, Error, Failure, Filters, RetryPolicy, Running};
+    pub use sourcery_core::reactor::{
+        Builder, Error, Failure, Filters, RetryPolicy, Running, StartError,
+    };
 }
 
 /// Push-based projection subscriptions.
@@ -93,9 +95,9 @@ pub mod reactor {
 /// 1. Replays historical events (catch-up phase)
 /// 2. Transitions to processing live events as they are committed
 /// 3. Maintains the live projection, readable via
-///    [`current`](subscription::Subscription::current), with each subsequent
-///    update available through the opt-in stream from
-///    [`updates`](subscription::Subscription::updates)
+///    [`current`](subscription::Running::current), with each subsequent update
+///    available through the opt-in stream from
+///    [`updates`](subscription::Running::updates)
 ///
 /// # Example
 ///
@@ -118,8 +120,8 @@ pub mod reactor {
 /// ```
 pub mod subscription {
     pub use sourcery_core::subscription::{
-        Builder, Checkpointed, CheckpointedEvents, ConsistencyToken, Delivery, Error, Store,
-        Subscription, WaitError,
+        Builder, Checkpointed, CheckpointedEvents, ConsistencyToken, Delivery, Error, Running,
+        Store, WaitError,
     };
 }
 
