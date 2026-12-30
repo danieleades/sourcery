@@ -900,7 +900,7 @@ async fn retry_surfaces_non_concurrency_errors() {
         .await
         .unwrap_err();
 
-    assert!(matches!(err, command::Error::Rejected(_)));
+    assert!(matches!(err, command::UpdateError::Rejected(_)));
 }
 
 #[tokio::test]
@@ -1041,7 +1041,7 @@ async fn upsert_that_loses_the_race_to_create_reports_a_conflict() {
         .await
         .unwrap_err();
 
-    let command::Error::Conflict(conflict) = error else {
+    let command::UpsertError::Conflict(conflict) = error else {
         panic!("expected a conflict, got {error}");
     };
     let rival_version = repo
@@ -1079,7 +1079,7 @@ async fn create_that_loses_the_race_reports_that_the_aggregate_exists() {
         .await
         .unwrap_err();
 
-    assert!(matches!(error, command::Error::AlreadyExists));
+    assert!(matches!(error, command::CreateError::AlreadyExists));
 }
 
 /// `CommandFor` implies the bounds that a command needs, so generic code
@@ -1172,7 +1172,7 @@ async fn callers_get_the_error_of_the_command_they_ran() {
         .execute(&RemoveValue { amount: 5 })
         .await
         .unwrap_err();
-    let command::Error::Rejected(InsufficientValue {
+    let command::UpdateError::Rejected(InsufficientValue {
         requested,
         available,
     }) = error
@@ -1184,11 +1184,10 @@ async fn callers_get_the_error_of_the_command_they_ran() {
     // There is no `Rejected` arm, because this command can't be rejected.
     match repo.update::<Counter>(&id, &()).execute(&DoubleValue).await {
         Ok(()) => {}
-        Err(command::Error::NotFound) => panic!("not found"),
-        Err(command::Error::AlreadyExists) => panic!("already exists"),
-        Err(command::Error::Conflict(error)) => panic!("{error}"),
-        Err(command::Error::Load(error)) => panic!("{error}"),
-        Err(command::Error::Store(error)) => panic!("{error}"),
+        Err(command::UpdateError::NotFound) => panic!("not found"),
+        Err(command::UpdateError::Conflict(error)) => panic!("{error}"),
+        Err(command::UpdateError::Load(error)) => panic!("{error}"),
+        Err(command::UpdateError::Store(error)) => panic!("{error}"),
     }
     assert_eq!(repo.load::<Counter>(&id).await.unwrap().unwrap().value, 2);
 }
@@ -1205,21 +1204,24 @@ async fn tracked_commands_can_be_spawned() {
             repo.create::<Counter>(&a, &())
                 .tracked()
                 .execute(&add)
-                .await,
+                .await
+                .unwrap(),
             repo.update::<Counter>(&a, &())
                 .tracked()
                 .execute(&add)
-                .await,
+                .await
+                .unwrap(),
             repo.upsert::<Counter>(&b, &())
                 .tracked()
                 .execute(&add)
-                .await,
+                .await
+                .unwrap(),
         ]
     })
     .await
     .unwrap();
 
-    assert!(tokens.iter().all(|token| matches!(token, Ok(Some(_)))));
+    assert!(tokens.iter().all(Option::is_some));
 }
 
 #[tokio::test]
@@ -1404,7 +1406,7 @@ async fn command_reports_an_unlisted_event_instead_of_a_conflict() {
         .unwrap_err();
 
     assert!(
-        matches!(&error, command::Error::Load(error) if is_unknown_kind(error)),
+        matches!(&error, command::UpdateError::Load(error) if is_unknown_kind(error)),
         "{error}"
     );
 }
@@ -1441,7 +1443,7 @@ async fn stream_with_only_an_unlisted_event_is_not_treated_as_missing() {
         .await
         .unwrap_err();
     assert!(
-        matches!(&error, command::Error::Load(error) if is_unknown_kind(error)),
+        matches!(&error, command::UpsertError::Load(error) if is_unknown_kind(error)),
         "{error}"
     );
 }

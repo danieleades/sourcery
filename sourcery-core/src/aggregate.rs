@@ -139,12 +139,12 @@ pub trait Handle<C>: Aggregate {
     /// Why this command can be rejected.
     ///
     /// Callers get exactly this type, in
-    /// [`command::Error::Rejected`](crate::command::Error::Rejected).
+    /// [`UpdateError::Rejected`](crate::command::UpdateError::Rejected) or
+    /// [`UpsertError::Rejected`](crate::command::UpsertError::Rejected).
     /// Use `!` if the command is never rejected, or
     /// [`Infallible`](std::convert::Infallible) before Rust 1.100.
     ///
-    /// This can be any type, but
-    /// [`command::Error`](crate::command::Error) only implements
+    /// This can be any type, but those errors only implement
     /// [`std::error::Error`] if this does.
     type Error;
 

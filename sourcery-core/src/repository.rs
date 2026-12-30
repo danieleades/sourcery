@@ -284,7 +284,8 @@ where
 /// # Concurrency
 ///
 /// Every write checks that the stream has not changed since it was loaded, and
-/// fails with [`command::Error::Conflict`] if it has. Use
+/// fails with a `Conflict` if it has, such as
+/// [`UpdateError::Conflict`](command::UpdateError::Conflict). Use
 /// [`retry_conflicts()`](Builder::retry_conflicts) to retry on conflicts.
 ///
 /// # See Also
@@ -493,13 +494,13 @@ where
     ///
     /// `loaded` is the aggregate that handled the command, or `None` for a new
     /// stream.
-    async fn commit<A, E>(
+    async fn commit<A>(
         &self,
         id: &S::Id,
         stream: Stream<A, S::Position>,
         events: NonEmpty<A::Event>,
         metadata: &S::Metadata,
-    ) -> Result<S::Checkpoint, command::Error<E, S::Position, S::Error>>
+    ) -> Result<S::Checkpoint, event::OptimisticCommitError<S::Position, S::Error>>
     where
         A: Aggregate + Send,
         A::Event: event::Kind + Serialize + Send + Sync,
@@ -532,16 +533,7 @@ where
         let committed = self
             .store
             .commit_events_optimistic::<A::Event>(A::KIND, id, version, events, metadata)
-            .await
-            .map_err(|error| match error {
-                event::OptimisticCommitError::Conflict(conflict) => {
-                    command::Error::Conflict(conflict)
-                }
-                event::OptimisticCommitError::Store(err)
-                | event::OptimisticCommitError::Serialization { source: err, .. } => {
-                    command::Error::Store(err)
-                }
-            })?;
+            .await?;
 
         if let Some(data) = snapshot {
             let position = committed.last_position;
@@ -557,9 +549,9 @@ where
     ///
     /// # Errors
     ///
-    /// Returns [`command::Error`] when the aggregate rejects the command,
+    /// Returns [`command::CreateError`] when the aggregate rejects the command,
     /// events cannot be encoded, or the store fails to persist. Returns
-    /// [`command::Error::AlreadyExists`] if the stream already exists.
+    /// [`command::CreateError::AlreadyExists`] if the stream already exists.
     pub const fn create<'a, A: Aggregate>(
         &'a self,
         id: &'a A::Id,
@@ -575,7 +567,7 @@ where
         id: &S::Id,
         command: &Cmd,
         metadata: &S::Metadata,
-    ) -> Result<Option<S::Checkpoint>, command::Error<A::Error, S::Position, S::Error>>
+    ) -> Result<Option<S::Checkpoint>, command::CreateError<A::Error, S::Error>>
     where
         A: Aggregate + HandleCreate<Cmd> + Send,
         A::Event: event::Kind + Serialize + Send + Sync,
@@ -585,17 +577,14 @@ where
     {
         let (stream, events) = <A as HandleCreate<Cmd>>::handle_create(command)
             .map(new_stream)
-            .map_err(command::Error::Rejected)?;
+            .map_err(command::CreateError::Rejected)?;
 
         // No preflight existence check: the commit expects a new stream, so it
-        // conflicts if there already is one. Trying again can't change that.
-        self.commit::<A, _>(id, stream, events, metadata)
+        // conflicts if there already is one.
+        self.commit(id, stream, events, metadata)
             .await
             .map(Some)
-            .map_err(|error| match error {
-                command::Error::Conflict(_) => command::Error::AlreadyExists,
-                error => error,
-            })
+            .map_err(command::CreateError::from_commit)
     }
 
     /// Execute a command against an existing aggregate stream.
@@ -604,11 +593,11 @@ where
     ///
     /// # Errors
     ///
-    /// Returns [`command::Error`] when the aggregate rejects the command,
+    /// Returns [`command::UpdateError`] when the aggregate rejects the command,
     /// events cannot be encoded, the store fails to persist, or the aggregate
     /// cannot be rebuilt. Returns
-    /// [`command::Error::Conflict`] on conflicts. Returns
-    /// [`command::Error::NotFound`] if the stream does not yet exist.
+    /// [`command::UpdateError::Conflict`] on conflicts. Returns
+    /// [`command::UpdateError::NotFound`] if the stream does not yet exist.
     pub const fn update<'a, A: Aggregate>(
         &'a self,
         id: &'a A::Id,
@@ -624,7 +613,7 @@ where
         id: &S::Id,
         command: &Cmd,
         metadata: &S::Metadata,
-    ) -> Result<Option<S::Checkpoint>, command::Error<A::Error, S::Position, S::Error>>
+    ) -> Result<Option<S::Checkpoint>, command::UpdateError<A::Error, S::Position, S::Error>>
     where
         A: Aggregate + Handle<Cmd> + Send,
         A::CreationEvent: event::Decode,
@@ -636,19 +625,20 @@ where
         let loaded = self
             .load_aggregate::<A>(id)
             .await
-            .map_err(command::Error::Load)?
-            .ok_or(command::Error::NotFound)?;
+            .map_err(command::UpdateError::Load)?
+            .ok_or(command::UpdateError::NotFound)?;
 
-        let new_events =
-            Handle::<Cmd>::handle(&loaded.aggregate, command).map_err(command::Error::Rejected)?;
+        let new_events = Handle::<Cmd>::handle(&loaded.aggregate, command)
+            .map_err(command::UpdateError::Rejected)?;
 
         let Some(events) = NonEmpty::from_vec(new_events) else {
             return Ok(None);
         };
 
-        self.commit::<A, _>(id, Stream::Existing(loaded), events, metadata)
+        self.commit(id, Stream::Existing(loaded), events, metadata)
             .await
             .map(Some)
+            .map_err(command::UpdateError::from_commit)
     }
 
     /// Execute a command that may create or update an aggregate stream.
@@ -665,9 +655,9 @@ where
     ///
     /// # Errors
     ///
-    /// Returns [`command::Error`] when the aggregate rejects the command,
+    /// Returns [`command::UpsertError`] when the aggregate rejects the command,
     /// events cannot be encoded, the store fails to persist, or the aggregate
-    /// cannot be rebuilt. Returns [`command::Error::Conflict`] if another
+    /// cannot be rebuilt. Returns [`command::UpsertError::Conflict`] if another
     /// writer creates or changes the stream first. Use
     /// [`retry_conflicts`](Builder::retry_conflicts) to run the command again
     /// on the new state.
@@ -688,7 +678,7 @@ where
         metadata: &S::Metadata,
     ) -> Result<
         Option<S::Checkpoint>,
-        command::Error<<A as Handle<Cmd>>::Error, S::Position, S::Error>,
+        command::UpsertError<<A as Handle<Cmd>>::Error, S::Position, S::Error>,
     >
     where
         A: Aggregate + Handle<Cmd> + HandleCreate<Cmd, Error = <A as Handle<Cmd>>::Error> + Send,
@@ -701,27 +691,29 @@ where
         let loaded = self
             .load_aggregate::<A>(id)
             .await
-            .map_err(command::Error::Load)?;
+            .map_err(command::UpsertError::Load)?;
 
         if let Some(loaded) = loaded {
             let new_events = Handle::<Cmd>::handle(&loaded.aggregate, command)
-                .map_err(command::Error::Rejected)?;
+                .map_err(command::UpsertError::Rejected)?;
 
             let Some(events) = NonEmpty::from_vec(new_events) else {
                 return Ok(None);
             };
 
-            self.commit::<A, _>(id, Stream::Existing(loaded), events, metadata)
+            self.commit(id, Stream::Existing(loaded), events, metadata)
                 .await
                 .map(Some)
+                .map_err(command::UpsertError::from_commit)
         } else {
             let (stream, events) = <A as HandleCreate<Cmd>>::handle_create(command)
                 .map(new_stream)
-                .map_err(command::Error::Rejected)?;
+                .map_err(command::UpsertError::Rejected)?;
 
-            self.commit::<A, _>(id, stream, events, metadata)
+            self.commit(id, stream, events, metadata)
                 .await
                 .map(Some)
+                .map_err(command::UpsertError::from_commit)
         }
     }
 }
@@ -950,8 +942,8 @@ mod tests {
     #[test]
     fn command_error_display_mentions_aggregate() {
         // The error can be any type that implements `Display`.
-        let error: command::Error<String, u64, io::Error> =
-            command::Error::Rejected("invalid state".to_string());
+        let error: command::UpdateError<String, u64, io::Error> =
+            command::UpdateError::Rejected("invalid state".to_string());
         assert_eq!(
             error.to_string(),
             "aggregate rejected command: invalid state"
@@ -960,15 +952,15 @@ mod tests {
 
     #[test]
     fn command_error_aggregate_has_source() {
-        let error: command::Error<io::Error, u64, io::Error> =
-            command::Error::Rejected(io::Error::other("invalid state"));
+        let error: command::UpdateError<io::Error, u64, io::Error> =
+            command::UpdateError::Rejected(io::Error::other("invalid state"));
         assert_eq!(error.source().unwrap().to_string(), "invalid state");
     }
 
     #[test]
     fn command_error_store_has_source() {
-        let error: command::Error<io::Error, u64, io::Error> =
-            command::Error::Store(io::Error::other("store error"));
+        let error: command::UpdateError<io::Error, u64, io::Error> =
+            command::UpdateError::Store(io::Error::other("store error"));
         assert!(error.source().is_some());
     }
 
@@ -978,7 +970,8 @@ mod tests {
             expected: Some(1u64),
             actual: Some(2u64),
         };
-        let error: command::Error<io::Error, u64, io::Error> = command::Error::Conflict(conflict);
+        let error: command::UpdateError<io::Error, u64, io::Error> =
+            command::UpdateError::Conflict(conflict);
         let msg = error.to_string();
         assert!(msg.contains("concurrency conflict"));
         assert!(error.source().is_none());
@@ -986,7 +979,7 @@ mod tests {
 
     #[test]
     fn command_error_load_has_source() {
-        let error: command::Error<io::Error, u64, io::Error> = command::Error::Load(
+        let error: command::UpdateError<io::Error, u64, io::Error> = command::UpdateError::Load(
             crate::projection::Error::Store(io::Error::other("store error")),
         );
         assert!(error.to_string().contains("rebuild aggregate"));

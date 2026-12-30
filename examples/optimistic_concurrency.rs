@@ -257,7 +257,7 @@ async fn part4_business_rules(repo: &OptimisticRepo, item_id: &String) {
         .await;
 
     match result {
-        Err(command::Error::Rejected(InventoryError::InsufficientStock {
+        Err(command::UpdateError::Rejected(InventoryError::InsufficientStock {
             requested,
             available,
         })) => {

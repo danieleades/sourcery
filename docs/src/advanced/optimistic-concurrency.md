@@ -17,8 +17,15 @@ let repo = Repository::new(store);
 
 ## Error Types
 
-`update` and `upsert` return
-`command::Error::Conflict(conflict)` if the stream version changed between
+Each operation has its own error type, with only the failures that it can have:
+
+| Operation | Error | `Rejected` and `Store` | `AlreadyExists` | `NotFound` | `Conflict` and `Load` |
+|---|---|---|---|---|---|
+| `create` | `command::CreateError` | ✓ | ✓ | | |
+| `update` | `command::UpdateError` | ✓ | | ✓ | ✓ |
+| `upsert` | `command::UpsertError` | ✓ | | | ✓ |
+
+`update` and `upsert` return `Conflict(conflict)` if the stream version changed between
 loading and committing:
 
 ```rust,ignore
@@ -33,7 +40,7 @@ match repo
     .await
 {
     Ok(()) => println!("Success!"),
-    Err(command::Error::Conflict(conflict)) => {
+    Err(command::UpdateError::Conflict(conflict)) => {
         println!(
             "Conflict: expected version {:?}, actual {:?}",
             conflict.expected,
@@ -47,7 +54,7 @@ match repo
 For an `upsert`, that includes another writer creating the stream first. In that case
 `conflict.expected` is `None`.
 
-`create` doesn't load anything, and returns `command::Error::AlreadyExists` if the stream
+`create` doesn't load anything, and returns `command::CreateError::AlreadyExists` if the stream
 exists, even if another writer created it a moment ago. Retrying couldn't help, so `create`
 has no `retry_conflicts`.
 

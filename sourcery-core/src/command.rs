@@ -9,18 +9,40 @@ use crate::{
     event::{self, Decode, Kind},
     key::StorageKey,
     projection,
-    repository::{AggregateSnapshots, Repository},
+    repository::{AggregateSnapshots, Repository, private},
     subscription::{self, ConsistencyToken},
 };
 
-type CommandResult<T, E, S> =
-    Result<T, Error<E, <S as event::Store>::Position, <S as event::Store>::Error>>;
+/// What a command returns in the given mode, where `E` is the handler's error.
+type CommandResult<T, E, S, Mode> = Result<
+    T,
+    <Mode as Operation>::Error<E, <S as event::Store>::Position, <S as event::Store>::Error>,
+>;
 
-/// Error type for command execution.
+/// Why [`Repository::create`] failed.
 ///
 /// Implements [`std::error::Error`] if `AggregateError` does.
 #[derive(Debug, thiserror::Error)]
-pub enum Error<AggregateError, Position, StoreError>
+pub enum CreateError<AggregateError, StoreError>
+where
+    StoreError: std::error::Error + 'static,
+{
+    /// The aggregate returned an error, so nothing was saved.
+    #[error("aggregate rejected command: {0}")]
+    Rejected(#[source] AggregateError),
+    /// The stream already has events. Trying again can't help.
+    #[error("aggregate already exists")]
+    AlreadyExists,
+    /// The new events couldn't be saved.
+    #[error("failed to persist events: {0}")]
+    Store(#[source] StoreError),
+}
+
+/// Why [`Repository::update`] failed.
+///
+/// Implements [`std::error::Error`] if `AggregateError` does.
+#[derive(Debug, thiserror::Error)]
+pub enum UpdateError<AggregateError, Position, StoreError>
 where
     Position: std::fmt::Debug + 'static,
     StoreError: std::error::Error + 'static,
@@ -28,14 +50,10 @@ where
     /// The aggregate returned an error, so nothing was saved.
     #[error("aggregate rejected command: {0}")]
     Rejected(#[source] AggregateError),
-    /// Returned by [`Repository::update`] when the stream has no events.
+    /// The stream has no events.
     #[error("aggregate not found")]
     NotFound,
-    /// Returned by [`Repository::create`] when the stream already has events.
-    #[error("aggregate already exists")]
-    AlreadyExists,
-    /// Returned by [`Repository::update`] and [`Repository::upsert`] when
-    /// another writer creates or appends to the stream after it was loaded.
+    /// Another writer appended to the stream after it was loaded.
     #[error(transparent)]
     Conflict(event::ConcurrencyConflict<Position>),
     /// The aggregate's existing events couldn't be read back.
@@ -44,6 +62,45 @@ where
     /// The new events couldn't be saved.
     #[error("failed to persist events: {0}")]
     Store(#[source] StoreError),
+}
+
+/// Why [`Repository::upsert`] failed.
+///
+/// Implements [`std::error::Error`] if `AggregateError` does.
+#[derive(Debug, thiserror::Error)]
+pub enum UpsertError<AggregateError, Position, StoreError>
+where
+    Position: std::fmt::Debug + 'static,
+    StoreError: std::error::Error + 'static,
+{
+    /// The aggregate returned an error, so nothing was saved.
+    #[error("aggregate rejected command: {0}")]
+    Rejected(#[source] AggregateError),
+    /// Another writer created or appended to the stream after it was loaded.
+    #[error(transparent)]
+    Conflict(event::ConcurrencyConflict<Position>),
+    /// The aggregate's existing events couldn't be read back.
+    #[error("failed to rebuild aggregate state: {0}")]
+    Load(#[source] projection::Error<StoreError>),
+    /// The new events couldn't be saved.
+    #[error("failed to persist events: {0}")]
+    Store(#[source] StoreError),
+}
+
+impl<E, StoreError: std::error::Error + 'static> CreateError<E, StoreError> {
+    /// The commit expected a new stream, so a conflict means that there already
+    /// is one.
+    pub(crate) fn from_commit<Position: std::fmt::Debug>(
+        error: event::OptimisticCommitError<Position, StoreError>,
+    ) -> Self {
+        match error {
+            event::OptimisticCommitError::Conflict(_) => Self::AlreadyExists,
+            event::OptimisticCommitError::Store(error)
+            | event::OptimisticCommitError::Serialization { source: error, .. } => {
+                Self::Store(error)
+            }
+        }
+    }
 }
 
 /// The command must start a new stream.
@@ -55,9 +112,84 @@ pub struct Update;
 /// The command accepts a new or an existing stream.
 pub struct Upsert;
 
-/// Modes that load the aggregate first, so another writer can get in between.
+/// What a command does to the stream: [`Create`], [`Update`] or [`Upsert`].
+///
+/// It decides which error the command fails with.
+pub trait Operation: private::Sealed {
+    /// [`CreateError`], [`UpdateError`] or [`UpsertError`].
+    type Error<
+        AggregateError,
+        Position: std::fmt::Debug + 'static,
+        StoreError: std::error::Error + 'static,
+    >: MaybeConflict;
+}
+
+macro_rules! operation {
+    ($mode:ty, $error:ty) => {
+        impl private::Sealed for $mode {}
+        impl Operation for $mode {
+            type Error<
+                E,
+                Position: std::fmt::Debug + 'static,
+                StoreError: std::error::Error + 'static,
+            > = $error;
+        }
+    };
+}
+operation!(Create, CreateError<E, StoreError>);
+operation!(Update, UpdateError<E, Position, StoreError>);
+operation!(Upsert, UpsertError<E, Position, StoreError>);
+
+/// An error that running the command again might avoid.
 #[doc(hidden)]
-pub trait Retry {}
+pub trait MaybeConflict {
+    fn is_conflict(&self) -> bool;
+}
+
+impl<E, StoreError: std::error::Error + 'static> MaybeConflict for CreateError<E, StoreError> {
+    fn is_conflict(&self) -> bool {
+        false
+    }
+}
+
+macro_rules! conflicting_error {
+    ($error:ident) => {
+        impl<E, Position, StoreError> $error<E, Position, StoreError>
+        where
+            Position: std::fmt::Debug + 'static,
+            StoreError: std::error::Error + 'static,
+        {
+            pub(crate) fn from_commit(
+                error: event::OptimisticCommitError<Position, StoreError>,
+            ) -> Self {
+                match error {
+                    event::OptimisticCommitError::Conflict(conflict) => Self::Conflict(conflict),
+                    event::OptimisticCommitError::Store(error)
+                    | event::OptimisticCommitError::Serialization { source: error, .. } => {
+                        Self::Store(error)
+                    }
+                }
+            }
+        }
+
+        impl<E, Position, StoreError> MaybeConflict for $error<E, Position, StoreError>
+        where
+            Position: std::fmt::Debug + 'static,
+            StoreError: std::error::Error + 'static,
+        {
+            fn is_conflict(&self) -> bool {
+                matches!(self, Self::Conflict(_))
+            }
+        }
+    };
+}
+conflicting_error!(UpdateError);
+conflicting_error!(UpsertError);
+
+/// Operations that load the aggregate first, so another writer can get in
+/// between.
+#[doc(hidden)]
+pub trait Retry: Operation {}
 impl Retry for Update {}
 impl Retry for Upsert {}
 
@@ -68,7 +200,7 @@ impl Retry for Upsert {}
     message = "`{A}` doesn't handle the command `{Self}`",
     note = "`create` needs `HandleCreate`, `update` needs `Handle`, and `upsert` needs both"
 )]
-pub trait CommandFor<A: Aggregate, Mode>: Sync {
+pub trait CommandFor<A: Aggregate, Mode: Operation>: Sync {
     /// The handler's error.
     type Error;
 
@@ -80,7 +212,7 @@ pub trait CommandFor<A: Aggregate, Mode>: Sync {
         repository: &Repository<S, M>,
         id: &S::Id,
         metadata: &S::Metadata,
-    ) -> impl Future<Output = CommandResult<Option<S::Checkpoint>, Self::Error, S>> + Send
+    ) -> impl Future<Output = CommandResult<Option<S::Checkpoint>, Self::Error, S, Mode>> + Send
     where
         S: event::Store,
         S::Metadata: Clone,
@@ -104,7 +236,7 @@ macro_rules! command_for {
                 repository: &Repository<S, M>,
                 id: &S::Id,
                 metadata: &S::Metadata,
-            ) -> CommandResult<Option<S::Checkpoint>, Self::Error, S>
+            ) -> CommandResult<Option<S::Checkpoint>, Self::Error, S, $mode>
             where
                 S: event::Store,
                 S::Metadata: Clone,
@@ -199,18 +331,20 @@ where
     M: AggregateSnapshots<S, A> + Sync,
     A: Aggregate,
     A::Id: StorageKey<S::Id>,
+    Mode: Operation,
     Output: CommandOutput<S::Checkpoint>,
 {
     /// Execute the command.
     ///
     /// # Errors
     ///
-    /// Returns [`Error`] if the command fails. Nothing has been saved
-    /// unless the error is [`Error::Store`], when it may have been.
+    /// Returns [`CreateError`], [`UpdateError`] or [`UpsertError`], depending
+    /// on the operation. Nothing has been saved unless the error is `Store`,
+    /// when it may have been.
     pub fn execute<C: CommandFor<A, Mode>>(
         self,
         command: &C,
-    ) -> impl Future<Output = CommandResult<Output, C::Error, S>> + Send {
+    ) -> impl Future<Output = CommandResult<Output, C::Error, S, Mode>> + Send {
         let Self {
             repository,
             id,
@@ -224,7 +358,7 @@ where
             loop {
                 match command.execute(repository, &id, metadata).await {
                     Ok(checkpoint) => return Ok(Output::from_checkpoint(checkpoint)),
-                    Err(Error::Conflict(_)) if retries < max_retries => {
+                    Err(error) if retries < max_retries && error.is_conflict() => {
                         retries += 1;
                     }
                     Err(error) => return Err(error),
