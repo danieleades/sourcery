@@ -24,6 +24,25 @@ The two changes aren't made together. For a moment there is an order without a s
 
 If the two changes must never be seen apart, consider making them one aggregate, or see [how Sourcery compares](../reference/comparison.md#when-to-choose-something-else) with libraries that can write several streams at once.
 
+## Starting a Reactor
+
+A reactor's `start()` doesn't wait for old events to be handled. By default, a reaction is retried until it succeeds, so one old event that keeps failing would otherwise stop your application from starting.
+
+If something depends on the old events having been handled, wait with `caught_up()`:
+
+```rust,ignore
+let reactor = repository.react(Fulfillment).start().await?;
+
+match tokio::time::timeout(Duration::from_secs(30), reactor.caught_up()).await {
+    Ok(result) => result?,
+    Err(_) => tracing::warn!("still fulfilling old orders"),
+}
+```
+
+It covers the events that were committed before the reactor started. For later ones, use a [token](subscriptions.md#read-your-writes-consistency). Giving up on waiting leaves the reactor running, and you can call `caught_up()` again. If the reactor fails first, it returns `subscription::WaitError::Stopped`, and `stop()` returns the reason.
+
+Keep the handle for as long as the reactor should run, because dropping it stops the reactor.
+
 ## Handling an Event Twice
 
 A reactor can receive the same event more than once, for example if it stops after sending an email but before saving its checkpoint. So **every reaction must be safe to repeat**:
@@ -45,6 +64,8 @@ If several copies of your application start the same reactor, each copy reacts t
 | `Failure::fatal` | Problems that need a person, such as a rejected password | The reactor stops |
 
 By default, retries never run out. Use `with_retry` to change the delays or set a limit, after which the reactor stops.
+
+Each failed reaction is logged as a warning, with the reactor's `kind`, the event's ID and the number of attempts so far. That is how to notice a reactor that keeps retrying: it's still running, so `stopped()` doesn't return.
 
 Your application carries on when a reactor stops, so [watch for it](subscriptions.md#noticing-a-failure).
 

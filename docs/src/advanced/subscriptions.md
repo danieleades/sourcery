@@ -82,27 +82,6 @@ subscription.stop().await?;
 
 The subscription finishes the event it's working on, saves a snapshot if the policy says one is due, then terminates. Dropping the subscription sends a best-effort stop signal, but use `stop()` when you need deterministic shutdown and error handling.
 
-## Starting a Reactor
-
-A reactor's `start()` doesn't wait for old events to be handled. By default, a reaction is retried until it succeeds, so one old event that keeps failing would otherwise stop your application from starting.
-
-If something depends on the old events having been handled, wait with `caught_up()`:
-
-```rust,ignore
-let reactor = repository.react(Fulfillment).start().await?;
-
-match tokio::time::timeout(Duration::from_secs(30), reactor.caught_up()).await {
-    Ok(result) => result?,
-    Err(_) => tracing::warn!("still fulfilling old orders"),
-}
-```
-
-It covers the events that were committed before the reactor started. For later ones, use a [token](#read-your-writes-consistency). Giving up on waiting leaves the reactor running, and you can call `caught_up()` again. If the reactor fails first, it returns `subscription::WaitError::Stopped`, and `stop()` returns the reason.
-
-Keep the handle for as long as the reactor should run, because dropping it stops the reactor.
-
-Each failed reaction is logged as a warning, with the reactor's `kind`, the event's ID and the number of attempts so far. That is how to notice a reactor that keeps retrying: it's still running, so `stopped()` doesn't return.
-
 ## Noticing a Failure
 
 A subscription or reactor runs until you stop it, unless something goes wrong, such as an event that can't be decoded. Your application carries on without it: a read model stops updating, or emails stop being sent.

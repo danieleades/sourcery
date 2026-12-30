@@ -96,14 +96,20 @@ impl Failure {
 }
 
 /// The reason that a reactor couldn't be started.
+///
+/// `CheckpointError` is the error of the store passed to
+/// [`with_checkpoints`](Builder::with_checkpoints). Without one, it is
+/// [`Infallible`](std::convert::Infallible), so a `match` can leave out
+/// [`Checkpoint`](Self::Checkpoint).
 #[derive(Debug, thiserror::Error)]
-pub enum StartError<StoreError>
+pub enum StartError<StoreError, CheckpointError>
 where
     StoreError: StdError + 'static,
+    CheckpointError: StdError + 'static,
 {
     /// The saved checkpoint could not be loaded.
     #[error("failed to load the checkpoint: {0}")]
-    Checkpoint(#[source] Box<dyn StdError + Send + Sync>),
+    Checkpoint(#[source] CheckpointError),
     /// The event store returned an error.
     #[error("store error: {0}")]
     Store(#[source] StoreError),
@@ -439,7 +445,9 @@ where
     ///
     /// Returns a [`StartError`] if the checkpoint can't be loaded, or the store
     /// can't be read. Later failures are returned by [`Running::stop`].
-    pub async fn start(self) -> Result<Running<S::Checkpoint, S::Error>, StartError<S::Error>> {
+    pub async fn start(
+        self,
+    ) -> Result<Running<S::Checkpoint, S::Error>, StartError<S::Error, CS::Error>> {
         let Self {
             store,
             reactor,
@@ -452,7 +460,7 @@ where
             .store
             .load::<()>(R::KIND, &checkpoint_id)
             .await
-            .map_err(|error| StartError::Checkpoint(Box::new(error)))?
+            .map_err(StartError::Checkpoint)?
             .map(|snapshot| snapshot.position);
         let (progress_tx, progress) = tokio::sync::watch::channel(from_checkpoint.clone());
 

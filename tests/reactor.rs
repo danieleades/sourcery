@@ -647,6 +647,19 @@ async fn reactor_checkpoint_load_failure_surfaces_as_checkpoint_error() {
     );
 }
 
+/// Without a checkpoint store, there is no checkpoint error to handle. This
+/// only has to compile.
+#[tokio::test]
+async fn start_without_checkpoints_can_only_fail_to_read_the_store() {
+    let repo = Repository::new(inmemory::Store::new());
+    let reactor = RecordingReactor::new(Arc::new(Mutex::new(Vec::new())));
+
+    match repo.react(reactor).start().await {
+        Ok(reactor) => reactor.stop().await.unwrap(),
+        Err(reactor::StartError::Store(error)) => panic!("{error}"),
+    }
+}
+
 /// Checkpoint store whose first `failures` saves fail.
 #[derive(Clone)]
 struct FlakyCheckpointStore {
