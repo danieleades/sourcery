@@ -32,13 +32,9 @@ mod bar {
     }
 }
 
-#[derive(Default, Aggregate)]
-#[aggregate(id = String, events(foo::Event, bar::Event), create(foo::Event))]
+#[derive(Aggregate)]
+#[aggregate(id = String, create(foo::Event), events(bar::Event))]
 pub struct Account;
-
-impl Apply<foo::Event> for Account {
-    fn apply(&mut self, _event: &foo::Event) {}
-}
 
 impl Apply<bar::Event> for Account {
     fn apply(&mut self, _event: &bar::Event) {}

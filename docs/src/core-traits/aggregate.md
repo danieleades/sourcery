@@ -7,15 +7,26 @@ An **aggregate** rebuilds state from events and validates commands to produce ne
 For most aggregates:
 
 1. `#[derive(Aggregate)]`
-2. Implement `Apply<E>` per event
-3. Implement `HandleCreate<C>` for create commands
-4. Implement `Handle<C>` for existing aggregate commands
+2. Implement `Create<E>` for each event that starts a stream
+3. Implement `Apply<E>` for each event that changes the aggregate after that
+4. Implement `HandleCreate<C>` for create commands
+5. Implement `Handle<C>` for existing aggregate commands
 
 ```rust,ignore
-#[derive(Default, sourcery::Aggregate)]
-#[aggregate(id = String, events(FundsDeposited, FundsWithdrawn))]
+#[derive(sourcery::Aggregate)]
+#[aggregate(
+    id = String,
+    create(AccountOpened),
+    events(FundsDeposited, FundsWithdrawn)
+)]
 pub struct Account {
     balance: i64,
+}
+
+impl Create<AccountOpened> for Account {
+    fn create(event: &AccountOpened) -> Self {
+        Self { balance: event.initial_balance }
+    }
 }
 
 impl Apply<FundsDeposited> for Account {
@@ -51,13 +62,21 @@ This replays events for that aggregate ID, and returns `None` if there aren't an
 
 `#[derive(Aggregate)]` generates most of this.
 
+### The `Create<E>` Trait
+
+```rust,ignore
+{{#include ../../../sourcery-core/src/aggregate.rs:create_trait}}
+```
+
+If every event can start a stream, leave out `create(...)`. The aggregate then starts from `Default`, and applies its first event like any other.
+
 ### The `Apply<E>` Trait
 
 ```rust,ignore
 {{#include ../../../sourcery-core/src/aggregate.rs:apply_trait}}
 ```
 
-`apply` should be:
+`create` and `apply` should be:
 
 - Infallible (events are facts)
 - Deterministic (same events -> same state)
@@ -70,7 +89,7 @@ shape: sequence_diagram
 Store: Event Store
 Agg: Account (created from first event)
 
-Store -> Agg: "create(FundsDeposited { amount: 100 })"
+Store -> Agg: "create(AccountOpened { initial_balance: 100 })"
 Agg: "balance = 100" {shape: text}
 Store -> Agg: "apply(FundsWithdrawn { amount: 30 })"
 Agg: "balance = 70" {shape: text}

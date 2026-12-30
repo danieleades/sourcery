@@ -9,8 +9,8 @@ use std::sync::{
 
 use serde::{Deserialize, Serialize};
 use sourcery::{
-    Aggregate, Apply, ApplyProjection, Create, Created, DomainEvent, EventContext, Handle,
-    HandleCreate, Projection, Repository, command,
+    Aggregate, Apply, ApplyProjection, Created, DomainEvent, EventContext, Handle, HandleCreate,
+    Projection, Repository, command,
     event::{NonEmpty, Store as _, inmemory},
     projection,
     snapshot::{self, Store as _},
@@ -35,7 +35,6 @@ impl DomainEvent for ItemAdded {
 #[aggregate(
     id = String,
     events(ItemAdded),
-    create(ItemAdded),
     derives(Debug, PartialEq, Eq)
 )]
 struct Inventory {
@@ -45,12 +44,6 @@ struct Inventory {
 impl Apply<ItemAdded> for Inventory {
     fn apply(&mut self, _event: &ItemAdded) {
         self.count += 1;
-    }
-}
-
-impl Create<ItemAdded> for Inventory {
-    fn create(_event: &ItemAdded) -> Self {
-        Self { count: 1 }
     }
 }
 
@@ -320,7 +313,6 @@ impl DomainEvent for NoteRecorded {
 #[aggregate(
     id = String,
     events(NoteRecorded),
-    create(NoteRecorded),
     derives(Debug, PartialEq, Eq)
 )]
 struct Notebook {
@@ -330,12 +322,6 @@ struct Notebook {
 impl Apply<NoteRecorded> for Notebook {
     fn apply(&mut self, _event: &NoteRecorded) {
         self.notes += 1;
-    }
-}
-
-impl Create<NoteRecorded> for Notebook {
-    fn create(_event: &NoteRecorded) -> Self {
-        Self { notes: 0 }
     }
 }
 

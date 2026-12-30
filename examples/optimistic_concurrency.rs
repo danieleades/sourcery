@@ -8,8 +8,8 @@
 
 use serde::{Deserialize, Serialize};
 use sourcery::{
-    Apply, Create, Created, DomainEvent, Handle, HandleCreate, Repository, command,
-    event::inmemory, test::RepositoryExt,
+    Apply, Created, DomainEvent, Handle, HandleCreate, Repository, command, event::inmemory,
+    test::RepositoryExt,
 };
 
 // =============================================================================
@@ -47,17 +47,9 @@ pub struct RestockItem {
 // =============================================================================
 
 #[derive(Default, Serialize, Deserialize, sourcery::Aggregate)]
-#[aggregate(id = String, events(ItemReserved, ItemRestocked), create(ItemRestocked))]
+#[aggregate(id = String, events(ItemReserved, ItemRestocked))]
 pub struct InventoryItem {
     available: u32,
-}
-
-impl Create<ItemRestocked> for InventoryItem {
-    fn create(event: &ItemRestocked) -> Self {
-        Self {
-            available: event.quantity,
-        }
-    }
 }
 
 #[derive(Debug, Clone, thiserror::Error)]

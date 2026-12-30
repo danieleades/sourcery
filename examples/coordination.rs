@@ -10,7 +10,7 @@ use std::{convert::Infallible, error::Error, io};
 
 use serde::{Deserialize, Serialize};
 use sourcery::{
-    Aggregate, Apply, Create, Created, DomainEvent, EventContext, HandleCreate, React, Reactor,
+    Aggregate, Create, Created, DomainEvent, EventContext, HandleCreate, React, Reactor,
     Repository, command,
     event::{self, inmemory},
     reactor, snapshot,
@@ -26,7 +26,7 @@ struct OrderPlaced {
 }
 
 #[derive(Debug, Aggregate)]
-#[aggregate(id = String, events(OrderPlaced), create(OrderPlaced))]
+#[aggregate(id = String, create(OrderPlaced))]
 struct Order {
     price: u32,
 }
@@ -34,12 +34,6 @@ struct Order {
 impl Create<OrderPlaced> for Order {
     fn create(event: &OrderPlaced) -> Self {
         Self { price: event.price }
-    }
-}
-
-impl Apply<OrderPlaced> for Order {
-    fn apply(&mut self, event: &OrderPlaced) {
-        self.price = event.price;
     }
 }
 
@@ -87,7 +81,7 @@ struct ShipmentRequested {
 }
 
 #[derive(Debug, Aggregate)]
-#[aggregate(id = String, events(ShipmentRequested), create(ShipmentRequested))]
+#[aggregate(id = String, create(ShipmentRequested))]
 struct Shipment {
     item: String,
 }
@@ -97,12 +91,6 @@ impl Create<ShipmentRequested> for Shipment {
         Self {
             item: event.item.clone(),
         }
-    }
-}
-
-impl Apply<ShipmentRequested> for Shipment {
-    fn apply(&mut self, event: &ShipmentRequested) {
-        self.item.clone_from(&event.item);
     }
 }
 
@@ -185,8 +173,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
     if let Some(token) = shop.consistency_token().await? {
         shipping.wait_for(token).await?;
     }
-    println!("{:?}", shop.load::<Order>(&id).await?);
-    println!("{:?}", shop.load::<Shipment>(&id).await?);
+    if let Some(order) = shop.load::<Order>(&id).await? {
+        println!("ordered for {}", order.price);
+    }
+    if let Some(shipment) = shop.load::<Shipment>(&id).await? {
+        println!("shipping: {}", shipment.item);
+    }
 
     shipping.stop().await?;
     Ok(())

@@ -6,8 +6,8 @@ use std::{collections::HashMap, time::Duration};
 
 use serde::{Deserialize, Serialize};
 use sourcery::{
-    Aggregate, Apply, ApplyProjection, Create, Created, DomainEvent, EventContext, Handle,
-    HandleCreate, Projection, Repository,
+    Aggregate, Apply, ApplyProjection, Created, DomainEvent, EventContext, Handle, HandleCreate,
+    Projection, Repository,
     event::{self, inmemory},
     projection, snapshot, subscription,
     test::RepositoryExt,
@@ -50,7 +50,6 @@ impl serde::Serialize for InvalidValueAdded {
 #[aggregate(
     id = String,
     events(ValueAdded),
-    create(ValueAdded),
     derives(Debug, PartialEq, Eq)
 )]
 struct Counter {
@@ -60,14 +59,6 @@ struct Counter {
 impl Apply<ValueAdded> for Counter {
     fn apply(&mut self, event: &ValueAdded) {
         self.value += event.amount;
-    }
-}
-
-impl Create<ValueAdded> for Counter {
-    fn create(event: &ValueAdded) -> Self {
-        let mut this = Self::default();
-        <Self as Apply<ValueAdded>>::apply(&mut this, event);
-        this
     }
 }
 
@@ -222,7 +213,6 @@ impl DomainEvent for ValueReset {
 #[aggregate(
     id = String,
     events(ValueAdded, ValueReset),
-    create(ValueAdded, ValueReset),
     derives(Debug, PartialEq, Eq)
 )]
 struct MultiEventCounter {
@@ -238,22 +228,6 @@ impl Apply<ValueAdded> for MultiEventCounter {
 impl Apply<ValueReset> for MultiEventCounter {
     fn apply(&mut self, event: &ValueReset) {
         self.value = event.new_value;
-    }
-}
-
-impl Create<ValueAdded> for MultiEventCounter {
-    fn create(event: &ValueAdded) -> Self {
-        Self {
-            value: event.amount,
-        }
-    }
-}
-
-impl Create<ValueReset> for MultiEventCounter {
-    fn create(event: &ValueReset) -> Self {
-        Self {
-            value: event.new_value,
-        }
     }
 }
 

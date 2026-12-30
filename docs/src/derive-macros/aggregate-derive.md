@@ -7,8 +7,12 @@
 ```rust,ignore
 use sourcery::Aggregate;
 
-#[derive(Debug, Default, Aggregate)]
-#[aggregate(id = String, events(FundsDeposited, FundsWithdrawn))]
+#[derive(Debug, Aggregate)]
+#[aggregate(
+    id = String,
+    create(AccountOpened),
+    events(FundsDeposited, FundsWithdrawn)
+)]
 pub struct Account {
     balance: i64,
 }
@@ -16,7 +20,8 @@ pub struct Account {
 
 Then add:
 
-- `Apply<E>` impls for each event
+- `Create<E>` impls for the events in `create(...)`, which start a stream
+- `Apply<E>` impls for the events in `events(...)`, which change the aggregate after that
 - `HandleCreate<C>` impls for create commands
 - `Handle<C>` impls for commands on existing streams
 
@@ -25,11 +30,25 @@ Then add:
 | Attribute | Required | Description |
 |-----------|----------|-------------|
 | `id = Type` | Yes | Aggregate identifier type |
-| `events(E1, E2, ...)` | Yes | Every event type its streams can contain, including [ones no longer produced](../advanced/event-versioning.md#removing-an-event) |
+| `create(E1, E2, ...)` | No | Events that can start a stream, handled by `Create<E>`. Generates `{Name}CreationEvent` (default: any event, using `Default` plus `Apply`) |
+| `events(E1, E2, ...)` | Unless `create(...)` has all of them | Events that change the aggregate, handled by `Apply<E>` |
 | `kind = "name"` | No | Aggregate type identifier (default: kebab-case struct name) |
-| `create(E1, E2, ...)` | No | Events that may start a stream, handled by `Create<E>`. Generates `{Name}CreationEvent` (default: any event, using `Default` plus `Apply`) |
 | `event_enum = "Name"` | No | Generated enum name (default: `{Struct}Event`) |
 | `derives(T1, T2, ...)` | No | Additional derives for generated event enum (always includes `Clone`) |
+
+Between them, `create(...)` and `events(...)` must list every event type that its streams contain, including [ones no longer produced](../advanced/event-versioning.md#removing-an-event).
+
+Each event goes in one list, so it has one handler. If a creation event comes later in a stream, such as when a closed account is opened again, it creates the aggregate afresh and the previous state is lost.
+
+## Aggregates Without a Creation Event
+
+Some aggregates have no special first event. A customer's points balance, for example, exists from the first time they earn any. Leave out `create(...)`, and the aggregate starts from `Default` and applies whichever event comes first:
+
+```rust,ignore
+#[derive(Default, Aggregate)]
+#[aggregate(id = String, events(PointsEarned, PointsRedeemed))]
+pub struct LoyaltyAccount { points: u64 }
+```
 
 ## Typical Customisation
 

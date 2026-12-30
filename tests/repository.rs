@@ -39,7 +39,6 @@ impl sourcery::DomainEvent for ValueAdded {
 #[aggregate(
     id = String,
     events(ValueAdded),
-    create(ValueAdded),
     derives(Debug, PartialEq, Eq)
 )]
 struct Counter {
@@ -49,14 +48,6 @@ struct Counter {
 impl Apply<ValueAdded> for Counter {
     fn apply(&mut self, event: &ValueAdded) {
         self.value += event.amount;
-    }
-}
-
-impl Create<ValueAdded> for Counter {
-    fn create(event: &ValueAdded) -> Self {
-        let mut this = Self::default();
-        <Self as Apply<ValueAdded>>::apply(&mut this, event);
-        this
     }
 }
 
@@ -162,21 +153,14 @@ impl DomainEvent for ProductRenamed {
 #[derive(Default, Clone, Serialize, Deserialize, Aggregate)]
 #[aggregate(
     id = ProductId,
-    events(ProductCreated, ProductRenamed),
     create(ProductCreated),
+    events(ProductRenamed),
     derives(Debug, PartialEq, Eq)
 )]
 struct Product {
     id: String,
     name: String,
     rename_count: u32,
-}
-
-impl Apply<ProductCreated> for Product {
-    fn apply(&mut self, event: &ProductCreated) {
-        self.id.clone_from(&event.product_id);
-        self.name.clone_from(&event.name);
-    }
 }
 
 impl Apply<ProductRenamed> for Product {
@@ -188,9 +172,11 @@ impl Apply<ProductRenamed> for Product {
 
 impl Create<ProductCreated> for Product {
     fn create(event: &ProductCreated) -> Self {
-        let mut product = Self::default();
-        <Self as Apply<ProductCreated>>::apply(&mut product, event);
-        product
+        Self {
+            id: event.product_id.clone(),
+            name: event.name.clone(),
+            rename_count: 0,
+        }
     }
 }
 
@@ -249,20 +235,14 @@ impl DomainEvent for OrderLineAdded {
 #[derive(Default, Clone, Serialize, Deserialize, Aggregate)]
 #[aggregate(
     id = OrderId,
-    events(OrderPlaced, OrderLineAdded),
     create(OrderPlaced),
+    events(OrderLineAdded),
     derives(Debug, PartialEq, Eq)
 )]
 struct Order {
     id: u64,
     line_count: u32,
     total_quantity: u32,
-}
-
-impl Apply<OrderPlaced> for Order {
-    fn apply(&mut self, event: &OrderPlaced) {
-        self.id = event.order_id;
-    }
 }
 
 impl Apply<OrderLineAdded> for Order {
@@ -274,9 +254,11 @@ impl Apply<OrderLineAdded> for Order {
 
 impl Create<OrderPlaced> for Order {
     fn create(event: &OrderPlaced) -> Self {
-        let mut order = Self::default();
-        <Self as Apply<OrderPlaced>>::apply(&mut order, event);
-        order
+        Self {
+            id: event.order_id,
+            line_count: 0,
+            total_quantity: 0,
+        }
     }
 }
 
@@ -1302,8 +1284,8 @@ async fn load_projection_with_snapshot_can_be_spawned() {
 #[derive(Aggregate)]
 #[aggregate(
     id = String,
-    events(ProductCreated, ProductRenamed),
     create(ProductCreated),
+    events(ProductRenamed),
     derives(Debug)
 )]
 struct Listing {
@@ -1316,10 +1298,6 @@ impl Create<ProductCreated> for Listing {
             name: event.name.clone(),
         }
     }
-}
-
-impl Apply<ProductCreated> for Listing {
-    fn apply(&mut self, _: &ProductCreated) {}
 }
 
 impl Apply<ProductRenamed> for Listing {

@@ -14,8 +14,8 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use sourcery::{
-    Aggregate, Apply, Create, Created, DomainEvent, EventContext, Handle, HandleCreate, React,
-    Reactor, Repository, command,
+    Aggregate, Apply, Created, DomainEvent, EventContext, Handle, HandleCreate, React, Reactor,
+    Repository, command,
     event::{self, Uuid, inmemory},
     reactor::{self, RetryPolicy},
     snapshot::{self, Snapshot, Store as _},
@@ -36,7 +36,6 @@ impl DomainEvent for ItemAdded {
 #[aggregate(
     id = String,
     events(ItemAdded),
-    create(ItemAdded),
     derives(Debug, PartialEq, Eq)
 )]
 struct Inventory {
@@ -46,12 +45,6 @@ struct Inventory {
 impl Apply<ItemAdded> for Inventory {
     fn apply(&mut self, _event: &ItemAdded) {
         self.count += 1;
-    }
-}
-
-impl Create<ItemAdded> for Inventory {
-    fn create(_event: &ItemAdded) -> Self {
-        Self { count: 1 }
     }
 }
 

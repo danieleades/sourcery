@@ -59,9 +59,10 @@ pub trait Aggregate {
     /// This is called during event replay to rebuild aggregate state from
     /// history.
     ///
-    /// When using `#[derive(Aggregate)]`, this dispatches to your `Apply<E>`
-    /// implementations. For hand-written aggregates, implement this
-    /// directly with a match expression.
+    /// When using `#[derive(Aggregate)]`, this dispatches to your [`Apply<E>`]
+    /// implementations, or to [`Create<E>`] for a creation event. For
+    /// hand-written aggregates, implement this directly with a match
+    /// expression.
     fn apply_event(&mut self, event: &Self::Event);
 }
 // ANCHOR_END: aggregate_trait
@@ -73,7 +74,9 @@ pub trait Aggregate {
 /// properly without resorting to `Option<T>` or sentinel values.
 ///
 /// Use the `create(EventType)` attribute on `#[derive(Aggregate)]` to wire
-/// this up automatically.
+/// this up automatically. An event creates an aggregate or changes one, so it
+/// needs either this or [`Apply<E>`], never both. If a creation event comes
+/// later in a stream, the aggregate is created afresh.
 ///
 /// ```ignore
 /// struct AccountOpened {

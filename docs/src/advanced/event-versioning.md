@@ -51,24 +51,14 @@ impl From<UserRegisteredV1> for UserRegistered {
 }
 ```
 
-List both in the aggregate's `events(...)`, and convert the old one where it is applied:
-
-```rust,ignore
-impl Apply<UserRegisteredV1> for User {
-    fn apply(&mut self, event: &UserRegisteredV1) {
-        self.apply(&UserRegistered::from(event.clone()));
-    }
-}
-```
-
-If the event can start a stream, as this one can, the old type must be able to as well. Otherwise, existing users can't be loaded. List both in `create(...)` too, if you use it, and implement `Create` for the old type:
+Keep listing the old type next to the new one, so that existing users can still be loaded. Convert it where it is used:
 
 ```rust,ignore
 #[derive(Aggregate)]
 #[aggregate(
     id = String,
-    events(UserRegisteredV1, UserRegistered),
-    create(UserRegisteredV1, UserRegistered)
+    create(UserRegisteredV1, UserRegistered),
+    events(NicknameChanged)
 )]
 pub struct User { /* ... */ }
 
@@ -79,7 +69,7 @@ impl Create<UserRegisteredV1> for User {
 }
 ```
 
-Projections and reactors that use the event need to handle both types too.
+For an event in `events(...)`, do the same with `Apply`. Projections and reactors that use the event need to handle both types too.
 
 ## Strategy 3: Using serde-evolve
 
@@ -127,7 +117,7 @@ impl DomainEvent for UserCreated {
 
 ## Removing an Event
 
-Loading an aggregate fails if its stream has an event that isn't in `events(...)`, because skipping it could give the wrong state. So if an event has ever been saved, keep it in the list after you stop producing it. If it no longer matters, ignore it:
+Loading an aggregate fails if its stream has an event that isn't in `create(...)` or `events(...)`, because skipping it could give the wrong state. So if an event has ever been saved, keep it in the list after you stop producing it. If it no longer matters, ignore it:
 
 ```rust,ignore
 impl Apply<NicknameChanged> for User {

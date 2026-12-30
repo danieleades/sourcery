@@ -97,8 +97,8 @@ impl OrderStatus {
 #[aggregate(
     id = OrderId,
     kind = "store.order",
-    events(OrderPlaced, OrderConfirmed, OrderCancelled, OrderShipped),
     create(OrderPlaced),
+    events(OrderConfirmed, OrderCancelled, OrderShipped),
     derives(Debug, PartialEq, Eq)
 )]
 pub struct Order {
@@ -134,14 +134,6 @@ impl Create<OrderPlaced> for Order {
             customer_id: event.customer_id.clone(),
             lines: event.lines.clone(),
         }
-    }
-}
-
-impl Apply<OrderPlaced> for Order {
-    fn apply(&mut self, event: &OrderPlaced) {
-        self.status = OrderStatus::Placed;
-        self.customer_id.clone_from(&event.customer_id);
-        self.lines.clone_from(&event.lines);
     }
 }
 

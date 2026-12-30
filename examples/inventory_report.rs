@@ -55,20 +55,11 @@ pub enum ProductError {
 }
 
 #[derive(Default, Serialize, Deserialize, Aggregate)]
-#[aggregate(id = String, events(ProductRestocked, InventoryAdjusted), create(ProductRestocked))]
+#[aggregate(id = String, events(ProductRestocked, InventoryAdjusted))]
 pub struct Product {
     // No SKU field! The ID is external metadata
     quantity: i64,
     unit_price_cents: i64,
-}
-
-impl Create<ProductRestocked> for Product {
-    fn create(event: &ProductRestocked) -> Self {
-        Self {
-            quantity: event.quantity,
-            unit_price_cents: event.unit_price_cents,
-        }
-    }
 }
 
 // Pure domain events - no infrastructure data
@@ -217,7 +208,7 @@ pub enum SaleError {
 }
 
 #[derive(Default, Serialize, Deserialize, Aggregate)]
-#[aggregate(id = String, events(SaleCompleted, SaleRefunded), create(SaleCompleted))]
+#[aggregate(id = String, create(SaleCompleted), events(SaleRefunded))]
 pub struct Sale {
     total_cents: i64,
 }
@@ -241,12 +232,6 @@ pub struct SaleCompleted {
 #[event(kind = "sales.sale.refunded")]
 pub struct SaleRefunded {
     pub amount_cents: i64,
-}
-
-impl Apply<SaleCompleted> for Sale {
-    fn apply(&mut self, event: &SaleCompleted) {
-        self.total_cents += event.quantity * event.sale_price_cents;
-    }
 }
 
 impl Apply<SaleRefunded> for Sale {

@@ -115,8 +115,8 @@ impl PaymentStatus {
 #[aggregate(
     id = PaymentId,
     kind = "store.payment",
-    events(PaymentAuthorized, PaymentCaptured, PaymentRefunded, PaymentFailed),
     create(PaymentAuthorized),
+    events(PaymentCaptured, PaymentRefunded, PaymentFailed),
     derives(Debug, PartialEq, Eq)
 )]
 pub struct Payment {
@@ -148,15 +148,6 @@ impl Create<PaymentAuthorized> for Payment {
             customer_id: Some(event.customer_id.clone()),
             amount_cents: event.amount_cents,
         }
-    }
-}
-
-impl Apply<PaymentAuthorized> for Payment {
-    fn apply(&mut self, event: &PaymentAuthorized) {
-        self.status = PaymentStatus::Authorized;
-        self.order_id = Some(event.order_id);
-        self.customer_id = Some(event.customer_id.clone());
-        self.amount_cents = event.amount_cents;
     }
 }
 

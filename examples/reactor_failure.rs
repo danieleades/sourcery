@@ -11,7 +11,7 @@ use std::{convert::Infallible, error::Error, io, time::Duration};
 
 use serde::{Deserialize, Serialize};
 use sourcery::{
-    Aggregate, Apply, Create, Created, DomainEvent, EventContext, HandleCreate, React, Reactor,
+    Aggregate, Create, Created, DomainEvent, EventContext, HandleCreate, React, Reactor,
     Repository,
     event::{self, inmemory},
     reactor,
@@ -26,17 +26,13 @@ struct OrderPlaced {
 }
 
 #[derive(Aggregate)]
-#[aggregate(id = String, events(OrderPlaced), create(OrderPlaced))]
+#[aggregate(id = String, create(OrderPlaced))]
 struct Order;
 
 impl Create<OrderPlaced> for Order {
     fn create(_event: &OrderPlaced) -> Self {
         Self
     }
-}
-
-impl Apply<OrderPlaced> for Order {
-    fn apply(&mut self, _event: &OrderPlaced) {}
 }
 
 struct PlaceOrder {

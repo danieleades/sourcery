@@ -27,8 +27,8 @@ impl DomainEvent for FundsDeposited {
 #[derive(Aggregate)]
 #[aggregate(
     id = String,
-    events(AccountOpened, FundsDeposited),
-    create(AccountOpened)
+    create(AccountOpened),
+    events(FundsDeposited)
 )]
 pub struct Account;
 
@@ -36,10 +36,6 @@ impl Create<AccountOpened> for Account {
     fn create(_: &AccountOpened) -> Self {
         Self
     }
-}
-
-impl Apply<AccountOpened> for Account {
-    fn apply(&mut self, _: &AccountOpened) {}
 }
 
 impl Apply<FundsDeposited> for Account {

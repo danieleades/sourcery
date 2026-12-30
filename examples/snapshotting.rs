@@ -17,9 +17,8 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 use sourcery::{
-    Aggregate, Apply, ApplyProjection, Create, Created, DomainEvent, EventContext, Handle,
-    HandleCreate, Repository, event::inmemory, snapshot,
-    snapshot::inmemory::Store as InMemorySnapshotStore,
+    Aggregate, Apply, ApplyProjection, Created, DomainEvent, EventContext, Handle, HandleCreate,
+    Repository, event::inmemory, snapshot, snapshot::inmemory::Store as InMemorySnapshotStore,
 };
 use thiserror::Error;
 
@@ -76,21 +75,12 @@ pub struct InsufficientPoints {
 #[aggregate(
     id = String,
     events(PointsEarned, PointsRedeemed),
-    create(PointsEarned),
     derives(Debug, PartialEq, Eq)
 )]
 pub struct LoyaltyAccount {
     points: u64,
     lifetime_earned: u64,
     lifetime_redeemed: u64,
-}
-
-impl Create<PointsEarned> for LoyaltyAccount {
-    fn create(event: &PointsEarned) -> Self {
-        let mut this = Self::default();
-        <Self as Apply<PointsEarned>>::apply(&mut this, event);
-        this
-    }
 }
 
 impl LoyaltyAccount {

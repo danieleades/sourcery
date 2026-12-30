@@ -88,14 +88,8 @@ pub enum ProductError {
 #[aggregate(
     id = ProductId,
     kind = "store.product",
-    events(
-        ProductListed,
-        StockReplenished,
-        StockReserved,
-        StockReservationReleased,
-        StockCommitted
-    ),
     create(ProductListed),
+    events(StockReplenished, StockReserved, StockReservationReleased, StockCommitted),
     derives(Debug, PartialEq, Eq)
 )]
 pub struct Product {
@@ -155,14 +149,6 @@ impl Create<ProductListed> for Product {
             on_hand: event.initial_stock,
             reservations: BTreeMap::new(),
         }
-    }
-}
-
-impl Apply<ProductListed> for Product {
-    fn apply(&mut self, event: &ProductListed) {
-        self.sku.clone_from(&event.sku);
-        self.unit_price_cents = event.unit_price_cents;
-        self.on_hand = event.initial_stock;
     }
 }
 

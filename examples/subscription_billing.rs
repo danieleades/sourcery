@@ -52,32 +52,25 @@ pub struct EventMetadata {
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum SubscriptionError {
-    #[error("subscription already active")]
-    AlreadyActive,
-    #[error("cancelled subscription cannot be restarted")]
-    Cancelled,
     #[error("only active subscriptions can be cancelled")]
     NotActive,
 }
 
-#[derive(Default, Serialize, Deserialize, Aggregate)]
+#[derive(Serialize, Deserialize, Aggregate)]
 #[aggregate(
     id = String,
-    events(SubscriptionStarted, SubscriptionCancelled),
     create(SubscriptionStarted),
+    events(SubscriptionCancelled),
     kind = "subscription"
 )]
 pub struct Subscription {
     status: SubscriptionStatus,
-    active_plan: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 enum SubscriptionStatus {
     Active,
     Cancelled,
-    #[default]
-    Inactive,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, DomainEvent)]
@@ -94,13 +87,6 @@ pub struct SubscriptionCancelled {
     pub cancelled_at: String,
 }
 
-impl Apply<SubscriptionStarted> for Subscription {
-    fn apply(&mut self, event: &SubscriptionStarted) {
-        self.status = SubscriptionStatus::Active;
-        self.active_plan = Some(event.plan_name.clone());
-    }
-}
-
 impl Apply<SubscriptionCancelled> for Subscription {
     fn apply(&mut self, _event: &SubscriptionCancelled) {
         self.status = SubscriptionStatus::Cancelled;
@@ -108,10 +94,10 @@ impl Apply<SubscriptionCancelled> for Subscription {
 }
 
 impl Create<SubscriptionStarted> for Subscription {
-    fn create(event: &SubscriptionStarted) -> Self {
-        let mut this = Self::default();
-        <Self as Apply<SubscriptionStarted>>::apply(&mut this, event);
-        this
+    fn create(_event: &SubscriptionStarted) -> Self {
+        Self {
+            status: SubscriptionStatus::Active,
+        }
     }
 }
 
@@ -129,26 +115,6 @@ pub struct CancelSubscription {
 }
 
 // Handle<C> implementations for each command
-impl Handle<StartSubscription> for Subscription {
-    type Error = SubscriptionError;
-
-    fn handle(&self, command: &StartSubscription) -> Result<Vec<Self::Event>, Self::Error> {
-        if self.status == SubscriptionStatus::Active {
-            return Err(SubscriptionError::AlreadyActive);
-        }
-        if self.status == SubscriptionStatus::Cancelled {
-            return Err(SubscriptionError::Cancelled);
-        }
-        Ok(vec![
-            SubscriptionStarted {
-                plan_name: command.plan_name.clone(),
-                activated_at: command.activated_at.clone(),
-            }
-            .into(),
-        ])
-    }
-}
-
 impl HandleCreate<StartSubscription> for Subscription {
     type Error = !;
 
@@ -204,12 +170,8 @@ impl fmt::Display for InvoiceId {
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum InvoiceError {
-    #[error("invoice already issued")]
-    AlreadyIssued,
     #[error("invoice amount must be positive")]
     AmountNotPositive,
-    #[error("invoice not issued yet")]
-    NotIssued,
     #[error("invoice already settled")]
     AlreadySettled,
     #[error("payment must be positive")]
@@ -218,20 +180,18 @@ pub enum InvoiceError {
     Overpayment { payment: i64, outstanding: i64 },
 }
 
-#[derive(Default, Serialize, Deserialize, Aggregate)]
+#[derive(Serialize, Deserialize, Aggregate)]
 #[aggregate(
     id = String,
-    events(InvoiceIssued, PaymentRecorded, InvoiceSettled),
     create(InvoiceIssued),
+    events(PaymentRecorded, InvoiceSettled),
     kind = "invoice"
 )]
 pub struct Invoice {
-    issued: bool,
-    settled: bool,
-    customer_id: Option<String>,
+    customer_id: String,
     amount_cents: i64,
     paid_cents: i64,
-    due_date: Option<String>,
+    settled: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, DomainEvent)]
@@ -255,20 +215,14 @@ pub struct InvoiceSettled {
     pub customer_id: String,
 }
 
-impl Apply<InvoiceIssued> for Invoice {
-    fn apply(&mut self, event: &InvoiceIssued) {
-        self.issued = true;
-        self.customer_id = Some(event.customer_id.clone());
-        self.amount_cents = event.amount_cents;
-        self.due_date = Some(event.due_date.clone());
-    }
-}
-
 impl Create<InvoiceIssued> for Invoice {
     fn create(event: &InvoiceIssued) -> Self {
-        let mut this = Self::default();
-        <Self as Apply<InvoiceIssued>>::apply(&mut this, event);
-        this
+        Self {
+            customer_id: event.customer_id.clone(),
+            amount_cents: event.amount_cents,
+            paid_cents: 0,
+            settled: false,
+        }
     }
 }
 
@@ -298,27 +252,6 @@ pub struct RecordPayment {
 }
 
 // Handle<C> implementations for each command
-impl Handle<IssueInvoice> for Invoice {
-    type Error = InvoiceError;
-
-    fn handle(&self, command: &IssueInvoice) -> Result<Vec<Self::Event>, Self::Error> {
-        if self.issued {
-            return Err(InvoiceError::AlreadyIssued);
-        }
-        if command.amount_cents <= 0 {
-            return Err(InvoiceError::AmountNotPositive);
-        }
-        Ok(vec![
-            InvoiceIssued {
-                customer_id: command.customer_id.clone(),
-                amount_cents: command.amount_cents,
-                due_date: command.due_date.clone(),
-            }
-            .into(),
-        ])
-    }
-}
-
 impl HandleCreate<IssueInvoice> for Invoice {
     type Error = InvoiceError;
 
@@ -338,16 +271,12 @@ impl Handle<RecordPayment> for Invoice {
     type Error = InvoiceError;
 
     fn handle(&self, command: &RecordPayment) -> Result<Vec<Self::Event>, Self::Error> {
-        if !self.issued {
-            return Err(InvoiceError::NotIssued);
-        }
         if self.settled {
             return Err(InvoiceError::AlreadySettled);
         }
         if command.amount_cents <= 0 {
             return Err(InvoiceError::PaymentNotPositive);
         }
-        let customer = self.customer_id.clone().ok_or(InvoiceError::NotIssued)?;
         let outstanding = self.amount_cents - self.paid_cents;
         if command.amount_cents > outstanding {
             return Err(InvoiceError::Overpayment {
@@ -358,7 +287,7 @@ impl Handle<RecordPayment> for Invoice {
 
         let mut events = vec![
             PaymentRecorded {
-                customer_id: customer.clone(),
+                customer_id: self.customer_id.clone(),
                 amount_cents: command.amount_cents,
             }
             .into(),
@@ -367,7 +296,7 @@ impl Handle<RecordPayment> for Invoice {
         if command.amount_cents == outstanding {
             events.push(
                 InvoiceSettled {
-                    customer_id: customer,
+                    customer_id: self.customer_id.clone(),
                 }
                 .into(),
             );
