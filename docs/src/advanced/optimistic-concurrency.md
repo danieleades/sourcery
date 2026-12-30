@@ -17,7 +17,7 @@ let repo = Repository::new(store);
 
 ## Error Types
 
-`update` returns
+`update` and `upsert` return
 `command::Error::Conflict(conflict)` if the stream version changed between
 loading and committing:
 
@@ -43,6 +43,13 @@ match repo
     Err(e) => println!("Other error: {e}"),
 }
 ```
+
+For an `upsert`, that includes another writer creating the stream first. In that case
+`conflict.expected` is `None`.
+
+`create` doesn't load anything, and returns `command::Error::AlreadyExists` if the stream
+exists, even if another writer created it a moment ago. Retrying couldn't help, so `create`
+has no `retry_conflicts`.
 
 ## Handling Conflicts
 
