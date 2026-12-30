@@ -14,9 +14,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use sourcery::{
-    DomainEvent, EventContext, React, Reactor, Repository,
-    event::{self, inmemory},
-    reactor,
+    DomainEvent, EventContext, React, Reactor, Repository, event::inmemory, reactor,
     test::RepositoryExt,
 };
 use tracing::{Event, Level, Metadata, Subscriber, field, span};
@@ -30,22 +28,9 @@ struct Added {
 const FAILURES: usize = 2;
 
 /// Counts its attempts, and succeeds after [`FAILURES`].
-#[derive(Default)]
+#[derive(Default, Reactor)]
+#[reactor(kind = "flaky-reactor", events(Added))]
 struct FlakyReactor(AtomicUsize);
-
-impl Reactor for FlakyReactor {
-    type AggregateId = String;
-    type Metadata = ();
-
-    const KIND: &'static str = "flaky-reactor";
-
-    fn filters<S>(&self) -> reactor::Filters<S, Self>
-    where
-        S: event::Store<Id = String, Metadata = ()>,
-    {
-        reactor::Filters::new().event::<Added>()
-    }
-}
 
 impl React<Added> for FlakyReactor {
     fn react(

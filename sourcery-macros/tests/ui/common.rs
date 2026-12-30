@@ -150,3 +150,34 @@ where
 pub trait ApplyProjection<E>: Projection {
     fn apply_projection(&mut self, aggregate_id: &Self::AggregateId, event: &E, metadata: &Self::Metadata);
 }
+
+pub trait Reactor: Send + Sync + Sized + 'static {
+    const KIND: &'static str;
+    type AggregateId;
+    type Metadata;
+
+    fn filters<S>(&self) -> reactor::Filters<S, Self>
+    where
+        S: event::Store<Id = Self::AggregateId, Metadata = Self::Metadata>;
+}
+
+pub trait React<E>: Reactor {}
+
+pub mod reactor {
+    /// Stub Filters type for trybuild tests.
+    pub struct Filters<S, R>(std::marker::PhantomData<(S, R)>);
+
+    impl<S: super::event::Store, R: super::Reactor> Filters<S, R> {
+        pub fn new() -> Self {
+            Self(std::marker::PhantomData)
+        }
+
+        pub fn event<E>(self) -> Self
+        where
+            E: super::DomainEvent + serde::de::DeserializeOwned,
+            R: super::React<E>,
+        {
+            self
+        }
+    }
+}

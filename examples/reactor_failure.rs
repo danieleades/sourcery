@@ -12,9 +12,7 @@ use std::{convert::Infallible, error::Error, io, time::Duration};
 use serde::{Deserialize, Serialize};
 use sourcery::{
     Aggregate, Create, Created, DomainEvent, EventContext, HandleCreate, React, Reactor,
-    Repository,
-    event::{self, inmemory},
-    reactor,
+    Repository, event::inmemory, reactor,
 };
 
 type Shop = Repository<inmemory::Store<String, ()>>;
@@ -50,21 +48,9 @@ impl HandleCreate<PlaceOrder> for Order {
 }
 
 /// Emails the customer about each order.
+#[derive(Reactor)]
+#[reactor(kind = "confirmation-emails", events(OrderPlaced))]
 struct ConfirmationEmails;
-
-impl Reactor for ConfirmationEmails {
-    type AggregateId = String;
-    type Metadata = ();
-
-    const KIND: &'static str = "confirmation-emails";
-
-    fn filters<S>(&self) -> reactor::Filters<S, Self>
-    where
-        S: event::Store<Id = String, Metadata = ()>,
-    {
-        reactor::Filters::new().event::<OrderPlaced>()
-    }
-}
 
 impl React<OrderPlaced> for ConfirmationEmails {
     async fn react(

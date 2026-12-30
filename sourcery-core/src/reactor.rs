@@ -24,11 +24,17 @@ use crate::{
 
 /// A write-side event handler that declares what it consumes and how to resume.
 ///
+/// `#[derive(Reactor)]` implements this for a reactor that receives every event
+/// of the types it lists. Implement [`React<E>`] for each of them.
+///
 /// A reactor is deliberately stateless from the runtime's perspective. Store
 /// immutable handles or configuration in `self`; keep event-derived decision
 /// state in aggregates or other durable systems so redelivery is idempotent.
 pub trait Reactor: Send + Sync + Sized + 'static {
-    /// Stable type identifier used as the checkpoint-store kind.
+    /// The name that this reactor's progress is saved under.
+    ///
+    /// Never change it: under a new name, the reactor would start from the
+    /// first event and repeat every side effect.
     const KIND: &'static str;
 
     /// Raw store stream-key type.

@@ -75,7 +75,8 @@ impl HandleCreate<AddItem> for Inventory {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Reactor)]
+#[reactor(kind = "recording-reactor", events(ItemAdded))]
 struct RecordingReactor {
     seen: Arc<Mutex<Vec<String>>>,
 }
@@ -83,20 +84,6 @@ struct RecordingReactor {
 impl RecordingReactor {
     const fn new(seen: Arc<Mutex<Vec<String>>>) -> Self {
         Self { seen }
-    }
-}
-
-impl Reactor for RecordingReactor {
-    type AggregateId = String;
-    type Metadata = ();
-
-    const KIND: &'static str = "recording-reactor";
-
-    fn filters<S>(&self) -> reactor::Filters<S, Self>
-    where
-        S: sourcery::event::Store<Id = Self::AggregateId, Metadata = Self::Metadata>,
-    {
-        reactor::Filters::new().event::<ItemAdded>()
     }
 }
 
@@ -298,23 +285,11 @@ async fn stopping_a_reactor_saves_its_progress_unless_the_policy_is_never() {
 }
 
 /// Records each item, but can't handle a "sprout" until it is told to.
+#[derive(Reactor)]
+#[reactor(kind = "picky-reactor", events(ItemAdded))]
 struct PickyReactor {
     seen: Arc<Mutex<Vec<String>>>,
     accepts_sprouts: bool,
-}
-
-impl Reactor for PickyReactor {
-    type AggregateId = String;
-    type Metadata = ();
-
-    const KIND: &'static str = "picky-reactor";
-
-    fn filters<S>(&self) -> reactor::Filters<S, Self>
-    where
-        S: sourcery::event::Store<Id = Self::AggregateId, Metadata = Self::Metadata>,
-    {
-        reactor::Filters::new().event::<ItemAdded>()
-    }
 }
 
 impl React<ItemAdded> for PickyReactor {
@@ -377,24 +352,11 @@ async fn stopping_a_reactor_during_a_retry_saves_only_what_it_finished() {
 
 /// Fails its first `remaining_failures` reactions with a retryable error, then
 /// records the event name on success.
-#[derive(Clone)]
+#[derive(Clone, Reactor)]
+#[reactor(kind = "flaky-reactor", events(ItemAdded))]
 struct FlakyReactor {
     remaining_failures: Arc<Mutex<usize>>,
     seen: Arc<Mutex<Vec<String>>>,
-}
-
-impl Reactor for FlakyReactor {
-    type AggregateId = String;
-    type Metadata = ();
-
-    const KIND: &'static str = "flaky-reactor";
-
-    fn filters<S>(&self) -> reactor::Filters<S, Self>
-    where
-        S: sourcery::event::Store<Id = Self::AggregateId, Metadata = Self::Metadata>,
-    {
-        reactor::Filters::new().event::<ItemAdded>()
-    }
 }
 
 impl React<ItemAdded> for FlakyReactor {
@@ -501,23 +463,10 @@ async fn reactor_that_cannot_catch_up_still_starts() {
 }
 
 /// Reacts to every `ItemAdded` with a configurable [`reactor::Failure`].
-#[derive(Clone)]
+#[derive(Clone, Reactor)]
+#[reactor(kind = "always-fails-reactor", events(ItemAdded))]
 struct AlwaysFailsReactor {
     fatal: bool,
-}
-
-impl Reactor for AlwaysFailsReactor {
-    type AggregateId = String;
-    type Metadata = ();
-
-    const KIND: &'static str = "always-fails-reactor";
-
-    fn filters<S>(&self) -> reactor::Filters<S, Self>
-    where
-        S: sourcery::event::Store<Id = Self::AggregateId, Metadata = Self::Metadata>,
-    {
-        reactor::Filters::new().event::<ItemAdded>()
-    }
 }
 
 impl React<ItemAdded> for AlwaysFailsReactor {
@@ -950,21 +899,9 @@ async fn reactor_handle_reports_liveness_and_progress() {
 }
 
 /// Rejects one item, and panics on another.
+#[derive(Reactor)]
+#[reactor(kind = "fussy-reactor", events(ItemAdded))]
 struct FussyReactor;
-
-impl Reactor for FussyReactor {
-    type AggregateId = String;
-    type Metadata = ();
-
-    const KIND: &'static str = "fussy-reactor";
-
-    fn filters<S>(&self) -> reactor::Filters<S, Self>
-    where
-        S: sourcery::event::Store<Id = Self::AggregateId, Metadata = Self::Metadata>,
-    {
-        reactor::Filters::new().event::<ItemAdded>()
-    }
-}
 
 impl React<ItemAdded> for FussyReactor {
     fn react(
@@ -1288,21 +1225,9 @@ async fn reactor_reports_an_event_the_aggregate_does_not_list() {
 }
 
 /// Records the ID of each event it handles.
+#[derive(Reactor)]
+#[reactor(kind = "event-id-reactor", events(ItemAdded))]
 struct EventIdReactor(Arc<Mutex<Vec<Uuid>>>);
-
-impl Reactor for EventIdReactor {
-    type AggregateId = String;
-    type Metadata = ();
-
-    const KIND: &'static str = "event-id-reactor";
-
-    fn filters<S>(&self) -> reactor::Filters<S, Self>
-    where
-        S: event::Store<Id = String, Metadata = ()>,
-    {
-        reactor::Filters::new().event::<ItemAdded>()
-    }
-}
 
 impl React<ItemAdded> for EventIdReactor {
     fn react(

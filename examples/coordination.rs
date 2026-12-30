@@ -11,9 +11,7 @@ use std::{convert::Infallible, error::Error, io};
 use serde::{Deserialize, Serialize};
 use sourcery::{
     Aggregate, Create, Created, DomainEvent, EventContext, HandleCreate, React, Reactor,
-    Repository, command,
-    event::{self, inmemory},
-    reactor, snapshot,
+    Repository, command, event::inmemory, reactor, snapshot,
 };
 
 type Shop = Repository<inmemory::Store<String, ()>>;
@@ -110,22 +108,10 @@ impl HandleCreate<RequestShipment> for Shipment {
 
 // ANCHOR: reactor
 /// Requests a shipment for each order.
+#[derive(Reactor)]
+#[reactor(kind = "shipping", events(OrderPlaced))]
 struct Shipping {
     shop: Shop,
-}
-
-impl Reactor for Shipping {
-    type AggregateId = String;
-    type Metadata = ();
-
-    const KIND: &'static str = "shipping";
-
-    fn filters<S>(&self) -> reactor::Filters<S, Self>
-    where
-        S: event::Store<Id = String, Metadata = ()>,
-    {
-        reactor::Filters::new().event::<OrderPlaced>()
-    }
 }
 
 impl React<OrderPlaced> for Shipping {

@@ -65,6 +65,11 @@ impl FromMeta for TypeExpr {
     }
 }
 
+/// Returns the type given in an attribute, or the default.
+fn type_or(ty: Option<TypeExpr>, default: fn() -> syn::Type) -> syn::Type {
+    ty.map_or_else(default, |ty| ty.0)
+}
+
 /// Configuration for the `#[aggregate(...)]` attribute.
 #[derive(Debug, FromDeriveInput)]
 #[darling(attributes(aggregate), supports(struct_any))]
@@ -103,6 +108,19 @@ struct ProjectionArgs {
     #[darling(default)]
     metadata: Option<TypeExpr>,
     #[darling(default)]
+    events: PathList,
+}
+
+/// Configuration for the `#[reactor(...)]` attribute.
+#[derive(Debug, FromDeriveInput)]
+#[darling(attributes(reactor), supports(any))]
+struct ReactorArgs {
+    ident: Ident,
+    kind: String,
+    #[darling(default)]
+    aggregate_id: Option<TypeExpr>,
+    #[darling(default)]
+    metadata: Option<TypeExpr>,
     events: PathList,
 }
 
@@ -452,10 +470,8 @@ fn generate_projection_impl(args: ProjectionArgs, input: &DeriveInput) -> TokenS
     let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
     let kind = default_kind(struct_name, args.kind);
 
-    let aggregate_id_ty = args
-        .aggregate_id
-        .map_or_else(|| parse_quote!(String), |ty| ty.0);
-    let metadata_ty = args.metadata.map_or_else(|| parse_quote!(()), |ty| ty.0);
+    let aggregate_id_ty = type_or(args.aggregate_id, || parse_quote!(String));
+    let metadata_ty = type_or(args.metadata, || parse_quote!(()));
     let events: Vec<&Path> = args.events.iter().collect();
 
     let (instance_id_ty, filters) = match args.aggregate {
@@ -512,6 +528,77 @@ fn generate_projection_impl(args: ProjectionArgs, input: &DeriveInput) -> TokenS
     }
 }
 
+/// Derives the `Reactor` trait.
+///
+/// The reactor receives every event of the listed types. For anything else,
+/// such as only following one aggregate, implement `Reactor` manually.
+///
+/// # Attributes
+///
+/// ## Required
+/// - `kind = "name"` - Reactor type identifier. Its progress is saved under
+///   this name, so it must never change: under a new name, the reactor would
+///   start from the first event and repeat every side effect
+/// - `events(Event1, Event2, ...)` - React to these event types, using
+///   `React<E>`
+///
+/// ## Optional
+/// - `aggregate_id = Type` - Override `Reactor::AggregateId` (default:
+///   `String`)
+/// - `metadata = Type` - Override `Reactor::Metadata` (default: `()`)
+///
+/// # Example
+///
+/// ```ignore
+/// #[derive(Reactor)]
+/// #[reactor(kind = "shipping", events(OrderPlaced))]
+/// struct Shipping {
+///     shop: Shop,
+/// }
+/// ```
+#[proc_macro_derive(Reactor, attributes(reactor))]
+pub fn derive_reactor(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+
+    derive_reactor_impl(&input).into()
+}
+
+/// Internal entry point that returns tokens for the reactor derive.
+fn derive_reactor_impl(input: &DeriveInput) -> TokenStream2 {
+    parse_or_error::<ReactorArgs, _>(input, |args| generate_reactor_impl(args, input))
+}
+
+/// Generate the reactor derive implementation tokens.
+fn generate_reactor_impl(args: ReactorArgs, input: &DeriveInput) -> TokenStream2 {
+    if args.events.is_empty() {
+        return darling::Error::custom("events(...) must contain at least one event type")
+            .with_span(&input.ident)
+            .write_errors();
+    }
+
+    let name = &args.ident;
+    let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
+    let kind = args.kind;
+    let aggregate_id_ty = type_or(args.aggregate_id, || parse_quote!(String));
+    let metadata_ty = type_or(args.metadata, || parse_quote!(()));
+    let events = args.events.iter();
+
+    quote! {
+        impl #impl_generics ::sourcery::Reactor for #name #ty_generics #where_clause {
+            const KIND: &'static str = #kind;
+            type AggregateId = #aggregate_id_ty;
+            type Metadata = #metadata_ty;
+
+            fn filters<S>(&self) -> ::sourcery::reactor::Filters<S, Self>
+            where
+                S: ::sourcery::event::Store<Id = Self::AggregateId, Metadata = Self::Metadata>,
+            {
+                ::sourcery::reactor::Filters::new() #(.event::<#events>())*
+            }
+        }
+    }
+}
+
 /// Derives `DomainEvent`, which names an event.
 ///
 /// The `kind` is required. It is saved with every event, so it must never
@@ -550,6 +637,38 @@ mod tests {
     use syn::parse_quote;
 
     use super::*;
+
+    #[test]
+    /// Confirms the defaults, and that each event is registered.
+    fn generate_reactor_impl_registers_every_event() {
+        let compact = compact(&derive_reactor_impl(&parse_quote! {
+            #[reactor(kind = "shipping", events(OrderPlaced, OrderCancelled))]
+            struct Shipping;
+        }));
+
+        assert!(compact.contains("impl::sourcery::ReactorforShipping"));
+        assert!(compact.contains("constKIND:&'staticstr=\"shipping\""));
+        assert!(compact.contains("typeAggregateId=String;"));
+        assert!(compact.contains("typeMetadata=();"));
+        assert!(compact.contains("new().event::<OrderPlaced>().event::<OrderCancelled>()"));
+    }
+
+    #[test]
+    /// Confirms type overrides are honored.
+    fn generate_reactor_impl_respects_type_overrides() {
+        let compact = compact(&derive_reactor_impl(&parse_quote! {
+            #[reactor(
+                kind = "shipping",
+                aggregate_id = uuid::Uuid,
+                metadata = RequestContext,
+                events(OrderPlaced)
+            )]
+            struct Shipping;
+        }));
+
+        assert!(compact.contains("typeAggregateId=uuid::Uuid;"));
+        assert!(compact.contains("typeMetadata=RequestContext;"));
+    }
 
     /// Normalise token output by removing whitespace.
     fn compact(tokens: &TokenStream2) -> String {

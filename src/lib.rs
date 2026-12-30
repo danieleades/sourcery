@@ -12,7 +12,7 @@ pub use sourcery_core::{
     repository::Repository,
 };
 // Re-export proc macro derives so consumers only depend on `sourcery`.
-pub use sourcery_macros::{Aggregate, DomainEvent, Projection};
+pub use sourcery_macros::{Aggregate, DomainEvent, Projection, Reactor};
 
 // Each item has one path: anything exported above is left out of its module.
 
