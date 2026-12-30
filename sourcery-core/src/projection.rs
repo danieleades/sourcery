@@ -6,7 +6,7 @@
 //! together.
 use std::{any::TypeId, collections::BTreeSet, fmt::Display};
 
-use serde::Serialize;
+use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{
     aggregate::Aggregate,
@@ -203,50 +203,49 @@ where
     EventDecode(#[source] event::DecodeError<StoreError>),
 }
 
-/// Internal error type for event handler closures.
-///
-/// Wraps both store-level I/O errors and event decode errors so that handler
-/// closures can return a single error type.
-#[derive(Debug)]
-pub(crate) enum HandlerError<StoreError> {
-    /// Failed to decode the raw stored event into the concrete event type.
-    EventDecode(event::DecodeError<StoreError>),
-    /// Store returned an error while decoding.
-    Store(StoreError),
-}
-
-impl<StoreError> From<StoreError> for HandlerError<StoreError> {
-    fn from(error: StoreError) -> Self {
-        Self::Store(error)
-    }
-}
-
-impl<StoreError> HandlerError<StoreError> {
-    /// Collapse into an [`event::DecodeError`]; a store-level failure here is a
-    /// decode failure (the store errored while decoding the stored event).
-    pub(crate) fn into_decode_error(self) -> event::DecodeError<StoreError> {
-        match self {
-            Self::EventDecode(error) => error,
-            Self::Store(error) => event::DecodeError::Store(error),
-        }
-    }
-}
-
 /// Type alias for event handler closures used by [`Filters`].
 pub(crate) type EventHandler<P, S> = Box<
-    dyn Fn(
-            &mut P,
-            &event::Envelope<
-                <S as event::Store>::Id,
-                <S as event::Store>::Position,
-                <S as event::Store>::Data,
-                <S as event::Store>::Metadata,
-            >,
-            &S,
-        ) -> Result<(), HandlerError<<S as event::Store>::Error>>
+    dyn Fn(&mut P, &event::Of<S>, &S) -> Result<(), event::DecodeError<<S as event::Store>::Error>>
         + Send
         + Sync,
 >;
+
+/// How to turn a stored event into an `E`.
+///
+/// A trait instead of a function, so that a handler doesn't have to hold one.
+/// That would need `S: 'static`.
+pub(crate) trait Decoder<E> {
+    fn decode<S: event::Store>(
+        stored: &event::Of<S>,
+        store: &S,
+    ) -> Result<E, event::DecodeError<S::Error>>;
+}
+
+/// Decodes a single type of event.
+pub(crate) struct One;
+
+impl<E: DomainEvent + DeserializeOwned> Decoder<E> for One {
+    fn decode<S: event::Store>(
+        stored: &event::Of<S>,
+        store: &S,
+    ) -> Result<E, event::DecodeError<S::Error>> {
+        store
+            .decode_event(stored)
+            .map_err(event::DecodeError::Store)
+    }
+}
+
+/// Decodes a sum type, choosing the variant by the event's kind.
+pub(crate) struct AnyOf;
+
+impl<E: event::Decode> Decoder<E> for AnyOf {
+    fn decode<S: event::Store>(
+        stored: &event::Of<S>,
+        store: &S,
+    ) -> Result<E, event::DecodeError<S::Error>> {
+        E::from_stored(stored, store)
+    }
+}
 
 /// One handler per event type, with every filter registered for that type.
 struct Route<S: event::Store, H> {
@@ -340,49 +339,33 @@ where
         }
     }
 
-    /// Register the handler for a single domain event type.
-    fn push_domain_event<E>(&mut self, filter: event::Filter<S::Id, S::Position>)
-    where
-        E: DomainEvent + serde::de::DeserializeOwned + 'static,
-        P: ApplyProjection<E>,
-    {
-        self.routes.add::<E>(
-            [filter],
-            Box::new(|proj, stored, store| {
-                let event: E = store.decode_event(stored)?;
-                ApplyProjection::apply_projection(proj, EventContext::from_stored(stored), &event);
-                Ok(())
-            }),
-        );
-    }
-
-    /// Register the handler for an [`event::Decode`] sum type.
-    fn push_projection_event<E>(
-        &mut self,
+    /// Decode events matching any of `filters`, and apply them.
+    fn add<E: 'static, D: Decoder<E>>(
+        mut self,
         filters: impl IntoIterator<Item = event::Filter<S::Id, S::Position>>,
-    ) where
-        E: event::Decode + 'static,
+    ) -> Self
+    where
         P: ApplyProjection<E>,
     {
         self.routes.add::<E>(
             filters,
-            Box::new(|proj, stored, store| {
-                let event = E::from_stored(stored, store).map_err(HandlerError::EventDecode)?;
-                ApplyProjection::apply_projection(proj, EventContext::from_stored(stored), &event);
+            Box::new(|projection, stored, store| {
+                let event = D::decode(stored, store)?;
+                projection.apply_projection(EventContext::from_stored(stored), &event);
                 Ok(())
             }),
         );
+        self
     }
 
     /// Subscribe to a specific event type globally (all aggregates).
     #[must_use]
-    pub fn event<E>(mut self) -> Self
+    pub fn event<E>(self) -> Self
     where
-        E: DomainEvent + serde::de::DeserializeOwned + 'static,
+        E: DomainEvent + DeserializeOwned + 'static,
         P: ApplyProjection<E>,
     {
-        self.push_domain_event::<E>(event::Filter::for_event(E::KIND));
-        self
+        self.add::<E, One>([event::Filter::for_event(E::KIND)])
     }
 
     /// Subscribe to all event kinds supported by an [`event::Decode`] sum
@@ -390,15 +373,13 @@ where
     ///
     /// Other kinds of event are skipped, even from the same aggregates.
     #[must_use]
-    pub fn events<E>(mut self) -> Self
+    pub fn events<E>(self) -> Self
     where
         E: event::Decode + 'static,
         P: ApplyProjection<E>,
     {
-        self.push_projection_event::<E>(
-            E::KINDS.iter().map(|kind| event::Filter::for_event(*kind)),
-        );
-        self
+        let filters = E::KINDS.iter().map(|kind| event::Filter::for_event(*kind));
+        self.add::<E, AnyOf>(filters)
     }
 
     /// Subscribe to a specific event type from a specific aggregate instance.
@@ -408,19 +389,15 @@ where
     /// repository methods, so an aggregate that keys on a domain newtype scopes
     /// exactly as it writes.
     #[must_use]
-    pub fn event_for<A, E>(mut self, aggregate_id: &A::Id) -> Self
+    pub fn event_for<A, E>(self, aggregate_id: &A::Id) -> Self
     where
         A: Aggregate,
         A::Id: StorageKey<S::Id>,
-        E: DomainEvent + serde::de::DeserializeOwned + 'static,
+        E: DomainEvent + DeserializeOwned + 'static,
         P: ApplyProjection<E>,
     {
-        self.push_domain_event::<E>(event::Filter::for_aggregate(
-            E::KIND,
-            A::KIND,
-            aggregate_id.to_key(),
-        ));
-        self
+        let filter = event::Filter::for_aggregate(E::KIND, A::KIND, aggregate_id.to_key());
+        self.add::<E, One>([filter])
     }
 
     /// Subscribe to all events from a specific aggregate instance.
@@ -431,18 +408,15 @@ where
     /// The instance is named by the aggregate's own id type (see
     /// [`event_for`](Self::event_for)).
     #[must_use]
-    pub fn events_for<A>(mut self, aggregate_id: &A::Id) -> Self
+    pub fn events_for<A>(self, aggregate_id: &A::Id) -> Self
     where
         A: Aggregate,
         A::Id: StorageKey<S::Id>,
         A::Event: event::Decode + 'static,
         P: ApplyProjection<A::Event>,
     {
-        self.push_projection_event::<A::Event>([event::Filter::for_stream(
-            A::KIND,
-            aggregate_id.to_key(),
-        )]);
-        self
+        let filter = event::Filter::for_stream(A::KIND, aggregate_id.to_key());
+        self.add::<A::Event, AnyOf>([filter])
     }
 }
 

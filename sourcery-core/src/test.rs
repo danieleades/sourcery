@@ -247,6 +247,7 @@ impl<A: Aggregate> Framework<A> {
     /// Panics if the framework already has aggregate state from
     /// [`given`](Self::given) or [`and`](Self::and).
     #[must_use]
+    #[track_caller]
     pub fn when_create<C>(self, command: &C) -> Outcome<A, A::Error>
     where
         A: HandleCreate<C>,
@@ -273,6 +274,7 @@ impl<A: Aggregate> Framework<A> {
     /// Panics if no aggregate exists. Use [`when_create`](Self::when_create)
     /// for creation commands.
     #[must_use]
+    #[track_caller]
     pub fn when<C>(self, command: &C) -> Outcome<A, A::Error>
     where
         A: Handle<C>,

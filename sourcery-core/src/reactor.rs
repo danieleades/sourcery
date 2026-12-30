@@ -13,7 +13,7 @@ use crate::{
     event,
     event::DomainEvent,
     key::StorageKey,
-    projection::{EventContext, Routes},
+    projection::{AnyOf, Decoder, EventContext, One, Routes},
     snapshot::{self, Snapshot},
     subscription,
     subscription::{
@@ -207,12 +207,7 @@ where
 type ReactHandler<R, S> = Box<
     dyn for<'a> Fn(
             &'a R,
-            &'a event::Envelope<
-                <S as event::Store>::Id,
-                <S as event::Store>::Position,
-                <S as event::Store>::Data,
-                <S as event::Store>::Metadata,
-            >,
+            &'a event::Of<S>,
             &'a S,
         ) -> Pin<
             Box<
@@ -259,32 +254,12 @@ where
         }
     }
 
-    fn push_domain_event<E>(&mut self, filter: event::Filter<S::Id, S::Position>)
-    where
-        E: DomainEvent + DeserializeOwned + Send + Sync + 'static,
-        R: React<E>,
-    {
-        self.routes.add::<E>(
-            [filter],
-            Box::new(|reactor, stored, store| {
-                Box::pin(async move {
-                    let event: E = store.decode_event(stored).map_err(|error| {
-                        ReactDispatchError::EventDecode(event::DecodeError::Store(error))
-                    })?;
-                    reactor
-                        .react(EventContext::from_stored(stored), &event)
-                        .await
-                        .map_err(ReactDispatchError::Reaction)
-                })
-            }),
-        );
-    }
-
-    fn push_projection_event<E>(
-        &mut self,
+    /// Decode events matching any of `filters`, and react to them.
+    fn add<E: Send + Sync + 'static, D: Decoder<E>>(
+        mut self,
         filters: impl IntoIterator<Item = event::Filter<S::Id, S::Position>>,
-    ) where
-        E: event::Decode + Send + Sync + 'static,
+    ) -> Self
+    where
         R: React<E>,
     {
         self.routes.add::<E>(
@@ -292,7 +267,7 @@ where
             Box::new(|reactor, stored, store| {
                 Box::pin(async move {
                     let event =
-                        E::from_stored(stored, store).map_err(ReactDispatchError::EventDecode)?;
+                        D::decode(stored, store).map_err(ReactDispatchError::EventDecode)?;
                     reactor
                         .react(EventContext::from_stored(stored), &event)
                         .await
@@ -300,17 +275,17 @@ where
                 })
             }),
         );
+        self
     }
 
     /// Subscribe to a specific event type globally.
     #[must_use]
-    pub fn event<E>(mut self) -> Self
+    pub fn event<E>(self) -> Self
     where
         E: DomainEvent + DeserializeOwned + Send + Sync + 'static,
         R: React<E>,
     {
-        self.push_domain_event::<E>(event::Filter::for_event(E::KIND));
-        self
+        self.add::<E, One>([event::Filter::for_event(E::KIND)])
     }
 
     /// Subscribe to all event kinds supported by an [`event::Decode`] sum
@@ -318,15 +293,13 @@ where
     ///
     /// Other kinds of event are skipped, even from the same aggregates.
     #[must_use]
-    pub fn events<E>(mut self) -> Self
+    pub fn events<E>(self) -> Self
     where
         E: event::Decode + Send + Sync + 'static,
         R: React<E>,
     {
-        self.push_projection_event::<E>(
-            E::KINDS.iter().map(|kind| event::Filter::for_event(*kind)),
-        );
-        self
+        let filters = E::KINDS.iter().map(|kind| event::Filter::for_event(*kind));
+        self.add::<E, AnyOf>(filters)
     }
 
     /// Subscribe to a specific event type from a specific aggregate instance.
@@ -336,19 +309,15 @@ where
     /// repository methods and the projection
     /// [`Filters`](crate::projection::Filters).
     #[must_use]
-    pub fn event_for<A, E>(mut self, aggregate_id: &A::Id) -> Self
+    pub fn event_for<A, E>(self, aggregate_id: &A::Id) -> Self
     where
         A: Aggregate,
         A::Id: StorageKey<S::Id>,
         E: DomainEvent + DeserializeOwned + Send + Sync + 'static,
         R: React<E>,
     {
-        self.push_domain_event::<E>(event::Filter::for_aggregate(
-            E::KIND,
-            A::KIND,
-            aggregate_id.to_key(),
-        ));
-        self
+        let filter = event::Filter::for_aggregate(E::KIND, A::KIND, aggregate_id.to_key());
+        self.add::<E, One>([filter])
     }
 
     /// Subscribe to all events from a specific aggregate instance.
@@ -359,18 +328,15 @@ where
     /// The instance is named by the aggregate's own id type (see
     /// [`event_for`](Self::event_for)).
     #[must_use]
-    pub fn events_for<A>(mut self, aggregate_id: &A::Id) -> Self
+    pub fn events_for<A>(self, aggregate_id: &A::Id) -> Self
     where
         A: Aggregate,
         A::Id: StorageKey<S::Id>,
         A::Event: event::Decode + Send + Sync + 'static,
         R: React<A::Event>,
     {
-        self.push_projection_event::<A::Event>([event::Filter::for_stream(
-            A::KIND,
-            aggregate_id.to_key(),
-        )]);
-        self
+        let filter = event::Filter::for_stream(A::KIND, aggregate_id.to_key());
+        self.add::<A::Event, AnyOf>([filter])
     }
 }
 
