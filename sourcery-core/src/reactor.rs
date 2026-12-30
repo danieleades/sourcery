@@ -638,6 +638,15 @@ where
                             return Err(Error::Reaction(error));
                         }
                         Err(ReactDispatchError::Reaction(error @ Failure::Retry(_))) => {
+                            // By default this goes on for ever, holding up
+                            // later events, and nothing else would show it.
+                            tracing::warn!(
+                                %error,
+                                kind = R::KIND,
+                                event_id = %event.id,
+                                attempt = retry_index + 1,
+                                "reaction failed"
+                            );
                             match self.retry_policy.wait(&mut retry_index, stop_rx).await {
                                 Some(RunEventOutcome::Processed) => {}
                                 Some(RunEventOutcome::Stop) => return Ok(RunEventOutcome::Stop),

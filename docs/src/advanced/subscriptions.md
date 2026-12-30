@@ -101,6 +101,8 @@ It covers the events that were committed before the reactor started. For later o
 
 Keep the handle for as long as the reactor should run, because dropping it stops the reactor.
 
+Each failed reaction is logged as a warning, with the reactor's `kind`, the event's ID and the number of attempts so far. That is how to notice a reactor that keeps retrying: it's still running, so `stopped()` doesn't return.
+
 ## Noticing a Failure
 
 A subscription or reactor runs until you stop it, unless something goes wrong, such as an event that can't be decoded. Your application carries on without it: a read model stops updating, or emails stop being sent.

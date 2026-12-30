@@ -334,9 +334,10 @@ where
 /// [`read_after`](Self::read_after). For reactive consumers,
 /// [`updates`](Self::updates) hands back the current state together with a
 /// [`Stream`] that yields the latest state whenever it changes. Call [`stop()`]
-/// for graceful shutdown.
+/// for graceful shutdown. Dropping this stops the subscription.
 ///
 /// [`stop()`]: Self::stop
+#[must_use = "dropping this stops the subscription"]
 pub struct Subscription<P, Cp, StoreError>
 where
     StoreError: std::error::Error + 'static,
