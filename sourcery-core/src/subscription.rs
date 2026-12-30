@@ -367,6 +367,11 @@ where
 {
     /// Stop the subscription gracefully and wait for it to finish.
     ///
+    /// If it has snapshots, this saves one of anything new, even if the policy
+    /// says that none is due yet. The exception is
+    /// [`Policy::Never`](snapshot::Policy::Never). A snapshot that can't be
+    /// saved is logged and ignored.
+    ///
     /// # Errors
     ///
     /// Returns the subscription's error if it failed before being stopped.
@@ -524,16 +529,17 @@ pub trait ProjectionSnapshots<S: Store, P: Projection>: private::Sealed {
         instance_id: &P::InstanceId,
     ) -> impl Future<Output = (P, Option<S::Checkpoint>)> + Send;
 
-    /// Save the projection if enough events have been applied since the last
-    /// save. Failures are logged and retried after the next event, as they only
-    /// mean replaying more events after a restart.
-    fn save_if_due(
+    /// When to save.
+    fn policy(&self) -> snapshot::Policy;
+
+    /// Save the projection, and return whether that worked. A failure is only
+    /// logged, as all it means is replaying more events after a restart.
+    fn save(
         &self,
         instance_id: &P::InstanceId,
-        events_since: &mut u64,
         checkpoint: &S::Checkpoint,
         projection: &P,
-    ) -> impl Future<Output = ()> + Send;
+    ) -> impl Future<Output = bool> + Send;
 }
 
 impl<S, P> ProjectionSnapshots<S, P> for snapshot::Disabled<S::Checkpoint>
@@ -549,14 +555,17 @@ where
         std::future::ready((P::init(instance_id), None))
     }
 
-    fn save_if_due(
+    fn policy(&self) -> snapshot::Policy {
+        snapshot::Policy::Never
+    }
+
+    fn save(
         &self,
         _instance_id: &P::InstanceId,
-        _events_since: &mut u64,
         _checkpoint: &S::Checkpoint,
         _projection: &P,
-    ) -> impl Future<Output = ()> + Send {
-        std::future::ready(())
+    ) -> impl Future<Output = bool> + Send {
+        std::future::ready(false)
     }
 }
 
@@ -577,25 +586,26 @@ where
         load_snapshot::<P, S, SS>(&self.store, &id).await
     }
 
-    async fn save_if_due(
+    fn policy(&self) -> snapshot::Policy {
+        self.policy
+    }
+
+    async fn save(
         &self,
         instance_id: &P::InstanceId,
-        events_since: &mut u64,
         checkpoint: &S::Checkpoint,
         projection: &P,
-    ) {
-        // Building the id hashes the filters, so don't do it for every event.
-        if !self.policy.is_due(*events_since) {
-            return;
-        }
+    ) -> bool {
         let id = projection::SnapshotId::new::<P, S>(instance_id);
         let snapshot = Snapshot {
             position: checkpoint.clone(),
             data: projection,
         };
-        if let Err(error) = self.save_if_due(P::KIND, &id, events_since, snapshot).await {
-            tracing::warn!(%error, "failed to store projection snapshot");
-        }
+        self.store
+            .save(P::KIND, &id, snapshot)
+            .await
+            .inspect_err(|error| tracing::warn!(%error, "failed to store projection snapshot"))
+            .is_ok()
     }
 }
 
@@ -782,14 +792,22 @@ where
         stop_rx: &'a mut tokio::sync::oneshot::Receiver<()>,
     ) -> impl Future<Output = Result<RunEventOutcome, Self::Error>> + Send + 'a;
 
-    /// Persist progress if the snapshot policy says so. Called after each
-    /// successful event, and once more on shutdown without `stop_rx`.
-    /// Strategies decide whether to retry a failure, and whether it is fatal.
-    fn persist<'a>(
+    /// Save progress if the snapshot policy says so. Called after each
+    /// successful event. Strategies decide whether to retry a failure, and
+    /// whether it is fatal.
+    fn save_if_due<'a>(
         &'a mut self,
         checkpoint: &'a S::Checkpoint,
-        stop_rx: Option<&'a mut tokio::sync::oneshot::Receiver<()>>,
+        stop_rx: &'a mut tokio::sync::oneshot::Receiver<()>,
     ) -> impl Future<Output = Result<RunEventOutcome, Self::Error>> + Send + 'a;
+
+    /// Save any progress that hasn't been, unless the snapshot policy is
+    /// [`Never`](snapshot::Policy::Never). Called once, when stopping, so it
+    /// makes only one attempt.
+    fn save_on_stop<'a>(
+        &'a mut self,
+        checkpoint: &'a S::Checkpoint,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send + 'a;
 }
 
 /// Shared background runner for catch-up + live subscriptions.
@@ -847,7 +865,7 @@ where
         };
 
         if let Some(checkpoint) = &self.last_checkpoint {
-            self.strategy.persist(checkpoint, None).await?;
+            self.strategy.save_on_stop(checkpoint).await?;
         }
         result
     }
@@ -887,7 +905,7 @@ where
         };
 
         self.last_checkpoint = Some(checkpoint.clone());
-        let outcome = self.strategy.persist(&checkpoint, Some(stop_rx)).await?;
+        let outcome = self.strategy.save_if_due(&checkpoint, stop_rx).await?;
         if matches!(outcome, RunEventOutcome::Stop) {
             return Ok(RunEventOutcome::Stop);
         }
@@ -910,6 +928,26 @@ where
     projection: P,
     state_tx: watch::Sender<P>,
     events_since_snapshot: u64,
+}
+
+impl<S, P, M> ProjectionStrategy<S, P, M>
+where
+    S: Store,
+    P: Projection<AggregateId = S::Id>,
+    M: ProjectionSnapshots<S, P>,
+{
+    /// Save a snapshot if `policy` says so. If that fails, it's still due after
+    /// the next event.
+    async fn save_snapshot(&mut self, policy: snapshot::Policy, checkpoint: &S::Checkpoint) {
+        if policy.is_due(self.events_since_snapshot)
+            && self
+                .snapshots
+                .save(&self.instance_id, checkpoint, &self.projection)
+                .await
+        {
+            self.events_since_snapshot = 0;
+        }
+    }
 }
 
 // The strategy futures must be `Send` (the runner spawns them), which an
@@ -950,21 +988,26 @@ where
         }
     }
 
-    fn persist<'a>(
+    fn save_if_due<'a>(
         &'a mut self,
         checkpoint: &'a S::Checkpoint,
-        _stop_rx: Option<&'a mut tokio::sync::oneshot::Receiver<()>>,
+        _stop_rx: &'a mut tokio::sync::oneshot::Receiver<()>,
     ) -> impl Future<Output = Result<RunEventOutcome, Self::Error>> + Send + 'a {
         async move {
-            self.snapshots
-                .save_if_due(
-                    &self.instance_id,
-                    &mut self.events_since_snapshot,
-                    checkpoint,
-                    &self.projection,
-                )
+            self.save_snapshot(self.snapshots.policy(), checkpoint)
                 .await;
             Ok(RunEventOutcome::Processed)
+        }
+    }
+
+    fn save_on_stop<'a>(
+        &'a mut self,
+        checkpoint: &'a S::Checkpoint,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send + 'a {
+        async move {
+            self.save_snapshot(self.snapshots.policy().on_stop(), checkpoint)
+                .await;
+            Ok(())
         }
     }
 }

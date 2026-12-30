@@ -404,8 +404,9 @@ where
 
     /// Persist reactor progress to `store` when `policy` says so.
     ///
-    /// After a restart, events since the last saved checkpoint are delivered
-    /// again.
+    /// After a crash, events since the last saved checkpoint are delivered
+    /// again. [`Running::stop`] saves a checkpoint first, except with
+    /// [`Policy::Never`](snapshot::Policy::Never).
     ///
     /// The checkpoint is kept when you change which events the reactor
     /// receives, as starting again would repeat every side effect. It therefore
@@ -529,9 +530,15 @@ where
 {
     /// Stop the reactor gracefully and wait for it to finish.
     ///
+    /// If it has checkpoints, this saves its progress, even if the policy says
+    /// that isn't due yet. The exception is
+    /// [`Policy::Never`](snapshot::Policy::Never).
+    ///
     /// # Errors
     ///
-    /// Returns the reactor's error if it failed before being stopped.
+    /// Returns the reactor's error if it failed before being stopped, or
+    /// [`Error::Checkpoint`] if its progress can't be saved. That isn't
+    /// retried, so that stopping doesn't take long.
     pub async fn stop(self) -> Result<(), Error<StoreError, CheckpointError>>
     where
         Cp: Send + Sync,
@@ -627,6 +634,33 @@ where
     events_since_checkpoint: u64,
 }
 
+impl<S, R, CS> ReactorStrategy<S, R, CS>
+where
+    S: subscription::Store,
+    R: Reactor<AggregateId = S::Id, Metadata = S::Metadata>,
+    CS: snapshot::Store<String, Position = S::Checkpoint>,
+{
+    /// Save the checkpoint if `policy` says so.
+    async fn save_checkpoint(
+        &mut self,
+        policy: snapshot::Policy,
+        checkpoint: &S::Checkpoint,
+    ) -> Result<(), CS::Error> {
+        if policy.is_due(self.events_since_checkpoint) {
+            let snapshot = Snapshot {
+                position: checkpoint.clone(),
+                data: (),
+            };
+            self.checkpoints
+                .store
+                .save(R::KIND, &self.checkpoint_id, snapshot)
+                .await?;
+            self.events_since_checkpoint = 0;
+        }
+        Ok(())
+    }
+}
+
 // The strategy futures must be `Send` (the runner spawns them), which an
 // `async fn` return cannot express; the explicit `-> impl Future + Send` is
 // required, so `manual_async_fn` does not apply here.
@@ -686,42 +720,36 @@ where
 
     /// Retries, rather than carrying on without saving, because a restart would
     /// then repeat more reactions than the snapshot policy allows for.
-    fn persist<'a>(
+    fn save_if_due<'a>(
         &'a mut self,
         checkpoint: &'a S::Checkpoint,
-        mut stop_rx: Option<&'a mut tokio::sync::oneshot::Receiver<()>>,
+        stop_rx: &'a mut tokio::sync::oneshot::Receiver<()>,
     ) -> impl Future<Output = Result<RunEventOutcome, Self::Error>> + Send + 'a {
         async move {
             let mut retry_index = 0;
-            loop {
-                let snapshot = Snapshot {
-                    position: checkpoint.clone(),
-                    data: (),
-                };
-                let Err(error) = self
-                    .checkpoints
-                    .save_if_due(
-                        R::KIND,
-                        &self.checkpoint_id,
-                        &mut self.events_since_checkpoint,
-                        snapshot,
-                    )
-                    .await
-                else {
-                    return Ok(RunEventOutcome::Processed);
-                };
+            while let Err(error) = self
+                .save_checkpoint(self.checkpoints.policy, checkpoint)
+                .await
+            {
                 tracing::warn!(%error, "failed to save reactor progress");
-
-                let next = match stop_rx.as_deref_mut() {
-                    Some(stop_rx) => self.retry_policy.wait(&mut retry_index, stop_rx).await,
-                    None => None,
-                };
-                match next {
+                match self.retry_policy.wait(&mut retry_index, stop_rx).await {
                     Some(RunEventOutcome::Processed) => {}
                     Some(RunEventOutcome::Stop) => return Ok(RunEventOutcome::Stop),
                     None => return Err(Error::Checkpoint(error)),
                 }
             }
+            Ok(RunEventOutcome::Processed)
+        }
+    }
+
+    fn save_on_stop<'a>(
+        &'a mut self,
+        checkpoint: &'a S::Checkpoint,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send + 'a {
+        async move {
+            self.save_checkpoint(self.checkpoints.policy.on_stop(), checkpoint)
+                .await
+                .map_err(Error::Checkpoint)
         }
     }
 }

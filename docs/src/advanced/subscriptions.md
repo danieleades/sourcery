@@ -80,7 +80,7 @@ The `start()` method returns a `subscription::Running` handle. Call `stop()` for
 subscription.stop().await?;
 ```
 
-The subscription finishes the event it's working on, saves a snapshot if the policy says one is due, then terminates. Dropping the subscription sends a best-effort stop signal, but use `stop()` when you need deterministic shutdown and error handling.
+The subscription finishes the event it's working on, saves a [snapshot](#subscription-snapshots) of anything new, then terminates. It saves even if the policy says that no snapshot is due yet, except with `snapshot::Policy::Never`. Dropping the subscription sends a best-effort stop signal, but use `stop()` when you need deterministic shutdown and error handling.
 
 ## Noticing a Failure
 

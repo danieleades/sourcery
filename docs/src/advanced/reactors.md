@@ -50,6 +50,8 @@ A reactor can receive the same event more than once, for example if it stops aft
 - **For a command**, make a repeat harmless. In the example, a shipment has the same ID as its order, so the second `create` fails with `AlreadyExists`, and the reactor treats that as success.
 - **For another service**, pass `ctx.event_id` as the idempotency key if it accepts one. The ID is the same on every delivery. If one event causes several calls, add the name of each call to its key.
 
+How many events are repeated after a crash depends on the [snapshot policy](snapshots.md#snapshot-policies). With `Every(100)`, it can be up to 100. Shutting down with `stop()` saves a checkpoint first, so no event that the reactor has finished with is repeated. The exception is `Never`, which doesn't save any.
+
 Without `with_checkpoints`, a reactor starts again from the first event each time.
 
 If several copies of your application start the same reactor, each copy reacts to every event. Run it in only one of them.
