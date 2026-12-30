@@ -16,12 +16,10 @@
 //!    authorize a payment for the order total.
 //! 2. `PaymentCaptured` → confirm the order and commit each reservation.
 //! 3. `PaymentFailed` → release the reservations and cancel the order.
-//! 4. `StockReserved` → observed only (the coordinator already reserves stock
-//!    itself); subscribing keeps its checkpoint advancing across these events.
 
 use std::{error::Error, future::Future};
 
-use sourcery::{EventContext, React, Reactor, command, event, reactor};
+use sourcery::{EventContext, React, Reactor, command, reactor};
 
 use crate::{
     app::AppRepo,
@@ -29,9 +27,7 @@ use crate::{
         ids::{OrderId, PaymentId},
         order::{CancelOrder, ConfirmOrder, Order, OrderLine, OrderPlaced, OrderStatus},
         payment::{Authorize, Payment, PaymentCaptured, PaymentFailed},
-        product::{
-            CommitReservation, Product, ProductError, ReleaseReservation, Reserve, StockReserved,
-        },
+        product::{CommitReservation, Product, ProductError, ReleaseReservation, Reserve},
     },
     metadata::RequestContext,
 };
@@ -77,6 +73,12 @@ where
 /// The process manager. It captures a clone of the application repository so it
 /// can issue commands while keeping the configured concurrency strategy and
 /// snapshot setup.
+#[derive(Reactor)]
+#[reactor(
+    kind = "store.fulfillment-coordinator",
+    metadata = RequestContext,
+    events(OrderPlaced, PaymentCaptured, PaymentFailed)
+)]
 pub struct FulfillmentCoordinator {
     repo: AppRepo,
 }
@@ -147,24 +149,6 @@ impl FulfillmentCoordinator {
                 })
                 .await,
         )
-    }
-}
-
-impl Reactor for FulfillmentCoordinator {
-    type AggregateId = String;
-    type Metadata = RequestContext;
-
-    const KIND: &'static str = "store.fulfillment-coordinator";
-
-    fn filters<S>(&self) -> reactor::Filters<S, Self>
-    where
-        S: event::Store<Id = Self::AggregateId, Metadata = Self::Metadata>,
-    {
-        reactor::Filters::new()
-            .event::<OrderPlaced>()
-            .event::<PaymentCaptured>()
-            .event::<PaymentFailed>()
-            .event::<StockReserved>()
     }
 }
 
@@ -326,18 +310,5 @@ impl React<PaymentFailed> for FulfillmentCoordinator {
             }
             Ok(())
         }
-    }
-}
-
-impl React<StockReserved> for FulfillmentCoordinator {
-    fn react(
-        &self,
-        _ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
-        _event: &StockReserved,
-    ) -> impl Future<Output = Result<(), reactor::Failure>> + Send {
-        // The coordinator reserves stock itself inside `on_order_placed`, so it
-        // takes no action here; it subscribes only so its checkpoint advances
-        // across these events.
-        std::future::ready(Ok(()))
     }
 }
