@@ -158,7 +158,7 @@ impl React<OrderPlaced> for Shipping {
 
         match result {
             // Requested now, or the last time this event was delivered.
-            Ok(()) | Err(command::Error::AlreadyExists) => Ok(()),
+            Ok(()) | Err(command::CreateError::AlreadyExists) => Ok(()),
             Err(error) => Err(reactor::Failure::retry(error)),
         }
     }

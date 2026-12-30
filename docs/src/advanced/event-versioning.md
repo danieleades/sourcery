@@ -61,6 +61,24 @@ impl Apply<UserRegisteredV1> for User {
 }
 ```
 
+If the event can start a stream, as this one can, the old type must be able to as well. Otherwise, existing users can't be loaded. List both in `create(...)` too, if you use it, and implement `Create` for the old type:
+
+```rust,ignore
+#[derive(Aggregate)]
+#[aggregate(
+    id = String,
+    events(UserRegisteredV1, UserRegistered),
+    create(UserRegisteredV1, UserRegistered)
+)]
+pub struct User { /* ... */ }
+
+impl Create<UserRegisteredV1> for User {
+    fn create(event: &UserRegisteredV1) -> Self {
+        Self::create(&UserRegistered::from(event.clone()))
+    }
+}
+```
+
 Projections and reactors that use the event need to handle both types too.
 
 ## Strategy 3: Using serde-evolve
