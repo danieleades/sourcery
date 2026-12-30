@@ -510,16 +510,14 @@ where
 /// serde support only when snapshots are enabled.
 #[doc(hidden)]
 pub trait ProjectionSnapshots<S: Store, P: Projection>: private::Sealed {
-    /// What to save the projection under, besides its instance id.
-    type Kind: Send + Sync + 'static;
-
-    /// The kind for a projection with these filters.
-    fn kind(filters: &[event::Filter<S::Id, S::Position>]) -> Self::Kind;
+    /// The kind to save a projection with these filters under, or `None` if it
+    /// isn't saved.
+    fn kind(filters: &[event::Filter<S::Id, S::Position>]) -> Option<String>;
 
     /// Load the saved projection and its checkpoint, or start from `P::init`.
     fn load(
         &self,
-        kind: &Self::Kind,
+        kind: Option<&str>,
         instance_id: &P::InstanceId,
     ) -> impl Future<Output = (P, Option<S::Checkpoint>)> + Send;
 
@@ -528,7 +526,7 @@ pub trait ProjectionSnapshots<S: Store, P: Projection>: private::Sealed {
     /// mean replaying more events after a restart.
     fn save_if_due(
         &self,
-        kind: &Self::Kind,
+        kind: Option<&str>,
         instance_id: &P::InstanceId,
         events_since: &mut u64,
         checkpoint: &S::Checkpoint,
@@ -542,13 +540,13 @@ where
     P: Projection + Send + Sync,
     P::InstanceId: Sync,
 {
-    type Kind = ();
-
-    fn kind(_filters: &[event::Filter<S::Id, S::Position>]) -> Self::Kind {}
+    fn kind(_filters: &[event::Filter<S::Id, S::Position>]) -> Option<String> {
+        None
+    }
 
     fn load(
         &self,
-        (): &Self::Kind,
+        _kind: Option<&str>,
         instance_id: &P::InstanceId,
     ) -> impl Future<Output = (P, Option<S::Checkpoint>)> + Send {
         std::future::ready((P::init(instance_id), None))
@@ -556,7 +554,7 @@ where
 
     fn save_if_due(
         &self,
-        (): &Self::Kind,
+        _kind: Option<&str>,
         _instance_id: &P::InstanceId,
         _events_since: &mut u64,
         _checkpoint: &S::Checkpoint,
@@ -574,24 +572,21 @@ where
     P::InstanceId: Sync,
     SS: snapshot::Store<P::InstanceId, Position = S::Checkpoint> + Sync,
 {
-    /// `None` if it can't be saved.
-    type Kind = Option<String>;
-
-    fn kind(filters: &[event::Filter<S::Id, S::Position>]) -> Self::Kind {
+    fn kind(filters: &[event::Filter<S::Id, S::Position>]) -> Option<String> {
         projection::snapshot_kind::<P, S>(filters)
     }
 
     async fn load(
         &self,
-        kind: &Self::Kind,
+        kind: Option<&str>,
         instance_id: &P::InstanceId,
     ) -> (P, Option<S::Checkpoint>) {
-        load_snapshot(&self.store, kind.as_deref(), instance_id).await
+        load_snapshot(&self.store, kind, instance_id).await
     }
 
     async fn save_if_due(
         &self,
-        kind: &Self::Kind,
+        kind: Option<&str>,
         instance_id: &P::InstanceId,
         events_since: &mut u64,
         checkpoint: &S::Checkpoint,
@@ -710,7 +705,8 @@ where
         let snapshot_kind = M::kind(&event_filters);
 
         // Resume from the persisted checkpoint, if any.
-        let (projection, from_checkpoint) = snapshots.load(&snapshot_kind, &instance_id).await;
+        let (projection, from_checkpoint) =
+            snapshots.load(snapshot_kind.as_deref(), &instance_id).await;
 
         let (state_tx, state) = watch::channel(projection.clone());
 
@@ -912,12 +908,11 @@ where
 /// Projection-specific work plugged into the shared runner.
 struct ProjectionStrategy<S, P, M>
 where
-    S: Store,
+    S: event::Store,
     P: Projection<AggregateId = S::Id>,
-    M: ProjectionSnapshots<S, P>,
 {
     snapshots: M,
-    snapshot_kind: M::Kind,
+    snapshot_kind: Option<String>,
     instance_id: P::InstanceId,
     routes: Routes<S, EventHandler<P, S>>,
     projection: P,
@@ -971,7 +966,7 @@ where
         async move {
             self.snapshots
                 .save_if_due(
-                    &self.snapshot_kind,
+                    self.snapshot_kind.as_deref(),
                     &self.instance_id,
                     &mut self.events_since_snapshot,
                     checkpoint,
