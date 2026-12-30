@@ -41,8 +41,8 @@ use serde::{Serialize, de::DeserializeOwned};
 use tokio_stream::StreamExt as _;
 
 use crate::{
-    aggregate::{Aggregate, Created, Handle, HandleCreate},
-    command::{self, Builder, Create, Update, Upsert},
+    aggregate::{Aggregate, Created},
+    command::{Builder, Create, Update, Upsert},
     event::{self, Decode as _},
     key::StorageKey,
     projection,
@@ -89,9 +89,9 @@ pub trait AggregateSnapshots<S: event::Store, A: Aggregate>: private::Sealed {
 }
 
 /// Internal aggregate load result enriched with version/snapshot counters.
-struct LoadedAggregate<A, Pos> {
+pub(crate) struct LoadedAggregate<A, Pos> {
     /// Rebuilt aggregate state after replay.
-    aggregate: A,
+    pub(crate) aggregate: A,
     /// Position of the last event in the stream, used for optimistic commits.
     version: Pos,
     /// Number of events replayed since the last snapshot baseline.
@@ -99,14 +99,13 @@ struct LoadedAggregate<A, Pos> {
 }
 
 /// What a command does to a stream.
-enum Change<A: Aggregate, Pos> {
+pub(crate) enum Change<A: Aggregate, Pos> {
     /// Start a new stream.
     Create(Created<A>),
     /// Add to the stream that the aggregate was loaded from.
     Update(LoadedAggregate<A, Pos>, Vec<A::UpdateEvent>),
 }
 
-/// Apply an event to a projection, using every handler registered for it.
 /// Apply events to a projection as they arrive, and count them.
 ///
 /// The stream is dropped at the end. The stores may share a connection pool, so
@@ -126,8 +125,7 @@ where
     while let Some(event) = events.next().await {
         let event = event.map_err(projection::Error::Store)?;
         for handler in routes.handlers_for(&event) {
-            (handler)(projection, &event, store)
-                .map_err(|error| projection::Error::EventDecode(error.into_decode_error()))?;
+            handler(projection, &event, store).map_err(projection::Error::EventDecode)?;
         }
         count += 1;
     }
@@ -228,7 +226,7 @@ where
 ///
 /// Every write checks that the stream has not changed since it was loaded, and
 /// fails with a `Conflict` if it has, such as
-/// [`UpdateError::Conflict`](command::UpdateError::Conflict). Use
+/// [`UpdateError::Conflict`](crate::command::UpdateError::Conflict). Use
 /// [`retry_conflicts()`](Builder::retry_conflicts) to retry on conflicts.
 ///
 /// # See Also
@@ -366,7 +364,7 @@ where
 
     /// Load and rebuild an aggregate, returning enriched load metadata needed
     /// for command handling (version + snapshot event counter).
-    async fn load_aggregate<A>(
+    pub(crate) async fn load_aggregate<A>(
         &self,
         id: &S::Id,
     ) -> Result<Option<LoadedAggregate<A, S::Position>>, LoadError<S>>
@@ -422,7 +420,7 @@ where
     ///
     /// `change` is used up before the future is returned, so that only
     /// `A::Event` needs to be `Send`.
-    fn commit<A>(
+    pub(crate) fn commit<A>(
         &self,
         id: &S::Id,
         change: Change<A, S::Position>,
@@ -488,9 +486,9 @@ where
     ///
     /// # Errors
     ///
-    /// Returns [`command::CreateError`] when the aggregate rejects the command,
-    /// events cannot be encoded, or the store fails to persist. Returns
-    /// [`command::CreateError::AlreadyExists`] if the stream already exists.
+    /// Returns a [`CreateError`](crate::command::CreateError) when the
+    /// aggregate rejects the command, the stream already exists, events cannot
+    /// be encoded, or the store fails to persist.
     pub const fn create<'a, A: Aggregate>(
         &'a self,
         id: &'a A::Id,
@@ -499,42 +497,16 @@ where
         Builder::new(self, id, metadata)
     }
 
-    /// Execute a command once. Returns the commit's checkpoint, or `None` when
-    /// the command produced no events.
-    pub(crate) async fn create_committed<A, Cmd>(
-        &self,
-        id: &S::Id,
-        command: &Cmd,
-        metadata: &S::Metadata,
-    ) -> Result<Option<S::Checkpoint>, command::CreateError<A::Error, S::Error>>
-    where
-        A: Aggregate + HandleCreate<Cmd> + Send,
-        A::Event: event::Kind + Serialize + Send + Sync,
-        Cmd: Sync,
-        S::Metadata: Clone,
-        M: AggregateSnapshots<S, A> + Sync,
-    {
-        let created = <A as HandleCreate<Cmd>>::handle_create(command)
-            .map_err(command::CreateError::Rejected)?;
-
-        // No preflight existence check: the commit expects a new stream, so it
-        // conflicts if there already is one.
-        self.commit(id, Change::Create(created), metadata)
-            .await
-            .map_err(command::CreateError::from_commit)
-    }
-
     /// Execute a command against an existing aggregate stream.
     ///
     /// Pass the command to [`Builder::execute`].
     ///
     /// # Errors
     ///
-    /// Returns [`command::UpdateError`] when the aggregate rejects the command,
-    /// events cannot be encoded, the store fails to persist, or the aggregate
-    /// cannot be rebuilt. Returns
-    /// [`command::UpdateError::Conflict`] on conflicts. Returns
-    /// [`command::UpdateError::NotFound`] if the stream does not yet exist.
+    /// Returns an [`UpdateError`](crate::command::UpdateError) when the
+    /// aggregate rejects the command, the stream does not yet exist, another
+    /// writer changes it first, events cannot be encoded, the store fails to
+    /// persist, or the aggregate cannot be rebuilt.
     pub const fn update<'a, A: Aggregate>(
         &'a self,
         id: &'a A::Id,
@@ -543,43 +515,13 @@ where
         Builder::new(self, id, metadata)
     }
 
-    /// Execute a command once. Returns the commit's checkpoint, or `None` when
-    /// the command produced no events.
-    pub(crate) async fn update_committed<A, Cmd>(
-        &self,
-        id: &S::Id,
-        command: &Cmd,
-        metadata: &S::Metadata,
-    ) -> Result<Option<S::Checkpoint>, command::UpdateError<A::Error, S::Position, S::Error>>
-    where
-        A: Aggregate + Handle<Cmd> + Send,
-        A::CreationEvent: event::Decode,
-        A::UpdateEvent: event::Decode,
-        A::Event: event::Kind + Serialize + Send + Sync,
-        Cmd: Sync,
-        S::Metadata: Clone,
-        M: AggregateSnapshots<S, A> + Sync,
-    {
-        let loaded = self
-            .load_aggregate::<A>(id)
-            .await
-            .map_err(command::UpdateError::Load)?
-            .ok_or(command::UpdateError::NotFound)?;
-
-        let events = Handle::<Cmd>::handle(&loaded.aggregate, command)
-            .map_err(command::UpdateError::Rejected)?;
-
-        self.commit(id, Change::Update(loaded, events), metadata)
-            .await
-            .map_err(command::UpdateError::from_commit)
-    }
-
     /// Execute a command that may create or update an aggregate stream.
     ///
     /// Pass the command to [`Builder::execute`].
     ///
-    /// If the stream already exists, the command is dispatched via [`Handle`].
-    /// If the stream does not yet exist, it is dispatched via [`HandleCreate`].
+    /// If the stream already exists, the command is dispatched via
+    /// [`Handle`](crate::aggregate::Handle). If the stream does not yet exist,
+    /// it is dispatched via [`HandleCreate`](crate::aggregate::HandleCreate).
     ///
     /// Use this method when a command is valid for both new and existing
     /// aggregates and no lifecycle enforcement is required.
@@ -588,59 +530,18 @@ where
     ///
     /// # Errors
     ///
-    /// Returns [`command::UpsertError`] when the aggregate rejects the command,
-    /// events cannot be encoded, the store fails to persist, or the aggregate
-    /// cannot be rebuilt. Returns [`command::UpsertError::Conflict`] if another
-    /// writer creates or changes the stream first. Use
-    /// [`retry_conflicts`](Builder::retry_conflicts) to run the command again
-    /// on the new state.
+    /// Returns an [`UpsertError`](crate::command::UpsertError) when the
+    /// aggregate rejects the command, events cannot be encoded, the store fails
+    /// to persist, or the aggregate cannot be rebuilt. If another writer
+    /// creates or changes the stream first, it is a conflict: use
+    /// [`retry_conflicts`](Builder::retry_conflicts) to run the command again on
+    /// the new state.
     pub const fn upsert<'a, A: Aggregate>(
         &'a self,
         id: &'a A::Id,
         metadata: &'a S::Metadata,
     ) -> Builder<'a, S, M, A, Upsert> {
         Builder::new(self, id, metadata)
-    }
-
-    /// Execute a command once. Returns the commit's checkpoint, or `None` when
-    /// the command produced no events.
-    pub(crate) async fn upsert_committed<A, Cmd>(
-        &self,
-        id: &S::Id,
-        command: &Cmd,
-        metadata: &S::Metadata,
-    ) -> Result<
-        Option<S::Checkpoint>,
-        command::UpsertError<<A as Handle<Cmd>>::Error, S::Position, S::Error>,
-    >
-    where
-        A: Aggregate + Handle<Cmd> + HandleCreate<Cmd, Error = <A as Handle<Cmd>>::Error> + Send,
-        A::CreationEvent: event::Decode,
-        A::UpdateEvent: event::Decode,
-        A::Event: event::Kind + Serialize + Send + Sync,
-        Cmd: Sync,
-        S::Metadata: Clone,
-        M: AggregateSnapshots<S, A> + Sync,
-    {
-        let loaded = self
-            .load_aggregate::<A>(id)
-            .await
-            .map_err(command::UpsertError::Load)?;
-
-        let change = match loaded {
-            Some(loaded) => {
-                let events = Handle::<Cmd>::handle(&loaded.aggregate, command)
-                    .map_err(command::UpsertError::Rejected)?;
-                Change::Update(loaded, events)
-            }
-            None => <A as HandleCreate<Cmd>>::handle_create(command)
-                .map(Change::Create)
-                .map_err(command::UpsertError::Rejected)?,
-        };
-
-        self.commit(id, change, metadata)
-            .await
-            .map_err(command::UpsertError::from_commit)
     }
 }
 
@@ -885,6 +786,7 @@ mod tests {
     use std::{error::Error, io};
 
     use super::*;
+    use crate::command;
 
     #[test]
     fn command_error_display_mentions_aggregate() {

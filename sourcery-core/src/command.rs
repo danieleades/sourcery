@@ -9,7 +9,7 @@ use crate::{
     event::{self, Decode, Kind},
     key::StorageKey,
     projection,
-    repository::{AggregateSnapshots, Repository, private},
+    repository::{AggregateSnapshots, Change, Repository, private},
     subscription::{self, ConsistencyToken},
 };
 
@@ -90,7 +90,7 @@ where
 impl<E, StoreError: std::error::Error + 'static> CreateError<E, StoreError> {
     /// The commit expected a new stream, so a conflict means that there already
     /// is one.
-    pub(crate) fn from_commit<Position: std::fmt::Debug>(
+    fn from_commit<Position: std::fmt::Debug>(
         error: event::OptimisticCommitError<Position, StoreError>,
     ) -> Self {
         match error {
@@ -159,9 +159,7 @@ macro_rules! conflicting_error {
             Position: std::fmt::Debug + 'static,
             StoreError: std::error::Error + 'static,
         {
-            pub(crate) fn from_commit(
-                error: event::OptimisticCommitError<Position, StoreError>,
-            ) -> Self {
+            fn from_commit(error: event::OptimisticCommitError<Position, StoreError>) -> Self {
                 match error {
                     event::OptimisticCommitError::Conflict(conflict) => Self::Conflict(conflict),
                     event::OptimisticCommitError::Store(error)
@@ -219,38 +217,112 @@ pub trait CommandFor<A: Aggregate, Mode: Operation>: Sync {
         M: AggregateSnapshots<S, A> + Sync;
 }
 
-// If there are two handlers, their errors must be the same type, as either
-// could run.
-macro_rules! command_for {
-    ($mode:ty, $method:ident, $handler:ident $($also:ident)?, $($decode:ident)?) => {
-        impl<A, C: Sync> CommandFor<A, $mode> for C
-        where
-            A: Aggregate + $handler<C> $(+ $also<C, Error = <A as $handler<C>>::Error>)? + Send,
-            A::CreationEvent: $($decode)?,
-            A::UpdateEvent: $($decode)?,
-            A::Event: Kind + Serialize + Send + Sync,
-        {
-            type Error = <A as $handler<C>>::Error;
+impl<A, C: Sync> CommandFor<A, Create> for C
+where
+    A: Aggregate + HandleCreate<C> + Send,
+    A::Event: Kind + Serialize + Send + Sync,
+{
+    type Error = A::Error;
 
-            async fn execute<S, M>(
-                &self,
-                repository: &Repository<S, M>,
-                id: &S::Id,
-                metadata: &S::Metadata,
-            ) -> CommandResult<Option<S::Checkpoint>, Self::Error, S, $mode>
-            where
-                S: event::Store,
-                S::Metadata: Clone,
-                M: AggregateSnapshots<S, A> + Sync,
-            {
-                repository.$method::<A, C>(id, self, metadata).await
-            }
-        }
-    };
+    async fn execute<S, M>(
+        &self,
+        repository: &Repository<S, M>,
+        id: &S::Id,
+        metadata: &S::Metadata,
+    ) -> CommandResult<Option<S::Checkpoint>, Self::Error, S, Create>
+    where
+        S: event::Store,
+        S::Metadata: Clone,
+        M: AggregateSnapshots<S, A> + Sync,
+    {
+        let created = A::handle_create(self).map_err(CreateError::Rejected)?;
+
+        // No need to check first: the commit expects a new stream, so it
+        // conflicts if there already is one.
+        repository
+            .commit(id, Change::Create(created), metadata)
+            .await
+            .map_err(CreateError::from_commit)
+    }
 }
-command_for!(Create, create_committed, HandleCreate,);
-command_for!(Update, update_committed, Handle, Decode);
-command_for!(Upsert, upsert_committed, Handle HandleCreate, Decode);
+
+impl<A, C: Sync> CommandFor<A, Update> for C
+where
+    A: Aggregate + Handle<C> + Send,
+    A::CreationEvent: Decode,
+    A::UpdateEvent: Decode,
+    A::Event: Kind + Serialize + Send + Sync,
+{
+    type Error = A::Error;
+
+    async fn execute<S, M>(
+        &self,
+        repository: &Repository<S, M>,
+        id: &S::Id,
+        metadata: &S::Metadata,
+    ) -> CommandResult<Option<S::Checkpoint>, Self::Error, S, Update>
+    where
+        S: event::Store,
+        S::Metadata: Clone,
+        M: AggregateSnapshots<S, A> + Sync,
+    {
+        let loaded = repository
+            .load_aggregate::<A>(id)
+            .await
+            .map_err(UpdateError::Load)?
+            .ok_or(UpdateError::NotFound)?;
+        let events = loaded
+            .aggregate
+            .handle(self)
+            .map_err(UpdateError::Rejected)?;
+
+        repository
+            .commit(id, Change::Update(loaded, events), metadata)
+            .await
+            .map_err(UpdateError::from_commit)
+    }
+}
+
+// Either handler could run, so their errors must be the same type.
+impl<A, C: Sync> CommandFor<A, Upsert> for C
+where
+    A: Aggregate + Handle<C> + HandleCreate<C, Error = <A as Handle<C>>::Error> + Send,
+    A::CreationEvent: Decode,
+    A::UpdateEvent: Decode,
+    A::Event: Kind + Serialize + Send + Sync,
+{
+    type Error = <A as Handle<C>>::Error;
+
+    async fn execute<S, M>(
+        &self,
+        repository: &Repository<S, M>,
+        id: &S::Id,
+        metadata: &S::Metadata,
+    ) -> CommandResult<Option<S::Checkpoint>, Self::Error, S, Upsert>
+    where
+        S: event::Store,
+        S::Metadata: Clone,
+        M: AggregateSnapshots<S, A> + Sync,
+    {
+        let loaded = repository
+            .load_aggregate::<A>(id)
+            .await
+            .map_err(UpsertError::Load)?;
+        let change = match loaded {
+            Some(loaded) => loaded
+                .aggregate
+                .handle(self)
+                .map(|events| Change::Update(loaded, events)),
+            None => A::handle_create(self).map(Change::Create),
+        }
+        .map_err(UpsertError::Rejected)?;
+
+        repository
+            .commit(id, change, metadata)
+            .await
+            .map_err(UpsertError::from_commit)
+    }
+}
 
 /// What executing a command returns: `()`, or a token once
 /// [`tracked`](Builder::tracked).

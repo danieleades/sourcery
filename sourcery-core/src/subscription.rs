@@ -975,7 +975,7 @@ where
     ) -> impl Future<Output = Result<RunEventOutcome, Self::Error>> + Send + 'a {
         async move {
             for handler in self.routes.handlers_for(event) {
-                apply_handler(handler, &mut self.projection, event, store)?;
+                handler(&mut self.projection, event, store).map_err(Error::EventDecode)?;
             }
 
             self.events_since_snapshot += 1;
@@ -1072,22 +1072,6 @@ where
         Some(Snapshot { position, data }) => (data, Some(position)),
         None => (P::init(id.instance_id), None),
     }
-}
-
-/// Apply one decoded handler closure and normalise its error into
-/// [`Error`].
-fn apply_handler<P, S>(
-    handler: &crate::projection::EventHandler<P, S>,
-    projection: &mut P,
-    stored: &event::Envelope<S::Id, S::Position, S::Data, S::Metadata>,
-    store: &S,
-) -> Result<(), Error<S::Error>>
-where
-    P: Projection<AggregateId = S::Id, Metadata = S::Metadata>,
-    S: event::Store,
-{
-    (handler)(projection, stored, store)
-        .map_err(|error| Error::EventDecode(error.into_decode_error()))
 }
 
 #[cfg(test)]
