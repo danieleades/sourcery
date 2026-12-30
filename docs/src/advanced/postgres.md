@@ -14,6 +14,7 @@ While events are held back:
 
 - Read models fed by subscriptions fall behind, and reactors react late.
 - `wait_for` and `read_after` wait too, so give them a timeout.
+- **A subscription's `start()` may not return**, because it waits for every matching event that is already committed, including any that are held back. A long transaction can therefore keep your application from starting. Give `start()` a timeout, and a reactor's `caught_up()` too.
 - Commands, `load`, `load_projection` and `load_projection_with_snapshot` carry on as normal, and see every committed event.
 
 Only a transaction that has been given an ID counts. PostgreSQL assigns one when the transaction first writes something, creates a table (even a temporary one), or locks a row with `SELECT ... FOR UPDATE`. A long query that only reads delays nothing.
