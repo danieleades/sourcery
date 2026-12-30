@@ -3,7 +3,7 @@
 //! These tests require Docker; they spin up a `PostgreSQL` container via
 //! testcontainers.
 
-use std::time::Duration;
+use std::{pin::pin, time::Duration};
 
 use nonempty::NonEmpty;
 use serde::{Deserialize, Serialize};
@@ -154,7 +154,7 @@ async fn subscription_catches_up_then_streams_live() {
     }
 
     let filters = event_filters();
-    let mut stream = store.subscribe(&filters, None);
+    let mut stream = pin!(store.subscribe(&filters, None));
 
     let first = next_event(&mut stream).await;
     let second = next_event(&mut stream).await;
@@ -204,7 +204,7 @@ async fn in_flight_transaction_gap_is_not_skipped() {
     assert!(pos_a < pos_b, "A must have the lower position");
 
     let filters = event_filters();
-    let mut stream = store.subscribe(&filters, None);
+    let mut stream = pin!(store.subscribe(&filters, None));
 
     // While A is in-flight, B is withheld (its xid is at/above xmin) even
     // though it is committed — no event is delivered. Frontiers may still
@@ -254,12 +254,12 @@ async fn subscription_resumes_from_checkpoint() {
 
     // Consume the first event, remember its checkpoint, drop the stream.
     let checkpoint = {
-        let mut stream = store.subscribe(&filters, None);
+        let mut stream = pin!(store.subscribe(&filters, None));
         next_event(&mut stream).await.checkpoint
     };
 
     // Resuming from that checkpoint must skip the already-seen event.
-    let mut resumed = store.subscribe(&filters, Some(checkpoint));
+    let mut resumed = pin!(store.subscribe(&filters, Some(checkpoint)));
     let next = next_event(&mut resumed).await;
     assert!(next.checkpoint > checkpoint);
 }
@@ -328,7 +328,7 @@ async fn commits_return_the_checkpoint_of_their_last_event() {
         .unwrap();
 
     // They match what a subscription delivers for the same events.
-    let mut stream = store.subscribe(&event_filters(), None);
+    let mut stream = pin!(store.subscribe(&event_filters(), None));
     let _a = next_event(&mut stream).await;
     assert_eq!(first.checkpoint, next_event(&mut stream).await.checkpoint);
     assert_eq!(second.checkpoint, next_event(&mut stream).await.checkpoint);
@@ -420,7 +420,7 @@ async fn racing_writers_keep_each_stream_in_order() {
     }
 
     let mut positions = std::collections::HashMap::new();
-    let mut stream = store.subscribe(&event_filters(), None);
+    let mut stream = pin!(store.subscribe(&event_filters(), None));
     for _ in 0..STREAMS * WRITERS {
         let event = next_event(&mut stream).await.event;
         let previous = positions.insert(event.aggregate_id, event.position);
@@ -453,7 +453,7 @@ async fn subscriptions_survive_a_full_pool_and_lost_connections() {
             let store = store.clone();
             tokio::spawn(async move {
                 let filters = event_filters();
-                let mut stream = store.subscribe(&filters, None);
+                let mut stream = pin!(store.subscribe(&filters, None));
                 timeout(Duration::from_secs(30), async {
                     loop {
                         if let Delivery::Event(event) = stream.next().await.unwrap().unwrap() {
@@ -524,16 +524,36 @@ impl ApplyProjection<TestEvent> for Seen {
 #[tokio::test]
 async fn projection_snapshot_does_not_skip_in_flight_event() {
     let db = TestDb::new().await;
-    let store: Store<Uuid, TestMetadata> = Store::new(db.pool.clone());
+    // The snapshot store shares this one connection, so the snapshot can't be
+    // saved while the events are still being read.
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(Duration::from_secs(5))
+        .connect_with((*db.pool.connect_options()).clone())
+        .await
+        .unwrap();
+    let store: Store<Uuid, TestMetadata> = Store::new(pool.clone());
     store.migrate().await.unwrap();
-    let snapshots = snapshot::Store::new(db.pool.clone());
-    snapshot::migrate(&db.pool).await.unwrap();
+    snapshot::migrate(&pool).await.unwrap();
+    let snapshots = snapshot::Store::new(pool);
     let repo = Repository::new(store);
 
     raw_insert(&db.pool, Uuid::new_v4(), "settled").await;
     let mut slow = db.pool.begin().await.unwrap();
     raw_insert(&mut *slow, Uuid::new_v4(), "slow").await;
     raw_insert(&db.pool, Uuid::new_v4(), "fast").await;
+
+    // Only settled events count towards a snapshot, and there is one so far.
+    for policy in [Policy::Never, Policy::Every(2)] {
+        let seen: Seen = repo
+            .load_projection_with_snapshot(&(), &snapshots, policy)
+            .await
+            .unwrap();
+        assert_eq!(seen.0, ["settled", "fast"]);
+        let snapshot: Option<Snapshot<Watermark, Seen>> =
+            snapshots.load(Seen::KIND, &()).await.unwrap();
+        assert!(snapshot.is_none());
+    }
 
     // The committed write is visible even though it is not settled yet...
     let seen: Seen = repo
@@ -557,7 +577,43 @@ async fn projection_snapshot_does_not_skip_in_flight_event() {
 }
 
 #[tokio::test]
-async fn load_checkpointed_honours_filter_position() {
+async fn the_frontier_stops_short_of_a_running_transaction() {
+    let db = TestDb::new().await;
+    let store: Store<Uuid, TestMetadata> = Store::new(db.pool.clone());
+    store.migrate().await.unwrap();
+
+    raw_insert(&db.pool, Uuid::new_v4(), "final").await;
+    let mut slow = db.pool.begin().await.unwrap();
+    raw_insert(&mut *slow, Uuid::new_v4(), "slow").await;
+    raw_insert(&db.pool, Uuid::new_v4(), "fast").await;
+
+    let load = async |after: Option<&Watermark>, up_to: Option<&Watermark>| -> Vec<String> {
+        store
+            .load_range(&event_filters(), after, up_to)
+            .map(|event| {
+                store
+                    .decode_event::<TestEvent>(&event.unwrap())
+                    .unwrap()
+                    .data
+            })
+            .collect()
+            .await
+    };
+    let frontier = store.frontier().await.unwrap();
+    slow.commit().await.unwrap();
+
+    // Committed after the frontier was read, so it must come after it.
+    assert_eq!(load(None, frontier.as_ref()).await, ["final"]);
+    assert_eq!(load(frontier.as_ref(), None).await, ["slow", "fast"]);
+
+    let frontier = store.frontier().await.unwrap();
+    let all = ["final", "slow", "fast"];
+    assert_eq!(load(None, frontier.as_ref()).await, all);
+    assert_eq!(load(frontier.as_ref(), None).await, [""; 0]);
+}
+
+#[tokio::test]
+async fn load_range_honours_filter_position() {
     let db = TestDb::new().await;
     let store: Store<Uuid, TestMetadata> = Store::new(db.pool.clone());
     store.migrate().await.unwrap();
@@ -565,13 +621,11 @@ async fn load_checkpointed_honours_filter_position() {
     let (second, _) = raw_insert(&db.pool, Uuid::new_v4(), "second").await;
 
     let filters = event_filters().map(|filter| filter.after(first));
-    let loaded = store.load_checkpointed(&filters, None).await.unwrap();
-
-    let settled = loaded.settled.into_iter().map(|delivery| delivery.event);
-    let positions: Vec<i64> = settled
-        .chain(loaded.unsettled)
-        .map(|event| event.position)
-        .collect();
+    let positions: Vec<i64> = store
+        .load_range(&filters, None, None)
+        .map(|loaded| loaded.unwrap().position)
+        .collect()
+        .await;
     assert_eq!(positions, [second]);
 }
 

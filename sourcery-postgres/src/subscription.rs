@@ -30,12 +30,13 @@
 //! correctness safety-net, because a rolled-back oldest transaction advances
 //! `xmin` without emitting a notification, and notifications are best-effort.
 
-use std::{fmt::Display, pin::Pin, str::FromStr, sync::Arc, time::Duration};
+use std::{fmt::Display, str::FromStr, sync::Arc, time::Duration};
 
+use futures_core::Stream;
 use serde::{Deserialize, Serialize};
 use sourcery_core::{
     event,
-    subscription::{self, Checkpointed, CheckpointedEvents, Delivery},
+    subscription::{self, Checkpointed, Delivery},
 };
 use sqlx::{PgPool, Postgres, QueryBuilder, Row};
 
@@ -87,11 +88,21 @@ impl Watermark {
         xid: 0,
         position: 0,
     };
+
+    /// Sorts after every event of the transactions before `xid`, and before
+    /// every other event.
+    fn last_before(xid: i64) -> Option<Self> {
+        Some(Self {
+            xid: xid.checked_sub(1)?,
+            position: i64::MAX,
+        })
+    }
 }
 
 /// Append the filter match clause: an `OR` of per-filter predicates, wrapped in
-/// parentheses. An empty filter set matches nothing (`false`).
-fn push_filter_predicate<Id: Display>(
+/// parentheses. An empty filter set matches nothing (`false`), and an event
+/// matched by several filters is still selected once.
+pub(crate) fn push_filter_predicate<Id: Display>(
     qb: &mut QueryBuilder<Postgres>,
     filters: &[event::Filter<Id, i64>],
 ) {
@@ -119,6 +130,25 @@ fn push_filter_predicate<Id: Display>(
         qb.push(")");
     }
     qb.push(")");
+}
+
+/// Select the events that match `filters` after a checkpoint, leaving room for
+/// more conditions and the order.
+fn select_after<Id: Display>(
+    from: Option<&Watermark>,
+    filters: &[event::Filter<Id, i64>],
+) -> QueryBuilder<Postgres> {
+    let from = from.copied().unwrap_or(Watermark::START);
+    let mut qb = QueryBuilder::new(
+        "SELECT event_id, aggregate_kind, aggregate_id, event_kind, position, xid, data, metadata \
+         FROM es_events WHERE (xid, position) > (",
+    );
+    qb.push_bind(from.xid)
+        .push(", ")
+        .push_bind(from.position)
+        .push(") AND ");
+    push_filter_predicate(&mut qb, filters);
+    qb
 }
 
 /// Build an [`event::Envelope`] and its `xid` from a result row.
@@ -205,16 +235,8 @@ where
     <Id as FromStr>::Err: std::error::Error + Send + Sync + 'static,
     M: serde::de::DeserializeOwned,
 {
-    let mut qb = QueryBuilder::<Postgres>::new(
-        "SELECT event_id, aggregate_kind, aggregate_id, event_kind, position, xid, data, metadata \
-         FROM es_events WHERE xid < ",
-    );
-    qb.push_bind(xmin).push(" AND (xid, position) > (");
-    qb.push_bind(cursor.xid)
-        .push(", ")
-        .push_bind(cursor.position)
-        .push(") AND ");
-    push_filter_predicate(&mut qb, filters);
+    let mut qb = select_after(Some(&cursor), filters);
+    qb.push(" AND xid < ").push_bind(xmin);
     qb.push(" ORDER BY xid, position LIMIT ")
         .push_bind(i64::try_from(BATCH_LIMIT).expect("BATCH_LIMIT fits in i64"));
 
@@ -232,14 +254,13 @@ where
         &self,
         filters: &[event::Filter<Self::Id, Self::Position>],
         from: Option<Self::Checkpoint>,
-    ) -> Pin<Box<impl futures_core::Stream<Item = Result<Delivery<Self>, Self::Error>> + Send + '_>>
-    {
+    ) -> impl Stream<Item = Result<Delivery<Self>, Self::Error>> + Send + '_ {
         let pool = self.pool.clone();
         let wakeups = Arc::clone(&self.wakeups);
         let filters = filters.to_vec();
         let mut cursor = from.unwrap_or(Watermark::START);
 
-        Box::pin(async_stream::stream! {
+        async_stream::stream! {
             let mut wakeups = wakeups.subscribe();
             let mut ticker = tokio::time::interval(POLL_INTERVAL);
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -288,11 +309,7 @@ where
                 // resume or dedup cursor (those use real event watermarks), and a
                 // later real event has `xid >= xmin`, so it sorts strictly above
                 // the frontier and is never skipped.
-                if let Some(frontier_xid) = xmin.checked_sub(1) {
-                    let frontier = Watermark {
-                        xid: frontier_xid,
-                        position: i64::MAX,
-                    };
+                if let Some(frontier) = Watermark::last_before(xmin) {
                     yield Ok(Delivery::Frontier(frontier));
                 }
 
@@ -302,44 +319,38 @@ where
                     _ = ticker.tick() => {}
                 }
             }
-        })
+        }
     }
 
-    async fn load_checkpointed(
+    async fn frontier(&self) -> Result<Option<Self::Checkpoint>, Self::Error> {
+        Ok(Watermark::last_before(current_xmin(&self.pool).await?))
+    }
+
+    fn load_range(
         &self,
         filters: &[event::Filter<Self::Id, Self::Position>],
-        from: Option<&Self::Checkpoint>,
-    ) -> Result<CheckpointedEvents<Self>, Self::Error> {
-        let from = from.copied().unwrap_or(Watermark::START);
-        // `settled` is evaluated against the same snapshot that decides which
-        // rows are visible, so the boundary and the rows cannot disagree.
-        let mut qb = QueryBuilder::<Postgres>::new(
-            "SELECT event_id, aggregate_kind, aggregate_id, event_kind, position, xid, data, \
-             metadata, xid < pg_snapshot_xmin(pg_current_snapshot())::text::bigint AS settled \
-             FROM es_events WHERE (xid, position) > (",
-        );
-        qb.push_bind(from.xid)
-            .push(", ")
-            .push_bind(from.position)
-            .push(") AND ");
-        push_filter_predicate(&mut qb, filters);
-        qb.push(" ORDER BY xid, position");
+        after: Option<&Self::Checkpoint>,
+        up_to: Option<&Self::Checkpoint>,
+    ) -> impl Stream<Item = Result<event::Envelope<Id, i64, serde_json::Value, M>, Self::Error>> + Send
+    {
+        let mut query = select_after(after, filters);
+        if let Some(up_to) = up_to {
+            query
+                .push(" AND (xid, position) <= (")
+                .push_bind(up_to.xid)
+                .push(", ")
+                .push_bind(up_to.position)
+                .push(")");
+        }
+        query.push(" ORDER BY xid, position");
 
-        let rows = qb.build().fetch_all(&self.pool).await?;
-        let (mut settled, mut unsettled) = (Vec::new(), Vec::new());
-        for row in &rows {
-            let (xid, event) = row_to_event::<Id, M>(row)?;
-            if row.get("settled") {
-                let checkpoint = Watermark {
-                    xid,
-                    position: event.position,
-                };
-                settled.push(Checkpointed { checkpoint, event });
-            } else {
-                unsettled.push(event);
+        // Planned each time, as in `load_events`.
+        async_stream::try_stream! {
+            for await row in query.build().persistent(false).fetch(&self.pool) {
+                let (_, event) = row_to_event::<Id, M>(&row?)?;
+                yield event;
             }
         }
-        Ok(CheckpointedEvents { settled, unsettled })
     }
 
     async fn latest_matching_checkpoint(

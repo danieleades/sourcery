@@ -1,7 +1,7 @@
 //! Push-based projection subscriptions, and the runner they share with
 //! reactors.
 
-use std::{fmt::Display, future::Future, marker::PhantomData, pin::Pin};
+use std::{fmt::Display, future::Future, marker::PhantomData, pin::pin};
 
 use futures_core::Stream;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -25,17 +25,6 @@ pub struct Checkpointed<S: Store + ?Sized> {
     pub checkpoint: S::Checkpoint,
     /// The delivered event.
     pub event: event::Of<S>,
-}
-
-/// Matching events loaded by [`Store::load_checkpointed`].
-pub struct CheckpointedEvents<S: Store + ?Sized> {
-    /// Events that are safe to resume after: no matching event can later appear
-    /// at or before their checkpoints. In checkpoint order.
-    pub settled: Vec<Checkpointed<S>>,
-    /// Later events, also committed and in order. A concurrent writer may still
-    /// commit an event that sorts before them, so they have no checkpoint to
-    /// resume from.
-    pub unsettled: Vec<event::Of<S>>,
 }
 
 /// An item yielded by [`Store::subscribe`]: either a matching event
@@ -156,6 +145,9 @@ pub trait Store: event::Store {
     /// `from` is **exclusive**: the stream yields events strictly *after* the
     /// given checkpoint. Pass `None` to start from the beginning.
     ///
+    /// The stream can outlive `filters`, so an implementation must copy what it
+    /// needs from them.
+    ///
     /// **Delivery guarantee**: matching events ([`Delivery::Event`]) are
     /// delivered at-least-once in strictly increasing
     /// [`Checkpoint`](event::Store::Checkpoint) order. The stream may yield duplicate
@@ -175,22 +167,39 @@ pub trait Store: event::Store {
         &self,
         filters: &[event::Filter<Self::Id, Self::Position>],
         from: Option<Self::Checkpoint>,
-    ) -> Pin<Box<impl Stream<Item = Result<Delivery<Self>, Self::Error>> + Send + '_>>;
+    ) -> impl Stream<Item = Result<Delivery<Self>, Self::Error>> + Send + '_;
 
-    /// Load every committed event matching `filters` strictly after `from`.
+    /// How far history is final: no event can appear at or before this
+    /// checkpoint any more, and any load that starts now sees all that did.
     ///
-    /// Unlike [`subscribe`](Self::subscribe), this includes events that are not
-    /// yet settled, so the result reflects all prior writes. Persist a resume
-    /// cursor only from the [`settled`](CheckpointedEvents::settled) events.
+    /// It doesn't have to be the checkpoint of an event. This must not wait
+    /// long for transactions that are still running. A store that can't tell
+    /// may return an earlier checkpoint, or `None`. Then less can be saved in a
+    /// snapshot, or nothing.
     ///
     /// # Errors
     ///
-    /// Returns a store-specific error when loading fails.
-    fn load_checkpointed(
+    /// Returns a store-specific error when the query fails.
+    fn frontier(
+        &self,
+    ) -> impl Future<Output = Result<Option<Self::Checkpoint>, Self::Error>> + Send;
+
+    /// Load the committed events that match `filters`, in checkpoint order:
+    /// those strictly after `after`, up to and including `up_to`. `None` means
+    /// no limit.
+    ///
+    /// As with [`load_events`](event::Store::load_events), the events must all
+    /// come from one consistent view of the store.
+    ///
+    /// # Errors
+    ///
+    /// Yields a store-specific error when loading fails.
+    fn load_range(
         &self,
         filters: &[event::Filter<Self::Id, Self::Position>],
-        from: Option<&Self::Checkpoint>,
-    ) -> impl Future<Output = Result<CheckpointedEvents<Self>, Self::Error>> + Send;
+        after: Option<&Self::Checkpoint>,
+        up_to: Option<&Self::Checkpoint>,
+    ) -> impl Stream<Item = Result<event::Of<Self>, Self::Error>> + Send;
 
     /// The largest checkpoint currently reachable by catch-up for `filters`.
     ///
@@ -812,7 +821,7 @@ where
         from_checkpoint: Option<S::Checkpoint>,
         mut stop_rx: tokio::sync::oneshot::Receiver<()>,
     ) -> Result<(), Strategy::Error> {
-        let mut stream = store.subscribe(&event_filters, from_checkpoint);
+        let mut stream = pin!(store.subscribe(&event_filters, from_checkpoint));
 
         let result = loop {
             tokio::select! {

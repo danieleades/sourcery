@@ -20,6 +20,7 @@ use sourcery::{
     test::RepositoryExt,
 };
 use thiserror::Error;
+use tokio_stream::{Stream, StreamExt as _};
 
 // ============================================================================
 // Test Domain: Counter
@@ -476,6 +477,8 @@ struct SabotageStore {
     inner: inmemory::Store<String, ()>,
     conflicted: AtomicBool,
     sabotages: fn(Option<u64>) -> bool,
+    /// Whether every load fails, after yielding all its events.
+    fails_loads: bool,
 }
 
 impl SabotageStore {
@@ -484,6 +487,7 @@ impl SabotageStore {
             inner: inmemory::Store::new(),
             conflicted: AtomicBool::new(false),
             sabotages,
+            fails_loads: false,
         }
     }
 }
@@ -571,14 +575,17 @@ impl event::Store for SabotageStore {
         }
     }
 
-    fn load_events<'a>(
-        &'a self,
-        filters: &'a [event::Filter<String, u64>],
-    ) -> impl Future<
-        Output = Result<Vec<event::Envelope<String, u64, JsonValue, ()>>, inmemory::Error>,
-    > + Send
-    + 'a {
-        self.inner.load_events(filters)
+    fn load_events(
+        &self,
+        filters: &[event::Filter<String, u64>],
+    ) -> impl Stream<Item = Result<event::Envelope<String, u64, JsonValue, ()>, inmemory::Error>> + Send
+    {
+        let failure = self
+            .fails_loads
+            .then(|| Err(inmemory::Error::Deserialization("connection lost".into())));
+        self.inner
+            .load_events(filters)
+            .chain(tokio_stream::iter(failure))
     }
 }
 
@@ -1024,6 +1031,31 @@ async fn retry_conflicts_reruns_an_update() {
         1 + RIVAL_AMOUNT + 1,
         "the create, the rival's event and the retried update are all applied"
     );
+}
+
+/// State built from only some of the events would look valid, so it must never
+/// be returned or used to handle a command.
+#[tokio::test]
+async fn an_error_after_some_events_fails_the_whole_load() {
+    let mut store = SabotageStore::new(|_| false);
+    store.fails_loads = true;
+    let repo = Repository::new(store);
+    let id = "c1".to_string();
+    // Creating doesn't load.
+    let add = AddValue { amount: 1 };
+    let create = repo.create::<Counter>(&id, &()).execute(&add).await;
+    create.unwrap();
+
+    let error = repo.load::<Counter>(&id).await.unwrap_err();
+    assert!(matches!(error, projection::Error::Store(_)), "{error}");
+
+    let result = repo.load_projection::<CounterTotal>(&id).await;
+    assert!(matches!(result, Err(projection::Error::Store(_))));
+
+    let update = repo.update::<Counter>(&id, &()).execute(&add).await;
+    assert!(matches!(update, Err(command::UpdateError::Load(_))));
+    let version = repo.event_store().stream_version(Counter::KIND, &id).await;
+    assert_eq!(version.unwrap(), Some(0));
 }
 
 /// A store where a rival creates the stream just before the first command does.

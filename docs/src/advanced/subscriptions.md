@@ -183,6 +183,8 @@ Each stream item is a `Delivery`:
 - `Delivery::Event` — a filter-matching event at its delivery checkpoint.
 - `Delivery::Frontier` — no event, just a stable global checkpoint through which the store guarantees no further matching event will arrive. Frontiers let a subscription advance a *global* progress cursor across events it filters out; this is what makes [read-your-writes](#read-your-writes-consistency) resolve for writes that don't touch the projection. Stores that can't cheaply compute a frontier may omit it.
 
+`frontier` and `load_range` are for one-off loads with a snapshot, as in `load_projection_with_snapshot`. A load includes every committed event, even if others could still appear before it. A snapshot must not, so it stops at the frontier, up to which history is final.
+
 `latest_checkpoint` returns the newest committed checkpoint across *all* events, ignoring filters; it backs [`consistency_token`](#minting-a-token-without-a-write-consistency_token). Every commit also returns the checkpoint of its last event, which is how `tracked()` mints a token bound to a single write rather than the global head.
 
 Both built-in stores implement the trait:

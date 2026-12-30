@@ -34,10 +34,11 @@
 //! See the [quickstart example](https://github.com/danieleades/sourcery/blob/main/examples/quickstart.rs)
 //! for a complete working example.
 
-use std::fmt::Display;
+use std::{fmt::Display, pin::pin};
 
 use nonempty::NonEmpty;
 use serde::{Serialize, de::DeserializeOwned};
+use tokio_stream::StreamExt as _;
 
 use crate::{
     aggregate::{Aggregate, Created, Handle, HandleCreate},
@@ -51,15 +52,11 @@ use crate::{
     snapshot,
     snapshot::Snapshot,
     subscription,
-    subscription::{CheckpointedEvents, ConsistencyToken},
+    subscription::ConsistencyToken,
 };
 
 /// Internal alias for aggregate load/replay failures.
 type LoadError<S> = projection::Error<<S as event::Store>::Error>;
-/// Internal alias for store-backed event decode failures.
-type DecodeError<S> = event::DecodeError<<S as event::Store>::Error>;
-/// Internal representation of a rebuilt aggregate and its latest position.
-type RebuiltAggregate<A, S> = Option<(A, <S as event::Store>::Position)>;
 
 /// Whether a repository snapshots aggregates: [`snapshot::Disabled`] or
 /// [`snapshot::Enabled`].
@@ -91,64 +88,10 @@ pub trait AggregateSnapshots<S: event::Store, A: Aggregate>: private::Sealed {
 struct LoadedAggregate<A, Pos> {
     /// Rebuilt aggregate state after replay.
     aggregate: A,
-    /// Latest stream position used for optimistic commits.
-    version: Option<Pos>,
+    /// Position of the last event in the stream, used for optimistic commits.
+    version: Pos,
     /// Number of events replayed since the last snapshot baseline.
     events_since_snapshot: u64,
-}
-
-/// Replay stored events into an existing aggregate state value.
-fn apply_stored_events<A, S>(
-    aggregate: &mut A,
-    store: &S,
-    events: &[event::Of<S>],
-) -> Result<Option<S::Position>, DecodeError<S>>
-where
-    S: event::Store,
-    S::Position: Clone,
-    A: Aggregate,
-    A::Event: event::Decode,
-{
-    let mut last_event_position: Option<S::Position> = None;
-
-    for stored in events {
-        let event = A::Event::from_stored(stored, store)?;
-        aggregate.apply_event(&event);
-        last_event_position = Some(stored.position.clone());
-    }
-
-    Ok(last_event_position)
-}
-
-/// Build an aggregate from scratch using the first event's `create` constructor
-/// then applying subsequent events.
-///
-/// Returns `None` if the event list is empty (aggregate does not yet exist).
-fn create_from_stored_events<A, S>(
-    store: &S,
-    events: &[event::Of<S>],
-) -> Result<RebuiltAggregate<A, S>, DecodeError<S>>
-where
-    A: Aggregate,
-    A::CreationEvent: event::Decode,
-    A::Event: event::Decode,
-    S: event::Store,
-    S::Position: Clone,
-{
-    let mut aggregate: Option<A> = None;
-    let mut last_position: Option<S::Position> = None;
-
-    for stored in events {
-        if let Some(aggregate) = aggregate.as_mut() {
-            aggregate.apply_event(&A::Event::from_stored(stored, store)?);
-        } else {
-            let event = A::CreationEvent::from_stored(stored, store)?;
-            aggregate = Some(A::from_first_event(&event));
-        }
-        last_position = Some(stored.position.clone());
-    }
-
-    Ok(aggregate.zip(last_position))
 }
 
 /// The state a commit builds on.
@@ -172,25 +115,32 @@ fn new_stream<A: Aggregate, Pos>(created: Created<A>) -> (Stream<A, Pos>, NonEmp
     )
 }
 
-/// Replay projection events using the projection's registered handlers.
-fn replay_projection_events<'a, P, S>(
+/// Apply an event to a projection, using every handler registered for it.
+/// Apply events to a projection as they arrive, and count them.
+///
+/// The stream is dropped at the end. The stores may share a connection pool, so
+/// saving a snapshot while still holding on to a connection could deadlock.
+async fn apply_events<P, S>(
     projection: &mut P,
-    events: impl IntoIterator<Item = &'a event::Of<S>>,
+    events: impl tokio_stream::Stream<Item = Result<event::Of<S>, S::Error>>,
     routes: &Routes<S, EventHandler<P, S>>,
     store: &S,
-) -> Result<(), projection::Error<S::Error>>
+) -> Result<u64, projection::Error<S::Error>>
 where
-    S: event::Store + 'a,
+    S: event::Store,
     P: Projection<AggregateId = S::Id, Metadata = S::Metadata>,
 {
-    for stored in events {
-        for handler in routes.handlers_for(stored) {
-            (handler)(projection, stored, store)
+    let mut events = pin!(events);
+    let mut count = 0;
+    while let Some(event) = events.next().await {
+        let event = event.map_err(projection::Error::Store)?;
+        for handler in routes.handlers_for(&event) {
+            (handler)(projection, &event, store)
                 .map_err(|error| projection::Error::EventDecode(error.into_decode_error()))?;
         }
+        count += 1;
     }
-
-    Ok(())
+    Ok(count)
 }
 
 pub(crate) mod private {
@@ -393,22 +343,11 @@ where
         let routes = P::filters::<S>(instance_id).routes;
         let event_filters = routes.event_filters();
 
-        let events = self
-            .store
-            .load_events(&event_filters)
-            .await
-            .map_err(projection::Error::Store)?;
-
         let mut projection = P::init(instance_id);
-        let event_count = events.len();
-        tracing::debug!(
-            events_to_replay = event_count,
-            "replaying events into projection"
-        );
+        let events = self.store.load_events(&event_filters);
+        let events_applied = apply_events(&mut projection, events, &routes, &self.store).await?;
 
-        replay_projection_events(&mut projection, &events, &routes, &self.store)?;
-
-        tracing::info!(events_applied = event_count, "projection loaded");
+        tracing::info!(events_applied, "projection loaded");
         Ok(projection)
     }
 
@@ -456,39 +395,33 @@ where
             filter = filter.after(snapshot.position.clone());
         }
 
-        let events = self
-            .store
-            .load_events(&[filter])
-            .await
-            .map_err(projection::Error::Store)?;
+        let mut loaded = snapshot.map(|Snapshot { position, data }| LoadedAggregate {
+            aggregate: data,
+            version: position,
+            events_since_snapshot: 0,
+        });
 
-        if let Some(Snapshot {
-            data: mut agg,
-            position,
-        }) = snapshot
-        {
-            // Resume from snapshot; apply subsequent events.
-            let last_event_pos = apply_stored_events::<A, S>(&mut agg, &self.store, &events)
-                .map_err(projection::Error::EventDecode)?;
-            let version = last_event_pos.or(Some(position));
-            return Ok(Some(LoadedAggregate {
-                aggregate: agg,
-                version,
-                events_since_snapshot: events.len() as u64,
-            }));
+        let mut events = pin!(self.store.load_events(std::slice::from_ref(&filter)));
+        while let Some(stored) = events.next().await {
+            let stored = stored.map_err(projection::Error::Store)?;
+            if let Some(loaded) = &mut loaded {
+                let event = A::Event::from_stored(&stored, &self.store)
+                    .map_err(projection::Error::EventDecode)?;
+                loaded.aggregate.apply_event(&event);
+                loaded.version = stored.position;
+                loaded.events_since_snapshot += 1;
+            } else {
+                let event = A::CreationEvent::from_stored(&stored, &self.store)
+                    .map_err(projection::Error::EventDecode)?;
+                loaded = Some(LoadedAggregate {
+                    aggregate: A::from_first_event(&event),
+                    version: stored.position,
+                    events_since_snapshot: 1,
+                });
+            }
         }
 
-        // No snapshot — build from events using create().
-        match create_from_stored_events::<A, S>(&self.store, &events)
-            .map_err(projection::Error::EventDecode)?
-        {
-            None => Ok(None),
-            Some((agg, pos)) => Ok(Some(LoadedAggregate {
-                aggregate: agg,
-                version: Some(pos),
-                events_since_snapshot: events.len() as u64,
-            })),
-        }
+        Ok(loaded)
     }
 
     /// Commit the events produced by a command and, if one is due, save a
@@ -514,7 +447,7 @@ where
             Stream::New(aggregate) => (aggregate, None, 0, 1),
             Stream::Existing(loaded) => (
                 loaded.aggregate,
-                loaded.version,
+                Some(loaded.version),
                 loaded.events_since_snapshot,
                 0,
             ),
@@ -730,11 +663,11 @@ where
     /// it, and saves a new snapshot if `policy` says so.
     ///
     /// The returned projection reflects every committed event. The snapshot
-    /// covers only [settled](CheckpointedEvents::settled) events, so an event
-    /// from a transaction still in flight is picked up by a later load rather
-    /// than skipped. Snapshots are therefore keyed by
-    /// [`Checkpoint`](event::Store::Checkpoint), not by position, and
-    /// events are applied in checkpoint order, as in a subscription.
+    /// stops at the store's [frontier](subscription::Store::frontier), so an
+    /// event from a transaction still in flight is picked up by a later load
+    /// rather than skipped. Snapshots are therefore keyed by
+    /// [`Checkpoint`](event::Store::Checkpoint), not by position, and events
+    /// are applied in checkpoint order, as in a subscription.
     ///
     /// The projection snapshot store is supplied explicitly and is independent
     /// of any aggregate snapshot store configured via
@@ -783,35 +716,46 @@ where
         tracing::debug!("loading projection with snapshot");
 
         let id = projection::SnapshotId::new::<P, S>(instance_id);
-        let (mut projection, checkpoint) =
+        let (mut projection, mut after) =
             subscription::load_snapshot::<P, S, PS>(snapshots, &id).await;
 
         let routes = P::filters::<S>(instance_id).routes;
         let event_filters = routes.event_filters();
 
-        let CheckpointedEvents { settled, unsettled } = self
-            .store
-            .load_checkpointed(&event_filters, checkpoint.as_ref())
-            .await
-            .map_err(projection::Error::Store)?;
+        let frontier = match policy {
+            snapshot::Policy::Never => None,
+            _ => self
+                .store
+                .frontier()
+                .await
+                .map_err(projection::Error::Store)?,
+        };
+        let mut events_applied = 0;
 
-        let events = settled.iter().map(|delivery| &delivery.event);
-        replay_projection_events(&mut projection, events, &routes, &self.store)?;
-        if let Some(last) = settled.last()
-            && policy.is_due(settled.len() as u64)
+        if let Some(frontier) = frontier
+            && after.as_ref() < Some(&frontier)
         {
-            let snapshot = Snapshot {
-                position: last.checkpoint.clone(),
-                data: &projection,
-            };
-            if let Err(error) = snapshots.save(P::KIND, &id, snapshot).await {
-                tracing::warn!(%error, "failed to store projection snapshot");
-            }
-        }
-        replay_projection_events(&mut projection, &unsettled, &routes, &self.store)?;
+            let events = self
+                .store
+                .load_range(&event_filters, after.as_ref(), Some(&frontier));
+            events_applied += apply_events(&mut projection, events, &routes, &self.store).await?;
 
-        let event_count = settled.len() + unsettled.len();
-        tracing::info!(events_applied = event_count, "projection loaded");
+            if policy.is_due(events_applied) {
+                let snapshot = Snapshot {
+                    position: frontier.clone(),
+                    data: &projection,
+                };
+                if let Err(error) = snapshots.save(P::KIND, &id, snapshot).await {
+                    tracing::warn!(%error, "failed to store projection snapshot");
+                }
+            }
+            after = Some(frontier);
+        }
+
+        let events = self.store.load_range(&event_filters, after.as_ref(), None);
+        events_applied += apply_events(&mut projection, events, &routes, &self.store).await?;
+
+        tracing::info!(events_applied, "projection loaded");
         Ok(projection)
     }
 }

@@ -44,6 +44,7 @@ CREATE INDEX idx_events_kind
 
 ```rust,ignore
 use std::future::Future;
+use futures_core::Stream;
 use sourcery::{DomainEvent, event::{self, NonEmpty}};
 
 pub struct PostgresEventStore {
@@ -118,24 +119,29 @@ impl event::Store for PostgresEventStore {
         }
     }
 
-    fn load_events<'a>(
-        &'a self,
-        filters: &'a [event::Filter<Self::Id, Self::Position>],
-    ) -> impl Future<Output = Result<Vec<event::Envelope<Self::Id, Self::Position, Self::Data, Self::Metadata>>, Self::Error>> + Send + 'a
+    fn load_events(
+        &self,
+        filters: &[event::Filter<Self::Id, Self::Position>],
+    ) -> impl Stream<Item = Result<event::Envelope<Self::Id, Self::Position, Self::Data, Self::Metadata>, Self::Error>> + Send
     {
-        async move { todo!("SELECT with filters") }
+        let mut query = select_events(filters);
+        async_stream::try_stream! {
+            for await row in query.build().fetch(&self.pool) {
+                yield to_envelope(&row?)?;
+            }
+        }
     }
 }
 ```
 
 ## Loading Events
 
+`load_events` returns a stream, and the repository applies each event as it arrives. A store that reads rows as they are needed, like the one above, uses the same small amount of memory however long the history is. The [`async-stream`](https://docs.rs/async-stream) crate lets you write the stream as ordinary `async` code: `yield` each event, and use `?` for errors.
+
 Build a `WHERE` clause from filters with `OR`, ordered by position:
 
 ```rust,ignore
-async fn load_events(&self, filters: &[event::Filter<String, i64>])
-    -> Result<Vec<event::Envelope<String, i64, serde_json::Value, serde_json::Value>>, sqlx::Error>
-{
+fn select_events(filters: &[event::Filter<String, i64>]) -> sqlx::QueryBuilder<sqlx::Postgres> {
     // WHERE (event_kind = 'x' AND position > N)
     //    OR (aggregate_kind = 'a' AND aggregate_id = 'b')
     // ORDER BY position ASC
@@ -143,7 +149,32 @@ async fn load_events(&self, filters: &[event::Filter<String, i64>])
 }
 ```
 
+An event that matches several filters must be yielded only once.
+
 Each field of a filter that is `None` doesn't restrict anything. In particular, `event_kind` is `None` when loading an aggregate, which needs every event in its stream.
+
+If your database client can only return a list, yield its items. Memory then grows with the history, but everything works:
+
+```rust,ignore
+async_stream::try_stream! {
+    for event in self.fetch_all(filters).await? {
+        yield event;
+    }
+}
+```
+
+### Reading in Pages
+
+All the events must come from one consistent view of the store. A single SQL statement gives you that. Several queries, one per page, might not: in the schema above, positions are assigned when an event is inserted but become visible when its transaction commits. An event can therefore appear *behind* the page you have just read, and the load would skip it while including later ones.
+
+To read in pages safely, do one of these:
+
+- Run every query in one `REPEATABLE READ` transaction, or use a server-side cursor.
+- Make sure that positions become visible in order, for example by letting only one writer commit at a time.
+
+### Holding a Connection
+
+A streaming store keeps its connection until the stream ends or is dropped. The repository never needs a second connection while it is reading a stream. If you read a stream yourself, avoid using the same pool inside the loop, because tasks that each hold one connection and wait for another can deadlock.
 
 ## Optimistic Concurrency
 
@@ -203,6 +234,7 @@ Use the same test patterns as `inmemory::Store`:
 
 ```rust,ignore
 use sourcery::{DomainEvent, event::{self, NonEmpty, Store as _}};
+use tokio_stream::StreamExt as _;
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize, DomainEvent)]
 #[event(kind = "my-event")]
@@ -223,6 +255,7 @@ async fn test_commit_and_load() {
         .load_events(&[
             event::Filter::for_aggregate("my-event", "account", id)
         ])
+        .collect::<Result<Vec<_>, _>>()
         .await
         .unwrap();
 

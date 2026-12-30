@@ -18,12 +18,15 @@
 //!
 //! Run with: `cargo run --example versioned_events`
 
+use std::pin::pin;
+
 use serde::{Deserialize, Serialize};
 use serde_evolve::Versioned;
 use sourcery::{
     Aggregate, Apply, Create, Created, DomainEvent, Handle, HandleCreate, Repository,
     event::{self, Decode as _, Store as _, inmemory},
 };
+use tokio_stream::StreamExt as _;
 
 // =============================================================================
 // Versioned Domain Event - OrderPlaced
@@ -459,6 +462,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Order::KIND,
             order_id.clone(),
         )])
+        .collect::<Result<Vec<_>, _>>()
         .await?;
     if let Some(_stored_event) = events.first() {
         // Note: With the new API, event data is abstracted by the store.
@@ -487,18 +491,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("\n5. Replaying all events to rebuild aggregate state...");
 
     // Load all event kinds for this aggregate
-    let events = repository
-        .event_store()
-        .load_events(&[
-            event::Filter::for_aggregate(OrderPlaced::KIND, Order::KIND, order_id.clone()),
-            event::Filter::for_aggregate(OrderShipped::KIND, Order::KIND, order_id.clone()),
-            event::Filter::for_aggregate(OrderCancelled::KIND, Order::KIND, order_id.clone()),
-        ])
-        .await?;
+    let filters = [
+        event::Filter::for_aggregate(OrderPlaced::KIND, Order::KIND, order_id.clone()),
+        event::Filter::for_aggregate(OrderShipped::KIND, Order::KIND, order_id.clone()),
+        event::Filter::for_aggregate(OrderCancelled::KIND, Order::KIND, order_id.clone()),
+    ];
+    let mut events = pin!(repository.event_store().load_events(&filters));
     let mut order = Order::default();
 
-    for stored_event in &events {
-        let event = OrderEvent::from_stored(stored_event, repository.event_store())?;
+    while let Some(stored_event) = events.next().await {
+        let stored_event = stored_event?;
+        let event = OrderEvent::from_stored(&stored_event, repository.event_store())?;
         order.apply_event(&event);
         println!("   Applied event: {}", stored_event.kind);
     }

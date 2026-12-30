@@ -74,9 +74,27 @@ event::Filter::for_aggregate("account.deposited", "account", "ACC-001")
 event::Filter::for_event("account.deposited").after(100)
 ```
 
+`load_events` returns a stream, so that a long history doesn't have to fit in memory. Usually the repository reads it for you. To read it yourself:
+
+```rust,ignore
+use std::pin::pin;
+use tokio_stream::StreamExt;
+
+let filters = [event::Filter::for_event("account.deposited")];
+
+// One at a time
+let mut events = pin!(store.load_events(&filters));
+while let Some(event) = events.next().await {
+    let deposit: FundsDeposited = store.decode_event(&event?)?;
+}
+
+// All at once
+let events: Vec<_> = store.load_events(&filters).collect::<Result<_, _>>().await?;
+```
+
 ## `event::Envelope` in Practice
 
-`load_events` returns `event::Envelope<Id, Pos, Data, Metadata>`, containing:
+`load_events` yields `event::Envelope<Id, Pos, Data, Metadata>`, containing:
 
 - envelope fields (`aggregate_kind`, `aggregate_id`, `kind`, `position`)
 - serialised payload (`data`)
