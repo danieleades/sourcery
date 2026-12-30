@@ -17,8 +17,15 @@ let repo = Repository::new(store);
 
 ## Error Types
 
-`update` and `upsert` return
-`command::Error::Conflict(conflict)` if the stream version changed between
+Each operation has its own error type, with only the failures that it can have:
+
+| Operation | Error | `Rejected` and `Store` | `AlreadyExists` | `NotFound` | `Conflict` and `Load` |
+|---|---|---|---|---|---|
+| `create` | `command::CreateError` | ✓ | ✓ | | |
+| `update` | `command::UpdateError` | ✓ | | ✓ | ✓ |
+| `upsert` | `command::UpsertError` | ✓ | | | ✓ |
+
+`update` and `upsert` return `Conflict(conflict)` if the stream version changed between
 loading and committing:
 
 ```rust,ignore
@@ -33,7 +40,7 @@ match repo
     .await
 {
     Ok(()) => println!("Success!"),
-    Err(command::Error::Conflict(conflict)) => {
+    Err(command::UpdateError::Conflict(conflict)) => {
         println!(
             "Conflict: expected version {:?}, actual {:?}",
             conflict.expected,

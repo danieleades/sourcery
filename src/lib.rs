@@ -33,7 +33,8 @@ pub use sourcery_macros::{Aggregate, DomainEvent, Projection};
 /// ```
 pub mod command {
     pub use sourcery_core::command::{
-        Builder, CommandFor, Create, CreateError, Error, Operation, Update, Upsert,
+        Builder, CommandFor, Create, CreateError, Operation, Update, UpdateError, Upsert,
+        UpsertError,
     };
 }
 

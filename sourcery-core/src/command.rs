@@ -38,11 +38,11 @@ where
     Store(#[source] StoreError),
 }
 
-/// Why [`Repository::update`] or [`Repository::upsert`] failed.
+/// Why [`Repository::update`] failed.
 ///
 /// Implements [`std::error::Error`] if `AggregateError` does.
 #[derive(Debug, thiserror::Error)]
-pub enum Error<AggregateError, Position, StoreError>
+pub enum UpdateError<AggregateError, Position, StoreError>
 where
     Position: std::fmt::Debug + 'static,
     StoreError: std::error::Error + 'static,
@@ -50,9 +50,32 @@ where
     /// The aggregate returned an error, so nothing was saved.
     #[error("aggregate rejected command: {0}")]
     Rejected(#[source] AggregateError),
-    /// Returned by [`Repository::update`] when the stream has no events.
+    /// The stream has no events.
     #[error("aggregate not found")]
     NotFound,
+    /// Another writer appended to the stream after it was loaded.
+    #[error(transparent)]
+    Conflict(event::ConcurrencyConflict<Position>),
+    /// The aggregate's existing events couldn't be read back.
+    #[error("failed to rebuild aggregate state: {0}")]
+    Load(#[source] projection::Error<StoreError>),
+    /// The new events couldn't be saved.
+    #[error("failed to persist events: {0}")]
+    Store(#[source] StoreError),
+}
+
+/// Why [`Repository::upsert`] failed.
+///
+/// Implements [`std::error::Error`] if `AggregateError` does.
+#[derive(Debug, thiserror::Error)]
+pub enum UpsertError<AggregateError, Position, StoreError>
+where
+    Position: std::fmt::Debug + 'static,
+    StoreError: std::error::Error + 'static,
+{
+    /// The aggregate returned an error, so nothing was saved.
+    #[error("aggregate rejected command: {0}")]
+    Rejected(#[source] AggregateError),
     /// Another writer created or appended to the stream after it was loaded.
     #[error(transparent)]
     Conflict(event::ConcurrencyConflict<Position>),
@@ -80,22 +103,6 @@ impl<E, StoreError: std::error::Error + 'static> CreateError<E, StoreError> {
     }
 }
 
-impl<E, Position, StoreError> Error<E, Position, StoreError>
-where
-    Position: std::fmt::Debug + 'static,
-    StoreError: std::error::Error + 'static,
-{
-    pub(crate) fn from_commit(error: event::OptimisticCommitError<Position, StoreError>) -> Self {
-        match error {
-            event::OptimisticCommitError::Conflict(conflict) => Self::Conflict(conflict),
-            event::OptimisticCommitError::Store(error)
-            | event::OptimisticCommitError::Serialization { source: error, .. } => {
-                Self::Store(error)
-            }
-        }
-    }
-}
-
 /// The command must start a new stream.
 pub struct Create;
 
@@ -109,8 +116,7 @@ pub struct Upsert;
 ///
 /// It decides which error the command fails with.
 pub trait Operation: private::Sealed {
-    /// [`CreateError`] for [`Create`], and [`Error`](enum@Error) for the
-    /// others.
+    /// [`CreateError`], [`UpdateError`] or [`UpsertError`].
     type Error<
         AggregateError,
         Position: std::fmt::Debug + 'static,
@@ -131,8 +137,8 @@ macro_rules! operation {
     };
 }
 operation!(Create, CreateError<E, StoreError>);
-operation!(Update, Error<E, Position, StoreError>);
-operation!(Upsert, Error<E, Position, StoreError>);
+operation!(Update, UpdateError<E, Position, StoreError>);
+operation!(Upsert, UpsertError<E, Position, StoreError>);
 
 /// An error that running the command again might avoid.
 #[doc(hidden)]
@@ -146,15 +152,39 @@ impl<E, StoreError: std::error::Error + 'static> MaybeConflict for CreateError<E
     }
 }
 
-impl<E, Position, StoreError> MaybeConflict for Error<E, Position, StoreError>
-where
-    Position: std::fmt::Debug + 'static,
-    StoreError: std::error::Error + 'static,
-{
-    fn is_conflict(&self) -> bool {
-        matches!(self, Self::Conflict(_))
-    }
+macro_rules! conflicting_error {
+    ($error:ident) => {
+        impl<E, Position, StoreError> $error<E, Position, StoreError>
+        where
+            Position: std::fmt::Debug + 'static,
+            StoreError: std::error::Error + 'static,
+        {
+            pub(crate) fn from_commit(
+                error: event::OptimisticCommitError<Position, StoreError>,
+            ) -> Self {
+                match error {
+                    event::OptimisticCommitError::Conflict(conflict) => Self::Conflict(conflict),
+                    event::OptimisticCommitError::Store(error)
+                    | event::OptimisticCommitError::Serialization { source: error, .. } => {
+                        Self::Store(error)
+                    }
+                }
+            }
+        }
+
+        impl<E, Position, StoreError> MaybeConflict for $error<E, Position, StoreError>
+        where
+            Position: std::fmt::Debug + 'static,
+            StoreError: std::error::Error + 'static,
+        {
+            fn is_conflict(&self) -> bool {
+                matches!(self, Self::Conflict(_))
+            }
+        }
+    };
 }
+conflicting_error!(UpdateError);
+conflicting_error!(UpsertError);
 
 /// Operations that load the aggregate first, so another writer can get in
 /// between.
@@ -308,8 +338,8 @@ where
     ///
     /// # Errors
     ///
-    /// Returns [`CreateError`] if a `create` fails, or [`Error`] if an `update`
-    /// or `upsert` does. Nothing has been saved unless the error is `Store`,
+    /// Returns [`CreateError`], [`UpdateError`] or [`UpsertError`], depending
+    /// on the operation. Nothing has been saved unless the error is `Store`,
     /// when it may have been.
     pub fn execute<C: CommandFor<A, Mode>>(
         self,

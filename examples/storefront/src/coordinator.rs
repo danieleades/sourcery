@@ -60,17 +60,17 @@ enum CoordinatorError {
 /// delivery, not an error. Infrastructure failures are transient and asked to
 /// be retried.
 fn classify<T, A, Pos, Se>(
-    result: Result<T, command::Error<A, Pos, Se>>,
+    result: Result<T, command::UpdateError<A, Pos, Se>>,
 ) -> Result<(), reactor::Failure>
 where
     Pos: std::fmt::Debug + Send + Sync + 'static,
     Se: Error + Send + Sync + 'static,
 {
     match result {
-        Ok(_) | Err(command::Error::Rejected(_) | command::Error::NotFound) => Ok(()),
-        Err(command::Error::Conflict(e)) => Err(reactor::Failure::retry(e)),
-        Err(command::Error::Load(e)) => Err(reactor::Failure::retry(e)),
-        Err(command::Error::Store(e)) => Err(reactor::Failure::retry(e)),
+        Ok(_) | Err(command::UpdateError::Rejected(_) | command::UpdateError::NotFound) => Ok(()),
+        Err(command::UpdateError::Conflict(e)) => Err(reactor::Failure::retry(e)),
+        Err(command::UpdateError::Load(e)) => Err(reactor::Failure::retry(e)),
+        Err(command::UpdateError::Store(e)) => Err(reactor::Failure::retry(e)),
     }
 }
 
@@ -199,7 +199,9 @@ impl React<OrderPlaced> for FulfillmentCoordinator {
                     .await
                 {
                     Ok(()) => reserved.push(line),
-                    Err(command::Error::Rejected(ProductError::InsufficientStock { .. })) => {
+                    Err(command::UpdateError::Rejected(ProductError::InsufficientStock {
+                        ..
+                    })) => {
                         // Compensate: release what we reserved, then cancel the
                         // order.
                         self.release_lines(order_id, &reserved, &md).await?;
