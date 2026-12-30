@@ -68,7 +68,7 @@ pub mod event {
 
 /// Choosing the events for a projection.
 pub mod projection {
-    pub use sourcery_core::projection::{Error, Filters};
+    pub use sourcery_core::projection::{Error, Filters, SnapshotId};
 }
 
 /// Write-side event reactors.

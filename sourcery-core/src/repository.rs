@@ -34,6 +34,8 @@
 //! See the [quickstart example](https://github.com/danieleades/sourcery/blob/main/examples/quickstart.rs)
 //! for a complete working example.
 
+use std::fmt::Display;
+
 use nonempty::NonEmpty;
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -744,6 +746,11 @@ where
     /// differing instance-id types. The store is borrowed, so the caller
     /// retains it across calls.
     ///
+    /// A snapshot is only used if it was saved with the same filters. After you
+    /// change which events the projection receives, the next load replays them
+    /// all. A change to how events are applied isn't detected: change
+    /// [`Projection::KIND`] for that.
+    ///
     /// # Errors
     ///
     /// Returns [`projection::Error`] when the store fails to load events or
@@ -766,13 +773,18 @@ where
             + DeserializeOwned
             + Sync,
         P::InstanceId: Send + Sync,
-        PS: snapshot::Store<P::InstanceId, Position = S::Checkpoint> + Sync,
+        S::Id: Display,
+        PS: for<'a> snapshot::Store<
+                projection::SnapshotId<'a, P::InstanceId>,
+                Position = S::Checkpoint,
+            >,
         M: Sync,
     {
         tracing::debug!("loading projection with snapshot");
 
+        let id = projection::SnapshotId::new::<P, S>(instance_id);
         let (mut projection, checkpoint) =
-            crate::subscription::load_snapshot::<P, PS>(snapshots, instance_id).await;
+            subscription::load_snapshot::<P, S, PS>(snapshots, &id).await;
 
         let routes = P::filters::<S>(instance_id).routes;
         let event_filters = routes.event_filters();
@@ -792,7 +804,7 @@ where
                 position: last.checkpoint.clone(),
                 data: &projection,
             };
-            if let Err(error) = snapshots.save(P::KIND, instance_id, snapshot).await {
+            if let Err(error) = snapshots.save(P::KIND, &id, snapshot).await {
                 tracing::warn!(%error, "failed to store projection snapshot");
             }
         }

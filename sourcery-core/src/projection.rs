@@ -4,7 +4,9 @@
 //! provides the projection trait, event application hooks via
 //! [`ApplyProjection`], and the [`Filters`] builder that wires everything
 //! together.
-use std::any::TypeId;
+use std::{any::TypeId, collections::BTreeSet, fmt::Display};
+
+use serde::Serialize;
 
 use crate::{
     aggregate::Aggregate,
@@ -28,7 +30,13 @@ use crate::{
 /// construction time rather than inferring it from the first event.
 // ANCHOR: projection_trait
 pub trait Projection: Sized {
-    /// Stable identifier for this projection type, used for snapshot storage.
+    /// Identifies this projection's snapshots, together with its
+    /// [`filters`](Self::filters).
+    ///
+    /// Changing the filters rebuilds the projection from the first event. If
+    /// you change how events are applied, or what [`init`](Self::init) returns,
+    /// change this too. Otherwise the projection resumes from state that the
+    /// old code built.
     const KIND: &'static str;
 
     /// Aggregate identifier type this subscriber is compatible with.
@@ -53,6 +61,63 @@ pub trait Projection: Sized {
         S: event::Store<Id = Self::AggregateId, Metadata = Self::Metadata>;
 }
 // ANCHOR_END: projection_trait
+
+/// What a projection's snapshot is saved under, together with its
+/// [`KIND`](Projection::KIND).
+///
+/// A snapshot only holds the events that the projection's filters selected, so
+/// it is of no use once they change. Each set of filters therefore has
+/// snapshots of its own.
+// ANCHOR: snapshot_id
+#[derive(Debug, Eq, PartialEq, Hash, Serialize)]
+#[non_exhaustive]
+pub struct SnapshotId<'a, Id> {
+    /// Which instance of the projection this is.
+    pub instance_id: &'a Id,
+    /// A hash of the projection's [`filters`](Projection::filters).
+    ///
+    /// Their order and any duplicates make no difference.
+    pub revision: Uuid,
+}
+// ANCHOR_END: snapshot_id
+
+impl<'a, Id> SnapshotId<'a, Id> {
+    /// The id for an instance of `P` that reads from event store `S`.
+    ///
+    /// Different aggregate ids must display differently, as they do for all
+    /// ordinary id types.
+    #[must_use]
+    pub fn new<P, S>(instance_id: &'a Id) -> Self
+    where
+        P: Projection<InstanceId = Id>,
+        S: event::Store<Id = P::AggregateId, Metadata = P::Metadata>,
+        S::Id: Display,
+    {
+        Self {
+            instance_id,
+            revision: revision(&P::filters::<S>(instance_id).routes.event_filters()),
+        }
+    }
+}
+
+fn revision<Id: Display, Pos>(filters: &[event::Filter<Id, Pos>]) -> Uuid {
+    let selected: BTreeSet<_> = filters
+        .iter()
+        .map(|filter| {
+            let event::Filter {
+                event_kind,
+                aggregate_kind,
+                aggregate_id,
+                after_position: _,
+            } = filter;
+            let aggregate_id = aggregate_id.as_ref().map(ToString::to_string);
+            (event_kind, aggregate_kind, aggregate_id)
+        })
+        .collect();
+    let selected = serde_json::to_vec(&selected).expect("text can always be serialised");
+    // This is saved, so it needs a hash that never changes.
+    Uuid::new_v5(&Uuid::nil(), &selected)
+}
 
 /// Envelope context handed to a projection for each event.
 ///
@@ -386,6 +451,52 @@ mod tests {
     use std::{error::Error as _, io};
 
     use super::*;
+
+    /// If this fails, upgrading the library would discard every projection
+    /// snapshot.
+    #[test]
+    fn snapshot_id_is_stable() {
+        let filters: [event::Filter<&str>; 3] = [
+            event::Filter::for_event("added"),
+            event::Filter::for_aggregate("removed", "counter", "c1"),
+            event::Filter::for_stream("order", "o1"),
+        ];
+        let id = SnapshotId {
+            instance_id: &"i1",
+            revision: revision(&filters),
+        };
+        assert_eq!(
+            serde_json::to_string(&id).unwrap(),
+            r#"{"instance_id":"i1","revision":"2a3a6ff3-7ffc-55f0-841f-05585ce1d2a4"}"#
+        );
+    }
+
+    #[test]
+    fn revision_ignores_order_and_duplicates() {
+        let a: event::Filter<String> = event::Filter::for_event("a");
+        let b = event::Filter::for_event("b");
+        assert_eq!(
+            revision(&[a.clone(), b.clone()]),
+            revision(&[b.clone(), a, b])
+        );
+    }
+
+    #[test]
+    fn revision_depends_on_every_part_of_a_filter() {
+        let filters: [Vec<event::Filter<&str>>; 9] = [
+            vec![],
+            vec![event::Filter::for_event("a")],
+            vec![event::Filter::for_event("b")],
+            vec![event::Filter::for_event("a"), event::Filter::for_event("b")],
+            vec![event::Filter::for_event("a\nb")],
+            vec![event::Filter::for_stream("a", "1")],
+            vec![event::Filter::for_aggregate("a", "a", "1")],
+            vec![event::Filter::for_aggregate("a", "b", "1")],
+            vec![event::Filter::for_aggregate("a", "a", "2")],
+        ];
+        let revisions: BTreeSet<_> = filters.iter().map(|filters| revision(filters)).collect();
+        assert_eq!(revisions.len(), filters.len());
+    }
 
     #[test]
     fn error_display_store_mentions_loading() {

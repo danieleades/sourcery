@@ -43,7 +43,7 @@ That is the recommended default path.
 
 | Attribute | Default | Description |
 |-----------|---------|-------------|
-| `kind = "name"` | kebab-case struct name | Projection identifier for snapshots |
+| `kind = "name"` | kebab-case struct name | Identifies the projection's snapshots. Change it when you [change how events are applied](../advanced/snapshots.md#changing-a-projection) |
 | `events(E1, E2, ...)` | none | Auto-generate `Projection::filters()` with `.event::<E>()` calls |
 | `aggregate = Type` | none | One instance per aggregate, reading only that aggregate's events |
 | `aggregate_id = Type` | `String` | Sets `Projection::AggregateId` |

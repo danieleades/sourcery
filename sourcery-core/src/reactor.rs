@@ -406,6 +406,12 @@ where
     ///
     /// After a restart, events since the last saved checkpoint are delivered
     /// again.
+    ///
+    /// The checkpoint is kept when you change which events the reactor
+    /// receives, as starting again would repeat every side effect. It therefore
+    /// doesn't receive events of a newly listed kind from before the
+    /// checkpoint. To handle those too, put the new kind in a reactor of its
+    /// own.
     pub fn with_checkpoints<CS2>(self, store: CS2, policy: snapshot::Policy) -> Builder<S, R, CS2>
     where
         S: subscription::Store,

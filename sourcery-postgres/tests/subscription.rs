@@ -9,7 +9,7 @@ use nonempty::NonEmpty;
 use serde::{Deserialize, Serialize};
 use sourcery_core::{
     event::{self, DomainEvent, Store as _},
-    projection::{ApplyProjection, EventContext, Filters, Projection},
+    projection::{ApplyProjection, EventContext, Filters, Projection, SnapshotId},
     reactor::{self, React, Reactor},
     repository::Repository,
     snapshot::{Policy, Snapshot, Store as _},
@@ -543,8 +543,9 @@ async fn projection_snapshot_does_not_skip_in_flight_event() {
     assert_eq!(seen.0, ["settled", "fast"]);
 
     // ...but the snapshot stops short of it.
+    let id = SnapshotId::new::<Seen, Store<Uuid, TestMetadata>>(&());
     let snapshot: Snapshot<Watermark, Seen> =
-        snapshots.load(Seen::KIND, &()).await.unwrap().unwrap();
+        snapshots.load(Seen::KIND, &id).await.unwrap().unwrap();
     assert_eq!(snapshot.data.0, ["settled"]);
 
     slow.commit().await.unwrap();
@@ -634,9 +635,124 @@ async fn one_snapshot_store_type_serves_every_use() {
         position,
         data: "aggregate",
     };
-    snapshots.save(Seen::KIND, &(), aggregate).await.unwrap();
+    let id = SnapshotId::new::<Seen, Store<Uuid, TestMetadata>>(&());
+    snapshots.save(Seen::KIND, &id, aggregate).await.unwrap();
 
-    let saved: Snapshot<_, Seen> = checkpoints.load(Seen::KIND, &()).await.unwrap().unwrap();
+    let saved: Snapshot<_, Seen> = checkpoints.load(Seen::KIND, &id).await.unwrap().unwrap();
     assert_eq!(saved.position, Watermark { xid, position });
     assert_eq!(saved.data.0, ["event"]);
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct OtherEvent;
+
+impl DomainEvent for OtherEvent {
+    const KIND: &'static str = "other-event";
+}
+
+/// A later version of [`Seen`], which also handles [`OtherEvent`].
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct SeenV2(Vec<String>);
+
+impl Projection for SeenV2 {
+    type AggregateId = Uuid;
+    type InstanceId = ();
+    type Metadata = TestMetadata;
+
+    const KIND: &'static str = Seen::KIND;
+
+    fn init((): &()) -> Self {
+        Self::default()
+    }
+
+    fn filters<S>((): &()) -> Filters<S, Self>
+    where
+        S: event::Store<Id = Uuid, Metadata = TestMetadata>,
+    {
+        Filters::new().event::<TestEvent>().event::<OtherEvent>()
+    }
+}
+
+impl ApplyProjection<TestEvent> for SeenV2 {
+    fn apply_projection(&mut self, _: EventContext<'_, Uuid, TestMetadata>, event: &TestEvent) {
+        self.0.push(event.data.clone());
+    }
+}
+
+impl ApplyProjection<OtherEvent> for SeenV2 {
+    fn apply_projection(&mut self, _: EventContext<'_, Uuid, TestMetadata>, _: &OtherEvent) {
+        self.0.push("other".to_string());
+    }
+}
+
+/// Load `P` with [`Repository::load_projection_with_snapshot`], or with a
+/// subscription.
+async fn load_with_snapshots<P>(
+    repo: &Repository<Store<Uuid, TestMetadata>>,
+    pool: &PgPool,
+    subscribe: bool,
+) -> P
+where
+    P: Projection<AggregateId = Uuid, InstanceId = (), Metadata = TestMetadata>
+        + Clone
+        + Serialize
+        + serde::de::DeserializeOwned
+        + Send
+        + Sync
+        + 'static,
+{
+    let snapshots = snapshot::Store::new(pool.clone());
+    if !subscribe {
+        return repo
+            .load_projection_with_snapshot(&(), &snapshots, Policy::Always)
+            .await
+            .unwrap();
+    }
+    let subscription = repo
+        .subscribe::<P>(())
+        .with_snapshots(snapshots, Policy::Always)
+        .start()
+        .await
+        .unwrap();
+    let projection = subscription.current();
+    subscription.stop().await.unwrap();
+    projection
+}
+
+/// The last event is one that both versions receive, so both save a snapshot at
+/// the same checkpoint. Neither must replace the other or keep it from saving.
+#[tokio::test]
+async fn changing_a_projections_events_rebuilds_it() {
+    for subscribe in [false, true] {
+        let db = TestDb::new().await;
+        let store: Store<Uuid, TestMetadata> = Store::new(db.pool.clone());
+        store.migrate().await.unwrap();
+        snapshot::migrate(&db.pool).await.unwrap();
+        store
+            .commit_events(
+                "test.agg",
+                &Uuid::new_v4(),
+                NonEmpty::new(OtherEvent),
+                &metadata(),
+            )
+            .await
+            .unwrap();
+        raw_insert(&db.pool, Uuid::new_v4(), "test").await;
+        let repo = Repository::new(store);
+
+        let old: Seen = load_with_snapshots(&repo, &db.pool, subscribe).await;
+        assert_eq!(old.0, ["test"]);
+        let new: SeenV2 = load_with_snapshots(&repo, &db.pool, subscribe).await;
+        assert_eq!(new.0, ["other", "test"]);
+
+        // With no events to replay, the state can only come from a snapshot.
+        sqlx::query("DELETE FROM es_events")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let old: Seen = load_with_snapshots(&repo, &db.pool, subscribe).await;
+        assert_eq!(old.0, ["test"]);
+        let new: SeenV2 = load_with_snapshots(&repo, &db.pool, subscribe).await;
+        assert_eq!(new.0, ["other", "test"]);
+    }
 }

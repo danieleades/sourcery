@@ -974,9 +974,10 @@ async fn load_projection_with_snapshot_stores_and_resumes_from_snapshot() {
         .unwrap();
     assert_eq!(total.total, 10);
 
+    let snapshot_id = projection::SnapshotId::new::<CounterTotal, inmemory::Store<String, ()>>(&id);
     assert!(
         snapshots
-            .load::<CounterTotal>(CounterTotal::KIND, &id)
+            .load::<CounterTotal>(CounterTotal::KIND, &snapshot_id)
             .await
             .unwrap()
             .is_some(),

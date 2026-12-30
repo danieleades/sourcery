@@ -66,7 +66,7 @@ The `position` indicates which event this snapshot was taken after. When loading
 
 ## Projection Snapshots
 
-Projection snapshots use the same store and are keyed by `(P::KIND, instance_id)`.
+Projection snapshots use the same store. Each instance of a projection has its own.
 Pass a snapshot store to `load_projection_with_snapshot`:
 
 ```rust,ignore
@@ -116,6 +116,45 @@ let subscription = repo
     .start()
     .await?;
 ```
+
+A custom store that only handles certain id types must implement `snapshot::Store` for `projection::SnapshotId<'_, InstanceId>` to be used with projections. The built-in stores accept any id that can be serialised.
+
+### Changing a Projection
+
+A snapshot only includes the events that the projection received when it was saved. If you then list another event, the snapshot is missing the older ones of that kind. So a projection's snapshots are saved under its `KIND` and a `SnapshotId`:
+
+```rust,ignore
+{{#include ../../../sourcery-core/src/projection.rs:snapshot_id}}
+```
+
+A projection with different filters has another `revision`, so it doesn't find the old snapshot:
+
+| Change | What happens |
+|--------|--------------|
+| Add or remove an event, or change which aggregates it comes from | The projection is rebuilt from the first event |
+| Reorder or repeat the same filters | The snapshot is still used |
+| Change how an event is applied, or what `init` returns | **Not detected.** Change the projection's `KIND` to rebuild it |
+
+This applies to `load_projection_with_snapshot` and to [subscriptions](subscriptions.md#subscription-snapshots). During a rolling deployment, the old and new versions each use their own snapshot, and you can roll back without rebuilding.
+
+Snapshots of versions you no longer run stay in the store until you delete them. In PostgreSQL, this deletes every snapshot of one projection that hasn't been saved to for 30 days:
+
+```sql
+DELETE FROM es_checkpoints
+WHERE kind = 'loyalty.summary'
+  AND created_at < now() - interval '30 days';
+```
+
+Deleting one that is still in use only means that it's rebuilt. The table also holds reactor checkpoints, which must not be deleted, so keep the condition on `kind`.
+
+To read a saved snapshot yourself, such as in a test, use the same id:
+
+```rust,ignore
+let id = projection::SnapshotId::new::<LoyaltySummary, event::inmemory::Store<String, ()>>(&());
+let saved = snapshots.load::<LoyaltySummary>(LoyaltySummary::KIND, &id).await?;
+```
+
+[Reactors](subscriptions.md#changing-a-reactors-events) keep their checkpoint when their events change. Aggregates aren't affected, because loading one fails if it has [an event that the aggregate doesn't list](event-versioning.md#removing-an-event).
 
 ## When to Snapshot
 

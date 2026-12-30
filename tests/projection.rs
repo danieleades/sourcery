@@ -822,3 +822,133 @@ async fn unlisted_event_stops_a_running_subscription() {
         "{error}"
     );
 }
+
+// ============================================================================
+// Snapshots of a projection whose events have changed
+// ============================================================================
+
+/// Define a version of the "log" projection, which records the events it
+/// receives.
+macro_rules! log_projection {
+    ($name:ident, $($event:ident),+) => {
+        #[derive(Clone, Debug, Default, Serialize, Deserialize, Projection)]
+        #[projection(kind = "log", events($($event),+))]
+        struct $name(Vec<String>);
+
+        $(impl ApplyProjection<$event> for $name {
+            fn apply_projection(&mut self, ctx: EventContext<'_, String, ()>, _: &$event) {
+                self.0.push(ctx.event_kind.to_string());
+            }
+        })+
+
+        impl From<$name> for Vec<String> {
+            fn from(log: $name) -> Self {
+                log.0
+            }
+        }
+    };
+}
+
+log_projection!(LogV1, ValueAdded);
+log_projection!(LogV2, ValueAdded, ValueDoubled);
+log_projection!(LogV2Reordered, ValueDoubled, ValueAdded);
+
+/// The two ways to load a projection that has snapshots.
+#[derive(Clone, Copy, Debug)]
+enum Via {
+    Load,
+    Subscribe,
+}
+
+impl Via {
+    async fn log<P>(
+        self,
+        repo: &Repository<inmemory::Store<String, ()>>,
+        snapshots: &snapshot::inmemory::Store<u64>,
+    ) -> Vec<String>
+    where
+        P: Projection<AggregateId = String, InstanceId = (), Metadata = ()>
+            + Clone
+            + Serialize
+            + serde::de::DeserializeOwned
+            + Into<Vec<String>>
+            + Send
+            + Sync
+            + 'static,
+    {
+        let policy = snapshot::Policy::Always;
+        let projection: P = match self {
+            Self::Load => repo
+                .load_projection_with_snapshot(&(), snapshots, policy)
+                .await
+                .unwrap(),
+            Self::Subscribe => {
+                let subscription = repo
+                    .subscribe::<P>(())
+                    .with_snapshots(snapshots.clone(), policy)
+                    .start()
+                    .await
+                    .unwrap();
+                let projection = subscription.current();
+                subscription.stop().await.unwrap();
+                projection
+            }
+        };
+        projection.into()
+    }
+}
+
+/// A repository with one event of each of these kinds, in this order.
+async fn repo_with_log(kinds: &[&str]) -> Repository<inmemory::Store<String, ()>> {
+    let repo = Repository::new(inmemory::Store::new());
+    let id = "c1".to_string();
+    for kind in kinds {
+        if *kind == ValueAdded::KIND {
+            let event = ValueAdded { amount: 1 };
+            repo.inject_event("log", &id, event, ()).await.unwrap();
+        } else {
+            repo.inject_event("log", &id, ValueDoubled, ())
+                .await
+                .unwrap();
+        }
+    }
+    repo
+}
+
+#[tokio::test]
+async fn changing_a_projections_events_rebuilds_it() {
+    let (added, doubled) = (ValueAdded::KIND, ValueDoubled::KIND);
+
+    for via in [Via::Load, Via::Subscribe] {
+        // In the second case, both versions save at the same position, which a
+        // store would ignore if they shared a snapshot.
+        for history in [[added, doubled], [doubled, added]] {
+            let repo = repo_with_log(&history).await;
+            let snapshots = snapshot::inmemory::Store::new();
+
+            assert_eq!(via.log::<LogV1>(&repo, &snapshots).await, [added]);
+            assert_eq!(via.log::<LogV2>(&repo, &snapshots).await, history);
+
+            // Both versions now have a snapshot, so they can run side by side.
+            // With no events to replay, the state can only come from there.
+            let empty = Repository::new(inmemory::Store::new());
+            assert_eq!(via.log::<LogV1>(&empty, &snapshots).await, [added]);
+            assert_eq!(via.log::<LogV2>(&empty, &snapshots).await, history);
+        }
+    }
+}
+
+#[tokio::test]
+async fn reordering_a_projections_events_keeps_its_snapshot() {
+    let history = [ValueAdded::KIND, ValueDoubled::KIND];
+
+    for via in [Via::Load, Via::Subscribe] {
+        let repo = repo_with_log(&history).await;
+        let snapshots = snapshot::inmemory::Store::new();
+        via.log::<LogV2>(&repo, &snapshots).await;
+
+        let empty = Repository::new(inmemory::Store::new());
+        let resumed = via.log::<LogV2Reordered>(&empty, &snapshots).await;
+        assert_eq!(resumed, history, "{via:?}");
+    }
+}
