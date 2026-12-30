@@ -15,12 +15,16 @@ mod wakeup;
 
 use std::{fmt::Display, marker::PhantomData, str::FromStr, sync::Arc};
 
+use futures_core::Stream;
 use nonempty::NonEmpty;
 use serde::{Serialize, de::DeserializeOwned};
 use sourcery_core::event::{self, DomainEvent};
 use sqlx::{PgPool, Postgres, QueryBuilder, Row};
 
-use crate::{subscription::Watermark, wakeup::Wakeups};
+use crate::{
+    subscription::{Watermark, push_filter_predicate},
+    wakeup::Wakeups,
+};
 
 /// Error type for `PostgreSQL` event store operations.
 #[derive(Debug, thiserror::Error)]
@@ -28,9 +32,6 @@ pub enum Error {
     /// Query execution or transaction failure.
     #[error("database error: {0}")]
     Database(#[from] sqlx::Error),
-    /// Invalid position value supplied by a caller.
-    #[error("invalid position value from database: {0}")]
-    InvalidPosition(i64),
     /// Insert operation returned no positions for written events.
     #[error("database did not return an inserted position")]
     MissingReturnedPosition,
@@ -454,65 +455,33 @@ where
         Ok(committed)
     }
 
-    #[allow(clippy::type_complexity)]
-    #[tracing::instrument(skip(self, filters), fields(filters_len = filters.len()))]
-    async fn load_events<'a>(
-        &'a self,
-        filters: &'a [event::Filter<Self::Id, Self::Position>],
-    ) -> Result<
-        Vec<event::Envelope<Self::Id, Self::Position, Self::Data, Self::Metadata>>,
-        Self::Error,
-    > {
-        if filters.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        let mut qb = QueryBuilder::<Postgres>::new(
+    fn load_events(
+        &self,
+        filters: &[event::Filter<Self::Id, Self::Position>],
+    ) -> impl Stream<
+        Item = Result<
+            event::Envelope<Self::Id, Self::Position, Self::Data, Self::Metadata>,
+            Self::Error,
+        >,
+    > + Send {
+        // A single statement reads from a single database snapshot, so events
+        // committed during the load can't leave a gap.
+        let mut query = QueryBuilder::<Postgres>::new(
             "SELECT event_id, aggregate_kind, aggregate_id, event_kind, position, data, metadata \
-             FROM (",
+             FROM es_events WHERE ",
         );
+        push_filter_predicate(&mut query, filters);
+        query.push(" ORDER BY position");
 
-        for (i, filter) in filters.iter().enumerate() {
-            if i > 0 {
-                // `UNION` (not `UNION ALL`) dedups events matched by more than
-                // one filter — e.g. a global `events()` filter overlapping an
-                // `events_for()` filter on the same kind — so an event is
-                // applied to a projection exactly once. Rows are unique per
-                // event (`position` is the primary key and is selected), so the
-                // only rows `UNION` collapses are genuine duplicates. This
-                // keeps the result consistent with the in-memory store.
-                qb.push(" UNION ");
-            }
-
-            qb.push(
-                "SELECT event_id, aggregate_kind, aggregate_id, event_kind, position, data, \
-                 metadata FROM es_events WHERE TRUE",
-            );
-
-            if let Some(kind) = &filter.event_kind {
-                qb.push(" AND event_kind = ").push_bind(kind);
-            }
-
-            if let Some(kind) = &filter.aggregate_kind {
-                qb.push(" AND aggregate_kind = ").push_bind(kind);
-            }
-
-            if let Some(id) = &filter.aggregate_id {
-                qb.push(" AND aggregate_id = ").push_bind(id.to_string());
-            }
-
-            if let Some(after) = filter.after_position {
-                if after < 0 {
-                    return Err(Error::InvalidPosition(after));
-                }
-                qb.push(" AND position > ").push_bind(after);
+        // Loads with the same number of filters have the same SQL. If it were
+        // prepared once and reused, Postgres could settle on a plan that suits
+        // the most common event kinds, and read the whole table to find a few
+        // rare ones. So it's planned each time.
+        async_stream::try_stream! {
+            for await row in query.build().persistent(false).fetch(&self.pool) {
+                yield row_to_stored_event(&row?)?;
             }
         }
-
-        qb.push(") t ORDER BY position ASC");
-
-        let rows = qb.build().fetch_all(&self.pool).await?;
-        rows.iter().map(row_to_stored_event::<Id, M>).collect()
     }
 }
 

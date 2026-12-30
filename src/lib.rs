@@ -120,8 +120,7 @@ pub mod reactor {
 /// ```
 pub mod subscription {
     pub use sourcery_core::subscription::{
-        Builder, Checkpointed, CheckpointedEvents, ConsistencyToken, Delivery, Error, Running,
-        Store, WaitError,
+        Builder, Checkpointed, ConsistencyToken, Delivery, Error, Running, Store, WaitError,
     };
 }
 

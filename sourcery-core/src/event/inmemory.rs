@@ -13,16 +13,16 @@
 
 use std::{
     collections::{BTreeMap, HashMap},
-    pin::Pin,
     sync::{Arc, RwLock},
 };
 
+use futures_core::Stream;
 use nonempty::NonEmpty;
 use tokio::sync::broadcast;
 
 use crate::{
     event::{self, Uuid},
-    subscription::{self, Checkpointed, CheckpointedEvents, Delivery},
+    subscription::{self, Checkpointed, Delivery},
 };
 
 /// Event stream stored in memory with fixed position and data types.
@@ -227,23 +227,19 @@ where
     }
 
     #[tracing::instrument(skip(self, filters), fields(filter_count = filters.len()))]
-    fn load_events<'a>(
-        &'a self,
-        filters: &'a [event::Filter<Self::Id, Self::Position>],
-    ) -> impl Future<
-        Output = Result<
-            Vec<event::Envelope<Self::Id, Self::Position, Self::Data, Self::Metadata>>,
-            Self::Error,
-        >,
-    > + Send
-    + 'a {
-        let result = load_matching_events(
+    fn load_events(
+        &self,
+        filters: &[event::Filter<Self::Id, Self::Position>],
+    ) -> impl Stream<Item = Result<event::Of<Self>, Self::Error>> + Send {
+        // Copied up front, so that the lock isn't held while the caller works
+        // through the events. The whole history is in memory anyway.
+        let events = load_matching_events(
             &self.inner.read().expect("in-memory store lock poisoned"),
             filters,
         );
 
-        tracing::debug!(events_loaded = result.len(), "loaded events from store");
-        std::future::ready(Ok(result))
+        tracing::debug!(events_loaded = events.len(), "loaded events from store");
+        tokio_stream::iter(events.into_iter().map(Ok))
     }
 }
 
@@ -259,8 +255,7 @@ where
         &self,
         filters: &[event::Filter<Self::Id, Self::Position>],
         from: Option<Self::Checkpoint>,
-    ) -> Pin<Box<impl futures_core::Stream<Item = Result<Delivery<Self>, Self::Error>> + Send + '_>>
-    {
+    ) -> impl Stream<Item = Result<Delivery<Self>, Self::Error>> + Send + '_ {
         let filters = filters.to_vec();
         let inner = self.inner.clone();
 
@@ -271,7 +266,7 @@ where
             guard.notify_tx.subscribe()
         };
 
-        Box::pin(async_stream::stream! {
+        async_stream::stream! {
             // Snapshot the matching events and the global frontier together
             // under one lock, so the frontier provably covers every matching
             // event in the batch (positions are gap-free under the write lock).
@@ -312,31 +307,37 @@ where
                     break;
                 }
             }
-        })
+        }
     }
 
-    fn load_checkpointed(
+    // Positions are assigned under the write lock, so everything visible is
+    // final.
+    fn frontier(
+        &self,
+    ) -> impl Future<Output = Result<Option<Self::Checkpoint>, Self::Error>> + Send {
+        self.latest_checkpoint()
+    }
+
+    fn load_range(
         &self,
         filters: &[event::Filter<Self::Id, Self::Position>],
-        from: Option<&Self::Checkpoint>,
-    ) -> impl Future<Output = Result<CheckpointedEvents<Self>, Self::Error>> + Send {
-        // Positions are assigned under the write lock, so everything visible is
-        // already settled.
-        let settled = load_matching_events(
+        after: Option<&Self::Checkpoint>,
+        up_to: Option<&Self::Checkpoint>,
+    ) -> impl Stream<Item = Result<event::Of<Self>, Self::Error>> + Send {
+        let events = load_matching_events(
             &self.inner.read().expect("in-memory store lock poisoned"),
             filters,
+        );
+        let in_range = move |position| {
+            after.is_none_or(|after| position > *after)
+                && up_to.is_none_or(|up_to| position <= *up_to)
+        };
+        tokio_stream::iter(
+            events
+                .into_iter()
+                .filter(move |event| in_range(event.position))
+                .map(Ok),
         )
-        .into_iter()
-        .filter(|event| from.is_none_or(|from| event.position > *from))
-        .map(|event| Checkpointed {
-            checkpoint: event.position,
-            event,
-        })
-        .collect();
-        std::future::ready(Ok(CheckpointedEvents {
-            settled,
-            unsettled: Vec::new(),
-        }))
     }
 
     fn latest_matching_checkpoint(
@@ -490,6 +491,7 @@ impl<Id> StreamKey<Id> {
 #[cfg(test)]
 mod tests {
     use serde::{Deserialize, Serialize};
+    use tokio_stream::StreamExt as _;
 
     use super::*;
     use crate::event::{DomainEvent, Store as _};
@@ -617,5 +619,43 @@ mod tests {
         };
         assert_eq!(conflict.expected, None);
         assert_eq!(conflict.actual, Some(first.last_position));
+    }
+
+    #[tokio::test]
+    async fn load_merges_streams_and_ignores_later_commits() {
+        let store = Store::<String, ()>::new();
+        for value in 0..1_000 {
+            store
+                .commit_events(
+                    "test-agg",
+                    &(value % 10).to_string(),
+                    NonEmpty::singleton(TestEvent { value }),
+                    &(),
+                )
+                .await
+                .unwrap();
+        }
+
+        let filters = [event::Filter::for_event(TestEvent::KIND)];
+        let mut events = std::pin::pin!(store.load_events(&filters));
+        let mut values = Vec::new();
+        while let Some(event) = events.next().await {
+            let event: TestEvent = store.decode_event(&event.unwrap()).unwrap();
+            values.push(event.value);
+            if values.len() == 1 {
+                // This would hang if the stream held the store's lock.
+                store
+                    .commit_events(
+                        "test-agg",
+                        &"0".to_string(),
+                        NonEmpty::singleton(event),
+                        &(),
+                    )
+                    .await
+                    .unwrap();
+            }
+        }
+
+        assert_eq!(values, (0..1_000).collect::<Vec<_>>());
     }
 }

@@ -56,8 +56,8 @@ App -> Repo: "create/update(id, cmd, meta)"
 Repo -> Snap: "load(id)?"
 Snap -> Repo: "Optional snapshot" {style.stroke-dash: 3}
 Repo -> Store: "load_events(filters)"
-Store -> Repo: "Vec<event::Envelope>" {style.stroke-dash: 3}
-Repo -> Agg: "replay events (apply)"
+Store -> Repo: "Stream of event::Envelope" {style.stroke-dash: 3}
+Repo -> Agg: "apply(event) [As each arrives]"
 Repo -> Agg: "handle(command)"
 Agg -> Repo: "Vec<Event>" {style.stroke-dash: 3}
 Repo -> Store: "commit_events()"
@@ -78,10 +78,10 @@ Proj: Projection
 App -> Repo: "load_projection::<P>(&instance_id)"
 Repo -> Proj: "P::filters(&instance_id)"
 Proj -> Repo: "Filters (event filters + handlers)" {style.stroke-dash: 3}
-Repo -> Store: "load_events(filters)"
-Store -> Repo: "Vec<event::Envelope>" {style.stroke-dash: 3}
 Repo -> Proj: "P::init(&instance_id)"
-Repo -> Proj: "apply_projection(ctx, event) [For each event]"
+Repo -> Store: "load_events(filters)"
+Store -> Repo: "Stream of event::Envelope" {style.stroke-dash: 3}
+Repo -> Proj: "apply_projection(ctx, event) [As each arrives]"
 Repo -> App: "Projection" {style.stroke-dash: 3}
 ```
 

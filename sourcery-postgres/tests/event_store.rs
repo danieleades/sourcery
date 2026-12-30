@@ -7,6 +7,8 @@ use nonempty::NonEmpty;
 use serde::{Deserialize, Serialize};
 use sourcery_core::{
     event::{self, DomainEvent, Store as _},
+    projection::{self, ApplyProjection, EventContext, Filters, Projection},
+    repository::Repository,
     subscription::{Delivery, Store as _},
 };
 use sourcery_postgres::Store;
@@ -73,6 +75,29 @@ impl TestDb {
             pool,
         }
     }
+}
+
+type StoredEvent = event::Envelope<Uuid, i64, serde_json::Value, TestMetadata>;
+
+/// Load every matching event.
+async fn load<Id: Sync>(
+    store: &Store<Id, TestMetadata>,
+    filters: &[event::Filter<Id, i64>],
+) -> Vec<event::Envelope<Id, i64, serde_json::Value, TestMetadata>>
+where
+    Store<Id, TestMetadata>: event::Store<
+            Id = Id,
+            Position = i64,
+            Data = serde_json::Value,
+            Metadata = TestMetadata,
+            Error = sourcery_postgres::Error,
+        >,
+{
+    store
+        .load_events(filters)
+        .collect::<Result<_, _>>()
+        .await
+        .unwrap()
 }
 
 /// Helper function to create a test event
@@ -290,7 +315,7 @@ async fn load_events_returns_stored_events() {
         id,
     )];
 
-    let events = store.load_events(&filters).await.unwrap();
+    let events = load(&store, &filters).await;
 
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].kind, "test-event");
@@ -326,7 +351,7 @@ async fn load_events_deduplicates_events_matched_by_multiple_filters() {
         event::Filter::for_aggregate("test-event", "test.aggregate", id),
     ];
 
-    let events = store.load_events(&filters).await.unwrap();
+    let events = load(&store, &filters).await;
 
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].aggregate_id, id);
@@ -370,7 +395,7 @@ async fn load_events_with_after_position_filter() {
         event::Filter::for_aggregate("test-event", "test.aggregate", id).after(first.last_position),
     ];
 
-    let events = store.load_events(&filters).await.unwrap();
+    let events = load(&store, &filters).await;
 
     assert_eq!(events.len(), 1);
 }
@@ -433,30 +458,19 @@ async fn stream_filter_loads_every_kind_from_one_stream() {
     let filter = event::Filter::for_stream("test.aggregate", id);
     let expected = [first.last_position, last.last_position];
 
-    let loaded = store
-        .load_events(std::slice::from_ref(&filter))
-        .await
-        .unwrap();
+    let loaded = load(&store, std::slice::from_ref(&filter)).await;
     let positions: Vec<_> = loaded.iter().map(|event| event.position).collect();
     assert_eq!(positions, expected);
 
     // Subscriptions and projections build their queries separately.
-    let loaded = store
-        .load_checkpointed(std::slice::from_ref(&filter), None)
-        .await
-        .unwrap();
-    let positions: Vec<_> = loaded
-        .settled
-        .iter()
-        .map(|settled| settled.event.position)
-        .chain(loaded.unsettled.iter().map(|event| event.position))
-        .collect();
+    let positions: Vec<_> = store
+        .load_range(std::slice::from_ref(&filter), None, None)
+        .map(|loaded| loaded.unwrap().position)
+        .collect()
+        .await;
     assert_eq!(positions, expected);
 
-    let loaded = store
-        .load_events(&[filter.after(first.last_position)])
-        .await
-        .unwrap();
+    let loaded = load(&store, &[filter.after(first.last_position)]).await;
     assert_eq!(loaded.len(), 1);
     assert_eq!(loaded[0].kind, OtherEvent::KIND);
 }
@@ -488,7 +502,7 @@ async fn commit_multiple_events_atomically() {
         "test.aggregate",
         id,
     )];
-    let loaded = store.load_events(&filters).await.unwrap();
+    let loaded = load(&store, &filters).await;
 
     assert_eq!(loaded.len(), 3);
 
@@ -516,7 +530,7 @@ async fn every_event_has_its_own_lasting_id() {
 
     let filters = [event::Filter::for_event(TestEvent::KIND)];
     let ids = async || {
-        let events = store.load_events(&filters).await.unwrap();
+        let events = load(&store, &filters).await;
         events.iter().map(|event| event.id).collect::<Vec<_>>()
     };
     let first = ids().await;
@@ -578,7 +592,7 @@ async fn events_are_ordered_by_position() {
         after_position: None,
     }];
 
-    let events = store.load_events(&filters).await.unwrap();
+    let events = load(&store, &filters).await;
 
     assert_eq!(events.len(), 2);
     // Events should be ordered by position
@@ -610,7 +624,7 @@ async fn metadata_is_preserved() {
         "test.aggregate",
         id,
     )];
-    let events = store.load_events(&filters).await.unwrap();
+    let events = load(&store, &filters).await;
 
     assert_eq!(events[0].metadata.user_id, "special-user-123");
 }
@@ -680,7 +694,7 @@ async fn commit_events_appends_to_existing_stream() {
         "test.aggregate",
         id,
     )];
-    let events = store.load_events(&filters).await.unwrap();
+    let events = load(&store, &filters).await;
     assert_eq!(events.len(), 2);
 }
 
@@ -711,7 +725,7 @@ async fn commit_events_multiple_events_atomically() {
         "test.aggregate",
         id,
     )];
-    let loaded = store.load_events(&filters).await.unwrap();
+    let loaded = load(&store, &filters).await;
 
     assert_eq!(loaded.len(), 3);
     assert_eq!(loaded[2].position, result.last_position);
@@ -747,7 +761,7 @@ async fn decode_event_deserializes_stored_event() {
         "test.aggregate",
         id,
     )];
-    let stored = store.load_events(&filters).await.unwrap();
+    let stored = load(&store, &filters).await;
 
     let decoded: TestEvent = store.decode_event(&stored[0]).unwrap();
     assert_eq!(decoded, original_event);
@@ -783,7 +797,7 @@ async fn non_uuid_newtype_id_round_trips() {
         "catalog.product",
         id.clone(),
     )];
-    let events = store.load_events(&filters).await.unwrap();
+    let events = load(&store, &filters).await;
 
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].aggregate_id, id);
@@ -849,4 +863,148 @@ async fn unchecked_commit_draws_positions_after_locking_the_stream() {
         .commit_events_optimistic(KIND, &id, Some(second_position), event(), &metadata)
         .await
         .unwrap();
+}
+
+/// Commit `count` events in one go, spread over ten streams.
+async fn insert_events(executor: impl sqlx::PgExecutor<'_>, count: i32) {
+    sqlx::query(
+        r#"INSERT INTO es_events (aggregate_kind, aggregate_id, event_kind, data, metadata)
+           SELECT 'test.aggregate', md5((g % 10)::text)::uuid, 'test-event',
+                  jsonb_build_object('data', g::text), '{"user_id": "u"}'
+           FROM generate_series(1, $1) g"#,
+    )
+    .bind(count)
+    .execute(executor)
+    .await
+    .unwrap();
+}
+
+/// Positions become visible in a different order from the one they were
+/// assigned in, so a load that read in pages could see an event but miss an
+/// earlier one.
+#[tokio::test]
+async fn load_ignores_events_committed_while_it_runs() {
+    let db = TestDb::new().await;
+    let store: Store<Uuid, TestMetadata> = Store::new(db.pool.clone());
+    store.migrate().await.unwrap();
+    let filters = [event::Filter::for_event(TestEvent::KIND)];
+
+    // A slow writer takes a position in the middle of the others.
+    insert_events(&db.pool, 5_000).await;
+    let mut slow = db.pool.begin().await.unwrap();
+    insert_events(&mut *slow, 1).await;
+    insert_events(&db.pool, 5_000).await;
+
+    let mut events = std::pin::pin!(store.load_events(&filters));
+    let mut loaded: Vec<StoredEvent> = vec![events.next().await.unwrap().unwrap()];
+    slow.commit().await.unwrap();
+    insert_events(&db.pool, 1).await;
+    while let Some(event) = events.next().await {
+        loaded.push(event.unwrap());
+    }
+
+    let positions = |events: &[StoredEvent]| events.iter().map(|e| e.position).collect::<Vec<_>>();
+    let expected: Vec<i64> = (1..=5_000).chain(5_002..=10_001).collect();
+    assert_eq!(positions(&loaded), expected);
+
+    // The next load sees both.
+    let expected: Vec<i64> = (1..=10_002).collect();
+    assert_eq!(positions(&load(&store, &filters).await), expected);
+}
+
+#[derive(Debug, Default)]
+struct Count(usize);
+
+impl Projection for Count {
+    type AggregateId = Uuid;
+    type InstanceId = ();
+    type Metadata = TestMetadata;
+
+    const KIND: &'static str = "count";
+
+    fn init((): &()) -> Self {
+        Self::default()
+    }
+
+    fn filters<S>((): &()) -> Filters<S, Self>
+    where
+        S: event::Store<Id = Uuid, Metadata = TestMetadata>,
+    {
+        Filters::new().event::<TestEvent>()
+    }
+}
+
+impl ApplyProjection<TestEvent> for Count {
+    fn apply_projection(&mut self, _: EventContext<'_, Uuid, TestMetadata>, _: &TestEvent) {
+        self.0 += 1;
+    }
+}
+
+/// Loads share their SQL, so a plan that Postgres settled on for common event
+/// kinds could be used for rare ones, and read the whole table. Statements that
+/// aren't kept are planned each time.
+#[tokio::test]
+async fn loads_do_not_reuse_a_query_plan() {
+    let db = TestDb::new().await;
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with((*db.pool.connect_options()).clone())
+        .await
+        .unwrap();
+    let store: Store<Uuid, TestMetadata> = Store::new(pool.clone());
+    store.migrate().await.unwrap();
+
+    let filters = [event::Filter::for_event("a"), event::Filter::for_event("b")];
+    let loaded = store.load_events(&filters).collect::<Vec<_>>().await;
+    assert!(loaded.is_empty());
+    let loaded = store
+        .load_range(&filters, None, None)
+        .collect::<Vec<_>>()
+        .await;
+    assert!(loaded.is_empty());
+
+    let kept: Vec<String> = sqlx::query_scalar(
+        "SELECT statement FROM pg_prepared_statements WHERE statement LIKE 'SELECT event_id%'",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(kept, [""; 0]);
+}
+
+/// Giving up part-way through must also leave the connection fit for reuse, so
+/// the pool here has only one.
+#[tokio::test]
+async fn an_error_part_way_through_a_load_is_returned() {
+    let db = TestDb::new().await;
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with((*db.pool.connect_options()).clone())
+        .await
+        .unwrap();
+    let store: Store<Uuid, TestMetadata> = Store::new(pool.clone());
+    store.migrate().await.unwrap();
+    let repo = Repository::new(store);
+    insert_events(&pool, 10_000).await;
+
+    // The store can't read this event...
+    let break_event = "UPDATE es_events SET metadata = '{}' WHERE position = 5000";
+    sqlx::query(break_event).execute(&pool).await.unwrap();
+    let error = repo.load_projection::<Count>(&()).await.unwrap_err();
+    assert!(matches!(error, projection::Error::Store(_)), "{error}");
+
+    // ...and the projection can't decode this one.
+    let break_event =
+        r#"UPDATE es_events SET metadata = '{"user_id": "u"}', data = '{}' WHERE position = 5000"#;
+    sqlx::query(break_event).execute(&pool).await.unwrap();
+    let error = repo.load_projection::<Count>(&()).await.unwrap_err();
+    assert!(
+        matches!(error, projection::Error::EventDecode(_)),
+        "{error}"
+    );
+
+    let repair_event = r#"UPDATE es_events SET data = '{"data": "x"}' WHERE position = 5000"#;
+    sqlx::query(repair_event).execute(&pool).await.unwrap();
+    let count = repo.load_projection::<Count>(&()).await.unwrap();
+    assert_eq!(count.0, 10_000);
 }

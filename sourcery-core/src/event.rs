@@ -6,6 +6,7 @@
 
 use std::future::Future;
 
+use futures_core::Stream;
 pub use nonempty::NonEmpty;
 use serde::{Serialize, de::DeserializeOwned};
 pub use uuid::Uuid;
@@ -241,29 +242,32 @@ pub trait Store: Send + Sync {
     /// - [`Filter::for_stream`] loads every event of an aggregate instance,
     ///   whatever its kind
     ///
-    /// The store optimises based on its storage model and returns events
-    /// merged by position (if positions are available).
+    /// The stream yields each matching event once, ordered by position, and
+    /// then ends. The events are applied as they arrive, so a store that reads
+    /// them a few at a time never holds the whole history in memory.
+    ///
+    /// All the events must come from one consistent view of the store, as if
+    /// they were read at a single moment. Take care when reading in pages: if a
+    /// position can become visible after a later one, as with a `BIGSERIAL`
+    /// column, an event can appear behind the last page and be missed.
     ///
     /// # Errors
     ///
-    /// Returns a store-specific error when loading fails.
+    /// Yields a store-specific error when loading fails. The caller stops at
+    /// the first error and discards what it has built so far.
     #[allow(clippy::type_complexity)]
-    fn load_events<'a>(
-        &'a self,
-        filters: &'a [Filter<Self::Id, Self::Position>],
-    ) -> impl Future<
-        Output = Result<
-            Vec<Envelope<Self::Id, Self::Position, Self::Data, Self::Metadata>>,
-            Self::Error,
-        >,
-    > + Send
-    + 'a;
+    fn load_events(
+        &self,
+        filters: &[Filter<Self::Id, Self::Position>],
+    ) -> impl Stream<
+        Item = Result<Envelope<Self::Id, Self::Position, Self::Data, Self::Metadata>, Self::Error>,
+    > + Send;
 }
 // ANCHOR_END: event_store_trait
 
 /// An event loaded from the store.
 ///
-/// Contains the serialised event data plus store-assigned metadata. Returned by
+/// Contains the serialised event data plus store-assigned metadata. Yielded by
 /// [`Store::load_events`]. Use [`Store::decode_event`] to
 /// deserialise the `data` field back into a domain event.
 ///
