@@ -24,7 +24,7 @@ struct OrderPlaced {
 }
 
 #[derive(Debug, Aggregate)]
-#[aggregate(id = String, create(OrderPlaced))]
+#[aggregate(kind = "order", id = String, create(OrderPlaced))]
 struct Order {
     price: u32,
 }
@@ -79,7 +79,7 @@ struct ShipmentRequested {
 }
 
 #[derive(Debug, Aggregate)]
-#[aggregate(id = String, create(ShipmentRequested))]
+#[aggregate(kind = "shipment", id = String, create(ShipmentRequested))]
 struct Shipment {
     item: String,
 }

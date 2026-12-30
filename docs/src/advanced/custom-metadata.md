@@ -60,7 +60,7 @@ Set metadata in the derive attribute and receive it in `ApplyProjection`:
 use sourcery::{ApplyProjection, EventContext};
 
 #[derive(Debug, Default, sourcery::Projection)]
-#[projection(metadata = EventMetadata, events(FundsDeposited))]
+#[projection(kind = "audit-log", metadata = EventMetadata, events(FundsDeposited))]
 pub struct AuditLog {
     pub entries: Vec<AuditEntry>,
 }

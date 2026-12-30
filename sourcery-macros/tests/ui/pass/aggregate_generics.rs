@@ -27,7 +27,7 @@ impl DomainEvent for FundsDeposited {
 }
 
 #[derive(Aggregate)]
-#[aggregate(id = String, create(AccountOpened), events(FundsDeposited))]
+#[aggregate(kind = "account", id = String, create(AccountOpened), events(FundsDeposited))]
 pub struct Account<'a, T> {
     marker: std::marker::PhantomData<&'a T>,
 }

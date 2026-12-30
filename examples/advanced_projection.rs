@@ -24,7 +24,7 @@ use sourcery::{
 // =============================================================================
 
 #[derive(Default, Serialize, Deserialize, Aggregate)]
-#[aggregate(id = String, create(ProductRestocked), events(ProductRestocked, InventoryAdjusted))]
+#[aggregate(kind = "product", id = String, create(ProductRestocked), events(ProductRestocked, InventoryAdjusted))]
 struct Product {
     quantity: i64,
 }
@@ -64,7 +64,7 @@ impl Apply<InventoryAdjusted> for Product {
 }
 
 #[derive(Default, Serialize, Deserialize, Aggregate)]
-#[aggregate(id = String, create(SaleCompleted))]
+#[aggregate(kind = "sale", id = String, create(SaleCompleted))]
 struct Sale {
     quantity_sold: i64,
 }
@@ -86,7 +86,7 @@ impl Create<SaleCompleted> for Sale {
 }
 
 #[derive(Default, Serialize, Deserialize, Aggregate)]
-#[aggregate(id = String, create(PromotionApplied))]
+#[aggregate(kind = "promotion", id = String, create(PromotionApplied))]
 struct Promotion {
     amount_cents: i64,
 }

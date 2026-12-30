@@ -33,7 +33,7 @@ If you're choosing between libraries, see [How Sourcery Compares](reference/comp
 
 ```rust,ignore
 #[derive(Default, Aggregate)]
-#[aggregate(id = String, events(FundsDeposited, FundsWithdrawn))]
+#[aggregate(kind = "account", id = String, events(FundsDeposited, FundsWithdrawn))]
 pub struct Account {
     balance: i64,
 }

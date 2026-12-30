@@ -8,6 +8,7 @@ pub use support::{ApplyProjection, DomainEvent, Filters, Projection, event, proj
 use sourcery_macros::Projection;
 
 #[derive(Default, Projection)]
+#[projection(kind = "ledger")]
 pub struct Ledger<T>
 where
     T: Default + 'static,

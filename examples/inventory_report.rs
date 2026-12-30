@@ -55,7 +55,7 @@ pub enum ProductError {
 }
 
 #[derive(Default, Serialize, Deserialize, Aggregate)]
-#[aggregate(id = String, create(ProductRestocked), events(ProductRestocked, InventoryAdjusted))]
+#[aggregate(kind = "product", id = String, create(ProductRestocked), events(ProductRestocked, InventoryAdjusted))]
 pub struct Product {
     // No SKU field! The ID is external metadata
     quantity: i64,
@@ -217,7 +217,7 @@ pub enum SaleError {
 }
 
 #[derive(Default, Serialize, Deserialize, Aggregate)]
-#[aggregate(id = String, create(SaleCompleted), events(SaleRefunded))]
+#[aggregate(kind = "sale", id = String, create(SaleCompleted), events(SaleRefunded))]
 pub struct Sale {
     total_cents: i64,
 }
@@ -284,7 +284,10 @@ impl Handle<RefundSale> for Sale {
 // =============================================================================
 
 #[derive(Debug, Default, sourcery::Projection)]
-#[projection(events(ProductRestocked, InventoryAdjusted, SaleCompleted, SaleRefunded))]
+#[projection(
+    kind = "inventory-report",
+    events(ProductRestocked, InventoryAdjusted, SaleCompleted, SaleRefunded)
+)]
 pub struct InventoryReport {
     pub total_products_restocked: i64,
     pub total_items_in_stock: i64,

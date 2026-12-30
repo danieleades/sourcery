@@ -33,7 +33,7 @@ mod bar {
 }
 
 #[derive(Aggregate)]
-#[aggregate(id = String, create(foo::Event), events(bar::Event))]
+#[aggregate(kind = "account", id = String, create(foo::Event), events(bar::Event))]
 pub struct Account;
 
 impl Apply<bar::Event> for Account {

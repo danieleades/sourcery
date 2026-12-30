@@ -1,7 +1,7 @@
 error[E0277]: the trait bound `AccountUpdateEvent: From<AccountOpened>` is not satisfied
-  --> tests/ui/fail/aggregate_wrong_update_event.rs:47:51
+  --> tests/ui/fail/aggregate_wrong_update_event.rs:48:51
    |
-47 |         vec![FundsDeposited.into(), AccountOpened.into()];
+48 |         vec![FundsDeposited.into(), AccountOpened.into()];
    |                                                   ^^^^ unsatisfied trait bound
    |
 help: the trait `From<AccountOpened>` is not implemented for `AccountUpdateEvent`

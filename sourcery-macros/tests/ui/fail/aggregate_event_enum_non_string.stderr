@@ -1,5 +1,5 @@
 error: Unexpected type `path`
-  --> tests/ui/fail/aggregate_event_enum_non_string.rs:21:63
+  --> tests/ui/fail/aggregate_event_enum_non_string.rs:21:81
    |
-21 | #[aggregate(id = String, events(FundsDeposited), event_enum = EventEnum)]
-   |                                                               ^^^^^^^^^
+21 | #[aggregate(kind = "account", id = String, events(FundsDeposited), event_enum = EventEnum)]
+   |                                                                                 ^^^^^^^^^

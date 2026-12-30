@@ -33,6 +33,7 @@ impl DomainEvent for ItemAdded {
 
 #[derive(Default, Clone, Serialize, Deserialize, Aggregate)]
 #[aggregate(
+    kind = "inventory",
     id = String,
     events(ItemAdded),
     derives(Debug, PartialEq, Eq)
@@ -90,7 +91,7 @@ impl Handle<AddNothing> for Inventory {
 // ============================================================================
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize, Projection)]
-#[projection(events(ItemAdded))]
+#[projection(kind = "item-count", events(ItemAdded))]
 struct ItemCount {
     count: u32,
 }
@@ -311,6 +312,7 @@ impl DomainEvent for NoteRecorded {
 
 #[derive(Default, Clone, Serialize, Deserialize, Aggregate)]
 #[aggregate(
+    kind = "notebook",
     id = String,
     events(NoteRecorded),
     derives(Debug, PartialEq, Eq)
@@ -614,7 +616,7 @@ async fn start_returns_the_error_that_stopped_catch_up() {
 
 /// Without snapshots, a projection can hold things that can't be serialised.
 #[derive(Clone, Default, Projection)]
-#[projection(events(ItemAdded))]
+#[projection(kind = "shared-count", events(ItemAdded))]
 struct SharedCount(Arc<AtomicU32>);
 
 impl ApplyProjection<ItemAdded> for SharedCount {

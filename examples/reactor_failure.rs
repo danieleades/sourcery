@@ -24,7 +24,7 @@ struct OrderPlaced {
 }
 
 #[derive(Aggregate)]
-#[aggregate(id = String, create(OrderPlaced))]
+#[aggregate(kind = "order", id = String, create(OrderPlaced))]
 struct Order;
 
 impl Create<OrderPlaced> for Order {

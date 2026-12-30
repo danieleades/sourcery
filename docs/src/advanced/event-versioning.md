@@ -56,6 +56,7 @@ Keep listing the old type next to the new one, so that existing users can still 
 ```rust,ignore
 #[derive(Aggregate)]
 #[aggregate(
+    kind = "user",
     id = String,
     create(UserRegisteredV1, UserRegistered),
     events(NicknameChanged)

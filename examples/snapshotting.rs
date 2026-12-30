@@ -74,6 +74,7 @@ pub struct InsufficientPoints {
 /// - Simple state (just a balance)
 #[derive(Default, Serialize, Deserialize, Aggregate)]
 #[aggregate(
+    kind = "loyalty-account",
     id = String,
     events(PointsEarned, PointsRedeemed),
     create(PointsEarned),

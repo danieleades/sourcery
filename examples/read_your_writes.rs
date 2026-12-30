@@ -33,6 +33,7 @@ pub struct NonPositiveDeposit;
 
 #[derive(Default, Serialize, Deserialize, Aggregate)]
 #[aggregate(
+    kind = "account",
     id = String,
     create(AccountOpened),
     events(FundsDeposited)
@@ -91,7 +92,7 @@ impl Handle<Deposit> for Account {
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize, Projection)]
-#[projection(events(AccountOpened, FundsDeposited))]
+#[projection(kind = "account-balances", events(AccountOpened, FundsDeposited))]
 pub struct AccountBalances {
     balances: HashMap<String, i64>,
 }

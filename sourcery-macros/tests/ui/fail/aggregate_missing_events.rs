@@ -8,7 +8,7 @@ pub use support::{Aggregate, Apply, Projection, event, projection};
 use sourcery_macros::Aggregate;
 
 #[derive(Aggregate)]
-#[aggregate(id = String,)]
+#[aggregate(kind = "account", id = String,)]
 pub struct Account {}
 
 fn main() {}

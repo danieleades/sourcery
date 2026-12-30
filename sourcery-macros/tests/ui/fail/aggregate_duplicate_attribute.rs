@@ -18,7 +18,7 @@ impl FundsDeposited {
 }
 
 #[derive(Aggregate)]
-#[aggregate(id = String, id = u64, events(FundsDeposited))]
+#[aggregate(kind = "account", id = String, id = u64, events(FundsDeposited))]
 pub struct Account {}
 
 impl Apply<FundsDeposited> for Account {
