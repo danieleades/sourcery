@@ -16,7 +16,7 @@ use crate::{
 };
 
 /// A stored event paired with the [`Checkpoint`](event::Store::Checkpoint)
-/// that marks its place in the commit-ordered delivery stream.
+/// that marks its place in the order of delivery.
 ///
 /// The `event` is the ordinary [`event::Envelope`]; the `checkpoint` is the
 /// opaque, ordered cursor a subscriber persists to resume later.
@@ -51,8 +51,8 @@ pub enum Delivery<S: Store + ?Sized> {
     Frontier(S::Checkpoint),
 }
 
-/// An opaque, ordered marker for a point in a store's commit-ordered delivery
-/// stream, used to bridge CQRS eventual consistency into read-your-writes.
+/// An opaque, ordered marker for a point in a store's order of delivery, used
+/// to bridge CQRS eventual consistency into read-your-writes.
 ///
 /// A token is produced *after a write* by
 /// [`Repository::consistency_token`](crate::repository::Repository::consistency_token)
@@ -116,8 +116,7 @@ pub enum WaitError {
 ///
 /// This is a separate trait (not on [`event::Store`] directly) because not all
 /// stores support push notifications. The in-memory store uses
-/// `tokio::sync::broadcast`; a `PostgreSQL` implementation uses `LISTEN/NOTIFY`
-/// plus transaction-id stability gating.
+/// `tokio::sync::broadcast`; the `PostgreSQL` store uses `LISTEN/NOTIFY`.
 ///
 /// Subscription delivery order comes from [`Checkpoint`](event::Store::Checkpoint), not
 /// from [`event::Store::Position`], so a store with per-stream (or `()`)
@@ -128,7 +127,7 @@ pub enum WaitError {
 /// A subscription cursor is **not** an [`event::Store::Position`]. `Position`
 /// is the per-stream version assigned at write time; it is dense per stream but
 /// not a safe global subscription cursor on stores where positions become
-/// visible out of assignment order (e.g. `BIGSERIAL` under concurrent commits).
+/// visible out of assignment order (e.g. from a database sequence).
 /// [`Checkpoint`](event::Store::Checkpoint) is a store-defined, opaque, ordered cursor
 /// that advances in *delivery* order and is gap-free for resumption.
 // ANCHOR: subscription_store_trait

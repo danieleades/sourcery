@@ -9,6 +9,7 @@
 //!
 //! Both use the same database and can share a connection pool.
 
+mod boundary;
 pub mod snapshot;
 pub mod subscription;
 mod wakeup;
@@ -22,7 +23,7 @@ use sourcery_core::event::{self, DomainEvent};
 use sqlx::{PgPool, Postgres, QueryBuilder, Row};
 
 use crate::{
-    subscription::{Watermark, push_filter_predicate},
+    subscription::{Checkpoint, push_filter_predicate},
     wakeup::Wakeups,
 };
 
@@ -52,6 +53,12 @@ pub enum Error {
         #[source]
         source: Box<dyn std::error::Error + Send + Sync + 'static>,
     },
+    /// Tried to subscribe through a read replica.
+    ///
+    /// Only the primary server knows which transactions are still writing
+    /// events, so a subscription to a replica could miss some.
+    #[error("subscriptions need the primary server, but this is a read replica")]
+    ReadReplica,
 }
 
 /// A PostgreSQL-backed [`event::Store`].
@@ -63,7 +70,7 @@ pub enum Error {
 /// or a domain newtype).
 ///
 /// Other defaults are intentionally conservative:
-/// - Positions are global and monotonic (`i64`, backed by `BIGSERIAL`).
+/// - Positions are global and monotonic (`i64`, backed by an identity column).
 /// - Metadata is stored as `jsonb` (`M: Serialize + DeserializeOwned`).
 /// - Event data is stored as `jsonb`.
 #[derive(Clone)]
@@ -96,16 +103,6 @@ where
     /// startup. The `aggregate_id` columns are `TEXT` so the store is generic
     /// over `Id`.
     ///
-    /// # Migrating an existing UUID deployment
-    ///
-    /// Stores created before `Id` became generic used a native `UUID` column.
-    /// To adopt this schema, run once per table:
-    ///
-    /// ```sql
-    /// ALTER TABLE es_streams   ALTER COLUMN aggregate_id TYPE TEXT USING aggregate_id::text;
-    /// ALTER TABLE es_events    ALTER COLUMN aggregate_id TYPE TEXT USING aggregate_id::text;
-    /// ```
-    ///
     /// # Errors
     ///
     /// Returns a `sqlx::Error` if any of the schema creation queries fail.
@@ -128,14 +125,13 @@ where
         sqlx::query(
             r"
             CREATE TABLE IF NOT EXISTS es_events (
-                position       BIGSERIAL PRIMARY KEY,
+                position       BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
                 event_id       UUID NOT NULL DEFAULT gen_random_uuid(),
                 aggregate_kind TEXT NOT NULL,
                 aggregate_id   TEXT NOT NULL,
                 event_kind     TEXT NOT NULL,
                 data           JSONB NOT NULL,
                 metadata       JSONB NOT NULL,
-                xid            BIGINT NOT NULL DEFAULT pg_current_xact_id()::text::bigint,
                 created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
             )
             ",
@@ -151,14 +147,6 @@ where
 
         sqlx::query(
             r"CREATE INDEX IF NOT EXISTS es_events_by_stream_and_position ON es_events(aggregate_kind, aggregate_id, position)",
-        )
-        .execute(&self.pool)
-        .await?;
-
-        // Drives the subscription cursor: events are delivered in (xid,
-        // position) order, gated by the transaction-id high-water-mark.
-        sqlx::query(
-            r"CREATE INDEX IF NOT EXISTS es_events_by_xid_and_position ON es_events(xid, position)",
         )
         .execute(&self.pool)
         .await?;
@@ -222,15 +210,8 @@ where
 
 /// Lock the stream, creating its row if absent, and return its current version.
 ///
-/// Every commit takes this lock before anything else, so within a stream both
-/// orders events are read in follow commit order: positions, and the
-/// `(xid, position)` order of subscriptions.
-///
-/// The row lock alone is not enough. When several writers race to create a
-/// stream, Postgres can assign one its `xid` *before* it waits for the winner,
-/// and its events would then sort before the winner's. An advisory lock never
-/// assigns an `xid`, so taking it first closes that window. A hash collision
-/// only makes two streams wait for each other.
+/// Every commit takes this lock before it inserts events, so the positions
+/// within a stream follow the order of its commits.
 async fn lock_stream(
     tx: &mut sqlx::Transaction<'_, Postgres>,
     aggregate_kind: &str,
@@ -241,8 +222,7 @@ async fn lock_stream(
     Ok(sqlx::query_scalar(
         r"
         INSERT INTO es_streams (aggregate_kind, aggregate_id, last_position)
-        SELECT $1, $2, NULL
-        FROM pg_advisory_xact_lock(hashtextextended($2, hashtext($1)))
+        VALUES ($1, $2, NULL)
         ON CONFLICT (aggregate_kind, aggregate_id)
         DO UPDATE SET last_position = es_streams.last_position
         RETURNING last_position
@@ -266,7 +246,7 @@ async fn append_events_and_commit<Id, M>(
     prepared: Vec<(String, serde_json::Value)>,
     metadata: &M,
     wakeups: &Arc<Wakeups>,
-) -> Result<event::Committed<i64, Watermark>, Error>
+) -> Result<event::Committed<i64, Checkpoint>, Error>
 where
     Id: Display + Sync,
     M: Serialize + Sync,
@@ -282,10 +262,10 @@ where
         b.push_bind(sqlx::types::Json(data));
         b.push_bind(sqlx::types::Json(metadata));
     });
-    qb.push(" RETURNING xid, position");
+    qb.push(" RETURNING position");
 
-    let rows: Vec<(i64, i64)> = qb.build_query_as().fetch_all(&mut *tx).await?;
-    let &(xid, last_position) = rows.last().ok_or(Error::MissingReturnedPosition)?;
+    let positions: Vec<i64> = qb.build_query_scalar().fetch_all(&mut *tx).await?;
+    let &last_position = positions.last().ok_or(Error::MissingReturnedPosition)?;
 
     sqlx::query(
         r"
@@ -304,10 +284,7 @@ where
     wakeups.announce();
     Ok(event::Committed {
         last_position,
-        checkpoint: Watermark {
-            xid,
-            position: last_position,
-        },
+        checkpoint: Checkpoint(last_position),
     })
 }
 
@@ -317,7 +294,7 @@ where
     <Id as FromStr>::Err: std::error::Error + Send + Sync + 'static,
     M: Serialize + DeserializeOwned + Clone + Send + Sync + 'static,
 {
-    type Checkpoint = Watermark;
+    type Checkpoint = Checkpoint;
     type Data = serde_json::Value;
     type Error = Error;
     type Id = Id;
@@ -365,7 +342,7 @@ where
         aggregate_id: &'a Self::Id,
         events: NonEmpty<E>,
         metadata: &'a Self::Metadata,
-    ) -> Result<event::Committed<i64, Watermark>, event::CommitError<Self::Error>>
+    ) -> Result<event::Committed<i64, Checkpoint>, event::CommitError<Self::Error>>
     where
         E: event::Kind + serde::Serialize + Send + Sync + 'a,
         Self::Metadata: Clone,
@@ -413,7 +390,7 @@ where
         expected_version: Option<Self::Position>,
         events: NonEmpty<E>,
         metadata: &'a Self::Metadata,
-    ) -> Result<event::Committed<i64, Watermark>, event::OptimisticCommitError<i64, Self::Error>>
+    ) -> Result<event::Committed<i64, Checkpoint>, event::OptimisticCommitError<i64, Self::Error>>
     where
         E: event::Kind + serde::Serialize + Send + Sync + 'a,
         Self::Metadata: Clone,

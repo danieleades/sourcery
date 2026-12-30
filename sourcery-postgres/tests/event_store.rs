@@ -62,7 +62,6 @@ struct TestDb {
 
 impl TestDb {
     async fn new() -> Self {
-        // PostgreSQL 13+ is required for `pg_current_xact_id()` / `xid8`.
         let container = Postgres::default().with_tag("17").start().await.unwrap();
         let host = container.get_host().await.unwrap();
         let port = container.get_host_port_ipv4(5432).await.unwrap();
@@ -465,7 +464,7 @@ async fn stream_filter_loads_every_kind_from_one_stream() {
     // Subscriptions and projections build their queries separately.
     let positions: Vec<_> = store
         .load_range(std::slice::from_ref(&filter), None, None)
-        .map(|loaded| loaded.unwrap().position)
+        .map(|event| event.unwrap().position)
         .collect()
         .await;
     assert_eq!(positions, expected);
