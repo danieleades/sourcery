@@ -1,12 +1,19 @@
 //! Push-based projection subscriptions, and the runner they share with
 //! reactors.
 
-use std::{fmt::Display, future::Future, marker::PhantomData, pin::pin};
+use std::{
+    fmt::{Debug, Display},
+    future::Future,
+    marker::PhantomData,
+    pin::pin,
+};
 
 use futures_core::Stream;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::{sync::watch, task::JoinHandle};
 use tokio_stream::{StreamExt, wrappers::WatchStream};
+use tracing::{Instrument as _, Span};
+use uuid::Uuid;
 
 use crate::{
     event,
@@ -698,6 +705,8 @@ where
     pub async fn start(self) -> Result<Running<P, S::Checkpoint, S::Error>, Error<S::Error>>
     where
         P: Clone,
+        // For the logs
+        P::InstanceId: Debug,
     {
         let Self {
             store,
@@ -706,7 +715,10 @@ where
         } = self;
 
         // Resume from the persisted checkpoint, if any.
-        let (projection, from_checkpoint) = snapshots.load(&instance_id).await;
+        let (projection, from_checkpoint) = snapshots
+            .load(&instance_id)
+            .instrument(subscription_span::<P>(&instance_id, None))
+            .await;
 
         let (state_tx, state) = watch::channel(projection.clone());
 
@@ -736,6 +748,7 @@ where
             projection,
             state_tx,
             events_since_snapshot: 0,
+            failed_in: None,
         };
 
         let runner = EventRunner {
@@ -812,6 +825,10 @@ where
         &'a mut self,
         checkpoint: &'a S::Checkpoint,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send + 'a;
+
+    /// The span to log the end of the run in. After a failure, that is the span
+    /// of whatever failed.
+    fn final_span(&mut self) -> Span;
 }
 
 /// Shared background runner for catch-up + live subscriptions.
@@ -833,10 +850,40 @@ where
     S::Metadata: Send + Sync,
     Strategy: RunStrategy<S> + 'static,
 {
-    /// Drive the shared catch-up + live loop. Returns `Ok` only when asked to
-    /// stop. Saves progress however the loop ends.
+    /// Drive the consumer until it's asked to stop or fails, then save its
+    /// progress. A failure is logged, as nobody may be waiting for the result.
     pub(crate) async fn run(
         mut self,
+        store: S,
+        event_filters: Vec<event::Filter<S::Id, S::Position>>,
+        from_checkpoint: Option<S::Checkpoint>,
+        stop_rx: tokio::sync::oneshot::Receiver<()>,
+    ) -> Result<(), Strategy::Error> {
+        let result = self
+            .run_until_stopped(store, event_filters, from_checkpoint, stop_rx)
+            .await;
+        let saved = match &self.last_checkpoint {
+            Some(checkpoint) => self.strategy.save_on_stop(checkpoint).await,
+            None => Ok(()),
+        };
+
+        self.strategy.final_span().in_scope(|| {
+            if let (Err(_), Err(error)) = (&result, &saved) {
+                // The caller only gets the first error.
+                tracing::warn!(%error, "failed to save progress after an earlier error");
+            }
+            let result = result.and(saved);
+            match &result {
+                Ok(()) => tracing::debug!("stopped"),
+                Err(error) => tracing::error!(%error, "stopped because of an error"),
+            }
+            result
+        })
+    }
+
+    /// The shared catch-up + live loop. Returns `Ok` only when asked to stop.
+    async fn run_until_stopped(
+        &mut self,
         store: S,
         event_filters: Vec<event::Filter<S::Id, S::Position>>,
         from_checkpoint: Option<S::Checkpoint>,
@@ -844,38 +891,22 @@ where
     ) -> Result<(), Strategy::Error> {
         let mut stream = pin!(store.subscribe(&event_filters, from_checkpoint));
 
-        let result = loop {
+        loop {
             tokio::select! {
                 biased;
-                _ = &mut stop_rx => {
-                    tracing::debug!("subscription stopped");
-                    break Ok(());
-                }
+                _ = &mut stop_rx => break Ok(()),
                 item = stream.next() => {
                     let Some(result) = item else {
                         break Err(Error::StreamEnded.into());
                     };
                     match self.handle_delivery(result, &store, &mut stop_rx).await {
                         Ok(RunEventOutcome::Processed) => {}
-                        Ok(RunEventOutcome::Stop) => {
-                            tracing::debug!("subscription stopped during event handling");
-                            break Ok(());
-                        }
+                        Ok(RunEventOutcome::Stop) => break Ok(()),
                         Err(error) => break Err(error),
                     }
                 }
             }
-        };
-
-        let saved = match &self.last_checkpoint {
-            Some(checkpoint) => self.strategy.save_on_stop(checkpoint).await,
-            None => Ok(()),
-        };
-        if let (Err(_), Err(error)) = (&result, &saved) {
-            // The caller only gets the first error.
-            tracing::warn!(%error, "failed to save progress after an earlier error");
         }
-        result.and(saved)
     }
 
     /// Apply one stream item: advance the global cursor on a frontier, or
@@ -924,6 +955,27 @@ where
     }
 }
 
+/// A span for one piece of work, such as saving a snapshot.
+///
+/// Don't keep it open for the whole life of the subscription, as tools such as
+/// OpenTelemetry only receive a span when it closes. Don't create one for every
+/// event either: applying an event is so quick that catching up would flood
+/// those tools.
+fn subscription_span<P>(instance_id: &P::InstanceId, event_id: Option<Uuid>) -> Span
+where
+    P: Projection,
+    P::InstanceId: Debug,
+{
+    // At the error level, so that filtering out lower ones doesn't remove the
+    // kind from errors.
+    tracing::error_span!(
+        "subscription",
+        kind = P::KIND,
+        id = ?instance_id,
+        event_id = event_id.map(tracing::field::display),
+    )
+}
+
 /// Projection-specific work plugged into the shared runner.
 struct ProjectionStrategy<S, P, M>
 where
@@ -936,12 +988,15 @@ where
     projection: P,
     state_tx: watch::Sender<P>,
     events_since_snapshot: u64,
+    /// The span of the event that made the subscription fail.
+    failed_in: Option<Span>,
 }
 
 impl<S, P, M> ProjectionStrategy<S, P, M>
 where
     S: Store,
     P: Projection<AggregateId = S::Id>,
+    P::InstanceId: Debug,
     M: ProjectionSnapshots<S, P>,
 {
     /// Save a snapshot if `policy` says so. If that fails, it's still due after
@@ -951,6 +1006,7 @@ where
             && self
                 .snapshots
                 .save(&self.instance_id, checkpoint, &self.projection)
+                .instrument(subscription_span::<P>(&self.instance_id, None))
                 .await
         {
             self.events_since_snapshot = 0;
@@ -968,7 +1024,7 @@ where
     S::Data: Send,
     S::Metadata: Send + Sync,
     P: Projection<AggregateId = S::Id, Metadata = S::Metadata> + Clone + Send + Sync + 'static,
-    P::InstanceId: Send + Sync + 'static,
+    P::InstanceId: Debug + Send + Sync + 'static,
     P::Metadata: Send,
     M: ProjectionSnapshots<S, P> + Send + Sync + 'static,
 {
@@ -987,6 +1043,8 @@ where
                     // An earlier handler may have applied this event already,
                     // so there is nothing that is safe to save.
                     self.events_since_snapshot = 0;
+                    let span = subscription_span::<P>(&self.instance_id, Some(event.id));
+                    self.failed_in = Some(span);
                     return Err(Error::EventDecode(error));
                 }
             }
@@ -1022,6 +1080,12 @@ where
                 .await;
             Ok(())
         }
+    }
+
+    fn final_span(&mut self) -> Span {
+        self.failed_in
+            .take()
+            .unwrap_or_else(|| subscription_span::<P>(&self.instance_id, None))
     }
 }
 

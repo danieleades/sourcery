@@ -59,7 +59,7 @@ A reactor returns one of two kinds of error:
 | `Failure::retry` | Temporary problems, such as a timeout | The event is retried after a delay. Later events wait until it succeeds |
 | `Failure::fatal` | Problems that a retry can't fix, such as invalid credentials | The reactor stops |
 
-By default, there is no limit to the number of retries. Use `with_retry` to change the limit and the delays. Each failed attempt is logged as a warning.
+By default, there is no limit to the number of retries. Use `with_retry` to change the limit and the delays. Each failed attempt is [logged](subscriptions.md#logs-and-traces) as a warning.
 
 ## Wait for Existing Events
 
@@ -82,6 +82,8 @@ You may want to run the same reactor several times with different settings, such
 Each instance has its own checkpoint. Without `instance_id`, they would share one, and could miss events after a restart.
 
 If you need several fields to identify an instance, group them in a struct. Don't include settings that may change, because an instance with a new ID starts from the first event.
+
+The instance ID must implement `Debug`, because it [appears in your logs](subscriptions.md#logs-and-traces).
 
 ## Change an Existing Reactor
 
