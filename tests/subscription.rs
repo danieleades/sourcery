@@ -9,8 +9,8 @@ use std::sync::{
 
 use serde::{Deserialize, Serialize};
 use sourcery::{
-    Aggregate, Apply, ApplyProjection, Create, Created, DomainEvent, EventContext, Handle,
-    HandleCreate, Projection, Repository, command,
+    Aggregate, Apply, ApplyProjection, Created, DomainEvent, EventContext, Handle, HandleCreate,
+    Projection, Repository, command,
     event::{NonEmpty, Store as _, inmemory},
     projection,
     snapshot::{self, Store as _},
@@ -35,7 +35,6 @@ impl DomainEvent for ItemAdded {
 #[aggregate(
     id = String,
     events(ItemAdded),
-    create(ItemAdded),
     derives(Debug, PartialEq, Eq)
 )]
 struct Inventory {
@@ -48,12 +47,6 @@ impl Apply<ItemAdded> for Inventory {
     }
 }
 
-impl Create<ItemAdded> for Inventory {
-    fn create(_event: &ItemAdded) -> Self {
-        Self { count: 1 }
-    }
-}
-
 struct AddItem {
     name: String,
 }
@@ -61,7 +54,7 @@ struct AddItem {
 impl Handle<AddItem> for Inventory {
     type Error = String;
 
-    fn handle(&self, command: &AddItem) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, command: &AddItem) -> Result<Vec<Self::UpdateEvent>, Self::Error> {
         Ok(vec![
             ItemAdded {
                 name: command.name.clone(),
@@ -87,7 +80,7 @@ struct AddNothing;
 impl Handle<AddNothing> for Inventory {
     type Error = String;
 
-    fn handle(&self, _command: &AddNothing) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, _command: &AddNothing) -> Result<Vec<Self::UpdateEvent>, Self::Error> {
         Ok(Vec::new())
     }
 }
@@ -320,7 +313,6 @@ impl DomainEvent for NoteRecorded {
 #[aggregate(
     id = String,
     events(NoteRecorded),
-    create(NoteRecorded),
     derives(Debug, PartialEq, Eq)
 )]
 struct Notebook {
@@ -330,12 +322,6 @@ struct Notebook {
 impl Apply<NoteRecorded> for Notebook {
     fn apply(&mut self, _event: &NoteRecorded) {
         self.notes += 1;
-    }
-}
-
-impl Create<NoteRecorded> for Notebook {
-    fn create(_event: &NoteRecorded) -> Self {
-        Self { notes: 0 }
     }
 }
 

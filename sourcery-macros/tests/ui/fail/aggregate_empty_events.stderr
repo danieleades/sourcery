@@ -1,4 +1,4 @@
-error: events(...) must contain at least one event type
+error: list at least one event type in events(...) or create(...)
   --> tests/ui/fail/aggregate_empty_events.rs:12:12
    |
 12 | pub struct Account {}

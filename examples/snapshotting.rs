@@ -141,7 +141,7 @@ pub struct RedeemPoints {
 impl Handle<EarnPoints> for LoyaltyAccount {
     type Error = ZeroPoints;
 
-    fn handle(&self, command: &EarnPoints) -> Result<Vec<Self::Event>, ZeroPoints> {
+    fn handle(&self, command: &EarnPoints) -> Result<Vec<Self::UpdateEvent>, ZeroPoints> {
         if command.amount == 0 {
             return Err(ZeroPoints);
         }
@@ -172,7 +172,7 @@ impl HandleCreate<EarnPoints> for LoyaltyAccount {
 impl Handle<RedeemPoints> for LoyaltyAccount {
     type Error = InsufficientPoints;
 
-    fn handle(&self, command: &RedeemPoints) -> Result<Vec<Self::Event>, InsufficientPoints> {
+    fn handle(&self, command: &RedeemPoints) -> Result<Vec<Self::UpdateEvent>, InsufficientPoints> {
         if command.amount > self.points {
             return Err(InsufficientPoints {
                 available: self.points,

@@ -97,8 +97,8 @@ impl OrderStatus {
 #[aggregate(
     id = OrderId,
     kind = "store.order",
-    events(OrderPlaced, OrderConfirmed, OrderCancelled, OrderShipped),
     create(OrderPlaced),
+    events(OrderConfirmed, OrderCancelled, OrderShipped),
     derives(Debug, PartialEq, Eq)
 )]
 pub struct Order {
@@ -134,14 +134,6 @@ impl Create<OrderPlaced> for Order {
             customer_id: event.customer_id.clone(),
             lines: event.lines.clone(),
         }
-    }
-}
-
-impl Apply<OrderPlaced> for Order {
-    fn apply(&mut self, event: &OrderPlaced) {
-        self.status = OrderStatus::Placed;
-        self.customer_id.clone_from(&event.customer_id);
-        self.lines.clone_from(&event.lines);
     }
 }
 
@@ -208,7 +200,7 @@ impl HandleCreate<PlaceOrder> for Order {
 impl Handle<ConfirmOrder> for Order {
     type Error = OrderError;
 
-    fn handle(&self, _command: &ConfirmOrder) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, _command: &ConfirmOrder) -> Result<Vec<Self::UpdateEvent>, Self::Error> {
         match self.status {
             OrderStatus::Placed => Ok(vec![OrderConfirmed {}.into()]),
             other => Err(OrderError::InvalidTransition {
@@ -222,7 +214,7 @@ impl Handle<ConfirmOrder> for Order {
 impl Handle<CancelOrder> for Order {
     type Error = OrderError;
 
-    fn handle(&self, command: &CancelOrder) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, command: &CancelOrder) -> Result<Vec<Self::UpdateEvent>, Self::Error> {
         match self.status {
             OrderStatus::Placed | OrderStatus::Confirmed => Ok(vec![
                 OrderCancelled {
@@ -241,7 +233,7 @@ impl Handle<CancelOrder> for Order {
 impl Handle<ShipOrder> for Order {
     type Error = OrderError;
 
-    fn handle(&self, command: &ShipOrder) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, command: &ShipOrder) -> Result<Vec<Self::UpdateEvent>, Self::Error> {
         match self.status {
             OrderStatus::Confirmed => Ok(vec![
                 OrderShipped {

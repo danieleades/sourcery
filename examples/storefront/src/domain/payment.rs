@@ -115,8 +115,8 @@ impl PaymentStatus {
 #[aggregate(
     id = PaymentId,
     kind = "store.payment",
-    events(PaymentAuthorized, PaymentCaptured, PaymentRefunded, PaymentFailed),
     create(PaymentAuthorized),
+    events(PaymentCaptured, PaymentRefunded, PaymentFailed),
     derives(Debug, PartialEq, Eq)
 )]
 pub struct Payment {
@@ -148,15 +148,6 @@ impl Create<PaymentAuthorized> for Payment {
             customer_id: Some(event.customer_id.clone()),
             amount_cents: event.amount_cents,
         }
-    }
-}
-
-impl Apply<PaymentAuthorized> for Payment {
-    fn apply(&mut self, event: &PaymentAuthorized) {
-        self.status = PaymentStatus::Authorized;
-        self.order_id = Some(event.order_id);
-        self.customer_id = Some(event.customer_id.clone());
-        self.amount_cents = event.amount_cents;
     }
 }
 
@@ -226,7 +217,7 @@ impl HandleCreate<Authorize> for Payment {
 impl Handle<Capture> for Payment {
     type Error = PaymentError;
 
-    fn handle(&self, _command: &Capture) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, _command: &Capture) -> Result<Vec<Self::UpdateEvent>, Self::Error> {
         match self.status {
             PaymentStatus::Authorized => Ok(vec![
                 PaymentCaptured {
@@ -250,7 +241,7 @@ impl Handle<Capture> for Payment {
 impl Handle<Refund> for Payment {
     type Error = PaymentError;
 
-    fn handle(&self, command: &Refund) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, command: &Refund) -> Result<Vec<Self::UpdateEvent>, Self::Error> {
         match self.status {
             PaymentStatus::Captured => Ok(vec![
                 PaymentRefunded {
@@ -275,7 +266,7 @@ impl Handle<Refund> for Payment {
 impl Handle<FailPayment> for Payment {
     type Error = PaymentError;
 
-    fn handle(&self, command: &FailPayment) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, command: &FailPayment) -> Result<Vec<Self::UpdateEvent>, Self::Error> {
         match self.status {
             PaymentStatus::Authorized => Ok(vec![
                 PaymentFailed {

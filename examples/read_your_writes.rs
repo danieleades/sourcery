@@ -34,8 +34,8 @@ pub struct NonPositiveDeposit;
 #[derive(Default, Serialize, Deserialize, Aggregate)]
 #[aggregate(
     id = String,
-    events(AccountOpened, FundsDeposited),
-    create(AccountOpened)
+    create(AccountOpened),
+    events(FundsDeposited)
 )]
 pub struct Account {
     balance: i64,
@@ -44,12 +44,6 @@ pub struct Account {
 impl Create<AccountOpened> for Account {
     fn create(_event: &AccountOpened) -> Self {
         Self { balance: 0 }
-    }
-}
-
-impl Apply<AccountOpened> for Account {
-    fn apply(&mut self, _event: &AccountOpened) {
-        self.balance = 0;
     }
 }
 
@@ -82,7 +76,7 @@ pub struct Deposit {
 impl Handle<Deposit> for Account {
     type Error = NonPositiveDeposit;
 
-    fn handle(&self, command: &Deposit) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, command: &Deposit) -> Result<Vec<Self::UpdateEvent>, Self::Error> {
         if command.amount <= 0 {
             return Err(NonPositiveDeposit);
         }

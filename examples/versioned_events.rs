@@ -18,13 +18,11 @@
 //!
 //! Run with: `cargo run --example versioned_events`
 
-use std::pin::pin;
-
 use serde::{Deserialize, Serialize};
 use serde_evolve::Versioned;
 use sourcery::{
     Aggregate, Apply, Create, Created, DomainEvent, Handle, HandleCreate, Repository,
-    event::{self, Decode as _, Store as _, inmemory},
+    event::{self, Store as _, inmemory},
 };
 use tokio_stream::StreamExt as _;
 
@@ -239,20 +237,18 @@ pub struct OrderCancelled {
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum OrderError {
-    #[error("order already exists")]
-    AlreadyExists,
     #[error("order cannot be shipped")]
     CannotShip,
     #[error("order cannot be cancelled")]
     CannotCancel,
 }
 
-#[derive(Default, Serialize, Deserialize, Aggregate)]
-#[aggregate(id = String, events(OrderPlaced, OrderShipped, OrderCancelled), create(OrderPlaced))]
+#[derive(Serialize, Deserialize, Aggregate)]
+#[aggregate(id = String, create(OrderPlaced), events(OrderShipped, OrderCancelled))]
 pub struct Order {
     items: Vec<OrderItem>,
-    customer_id: Option<String>,
-    delivery_address: Option<String>,
+    customer_id: String,
+    delivery_address: String,
     status: OrderStatus,
 }
 
@@ -262,30 +258,24 @@ struct OrderItem {
     quantity: u32,
 }
 
-#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 enum OrderStatus {
-    #[default]
     Pending,
     Shipped,
     Cancelled,
 }
 
-impl Apply<OrderPlaced> for Order {
-    fn apply(&mut self, event: &OrderPlaced) {
-        self.items.push(OrderItem {
-            product_sku: event.product_sku.clone(),
-            quantity: event.quantity,
-        });
-        self.customer_id = Some(event.customer_id.clone());
-        self.delivery_address = Some(event.delivery_address.clone());
-    }
-}
-
 impl Create<OrderPlaced> for Order {
     fn create(event: &OrderPlaced) -> Self {
-        let mut this = Self::default();
-        <Self as Apply<OrderPlaced>>::apply(&mut this, event);
-        this
+        Self {
+            items: vec![OrderItem {
+                product_sku: event.product_sku.clone(),
+                quantity: event.quantity,
+            }],
+            customer_id: event.customer_id.clone(),
+            delivery_address: event.delivery_address.clone(),
+            status: OrderStatus::Pending,
+        }
     }
 }
 
@@ -321,25 +311,6 @@ pub struct CancelOrder {
 }
 
 // Handle<C> implementations for each command
-impl Handle<PlaceOrder> for Order {
-    type Error = OrderError;
-
-    fn handle(&self, command: &PlaceOrder) -> Result<Vec<Self::Event>, Self::Error> {
-        if !self.items.is_empty() {
-            return Err(OrderError::AlreadyExists);
-        }
-        Ok(vec![
-            OrderPlaced {
-                product_sku: command.product_sku.clone(),
-                quantity: command.quantity,
-                customer_id: command.customer_id.clone(),
-                delivery_address: command.delivery_address.clone(),
-            }
-            .into(),
-        ])
-    }
-}
-
 impl HandleCreate<PlaceOrder> for Order {
     type Error = !;
 
@@ -356,7 +327,7 @@ impl HandleCreate<PlaceOrder> for Order {
 impl Handle<ShipOrder> for Order {
     type Error = OrderError;
 
-    fn handle(&self, command: &ShipOrder) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, command: &ShipOrder) -> Result<Vec<Self::UpdateEvent>, Self::Error> {
         if self.status != OrderStatus::Pending {
             return Err(OrderError::CannotShip);
         }
@@ -372,7 +343,7 @@ impl Handle<ShipOrder> for Order {
 impl Handle<CancelOrder> for Order {
     type Error = OrderError;
 
-    fn handle(&self, command: &CancelOrder) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, command: &CancelOrder) -> Result<Vec<Self::UpdateEvent>, Self::Error> {
         if self.status != OrderStatus::Pending {
             return Err(OrderError::CannotCancel);
         }
@@ -490,29 +461,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // ========================================
     println!("\n5. Replaying all events to rebuild aggregate state...");
 
-    // Load all event kinds for this aggregate
-    let filters = [
-        event::Filter::for_aggregate(OrderPlaced::KIND, Order::KIND, order_id.clone()),
-        event::Filter::for_aggregate(OrderShipped::KIND, Order::KIND, order_id.clone()),
-        event::Filter::for_aggregate(OrderCancelled::KIND, Order::KIND, order_id.clone()),
-    ];
-    let mut events = pin!(repository.event_store().load_events(&filters));
-    let mut order = Order::default();
-
-    while let Some(stored_event) = events.next().await {
-        let stored_event = stored_event?;
-        let event = OrderEvent::from_stored(&stored_event, repository.event_store())?;
-        order.apply_event(&event);
-        println!("   Applied event: {}", stored_event.kind);
-    }
+    let order = repository
+        .load::<Order>(&order_id)
+        .await?
+        .ok_or("the order was placed above")?;
 
     println!("\n   Final aggregate state:");
     println!("     Items: {} item(s)", order.items.len());
     if let Some(sku) = order.items.first() {
         println!("       - {}: {} units", sku.product_sku, sku.quantity);
     }
-    println!("     Customer: {:?}", order.customer_id);
-    println!("     Address: {:?}", order.delivery_address);
+    println!("     Customer: {}", order.customer_id);
+    println!("     Address: {}", order.delivery_address);
     println!("     Status: {:?}", order.status);
 
     // ========================================

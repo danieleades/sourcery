@@ -11,10 +11,11 @@ pub trait Aggregate {
     type Event;
     type Id;
     type CreationEvent: Into<Self::Event>;
+    type UpdateEvent: Into<Self::Event>;
 
     fn from_first_event(event: &Self::CreationEvent) -> Self;
 
-    fn apply_event(&mut self, event: &Self::Event);
+    fn apply_event(&mut self, event: &Self::UpdateEvent);
 }
 
 #[allow(dead_code)]
@@ -49,7 +50,7 @@ pub mod event {
     #[derive(Debug)]
     pub enum DecodeError<E> {
         Store(E),
-        UnknownKind {
+        UnexpectedKind {
             kind: String,
             expected: &'static [&'static str],
         },

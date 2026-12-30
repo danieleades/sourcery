@@ -14,8 +14,8 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use sourcery::{
-    Aggregate, Apply, Create, Created, DomainEvent, EventContext, Handle, HandleCreate, React,
-    Reactor, Repository, command,
+    Aggregate, Apply, Created, DomainEvent, EventContext, Handle, HandleCreate, React, Reactor,
+    Repository, command,
     event::{self, Uuid, inmemory},
     reactor::{self, RetryPolicy},
     snapshot::{self, Snapshot, Store as _},
@@ -36,7 +36,6 @@ impl DomainEvent for ItemAdded {
 #[aggregate(
     id = String,
     events(ItemAdded),
-    create(ItemAdded),
     derives(Debug, PartialEq, Eq)
 )]
 struct Inventory {
@@ -49,12 +48,6 @@ impl Apply<ItemAdded> for Inventory {
     }
 }
 
-impl Create<ItemAdded> for Inventory {
-    fn create(_event: &ItemAdded) -> Self {
-        Self { count: 1 }
-    }
-}
-
 struct AddItem {
     name: String,
 }
@@ -62,7 +55,7 @@ struct AddItem {
 impl Handle<AddItem> for Inventory {
     type Error = String;
 
-    fn handle(&self, command: &AddItem) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, command: &AddItem) -> Result<Vec<Self::UpdateEvent>, Self::Error> {
         Ok(vec![
             ItemAdded {
                 name: command.name.clone(),
@@ -1287,7 +1280,7 @@ async fn reactor_reports_an_event_the_aggregate_does_not_list() {
 
     let error = failure_during_catch_up(reactor).await;
     assert!(
-        matches!(&error, reactor::Error::Runner(subscription::Error::EventDecode(event::DecodeError::UnknownKind { kind, .. })) if kind == ItemRemoved::KIND),
+        matches!(&error, reactor::Error::Runner(subscription::Error::EventDecode(event::DecodeError::UnexpectedKind { kind, .. })) if kind == ItemRemoved::KIND),
         "{error}"
     );
     // It stops at the unlisted event, rather than moving past it.

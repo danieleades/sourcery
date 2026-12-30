@@ -7,8 +7,12 @@
 ```rust,ignore
 use sourcery::Aggregate;
 
-#[derive(Debug, Default, Aggregate)]
-#[aggregate(id = String, events(FundsDeposited, FundsWithdrawn))]
+#[derive(Debug, Aggregate)]
+#[aggregate(
+    id = String,
+    create(AccountOpened),
+    events(FundsDeposited, FundsWithdrawn)
+)]
 pub struct Account {
     balance: i64,
 }
@@ -16,7 +20,8 @@ pub struct Account {
 
 Then add:
 
-- `Apply<E>` impls for each event
+- `Create<E>` impls for the events in `create(...)`, which can come first in a stream
+- `Apply<E>` impls for the events in `events(...)`, which can come later
 - `HandleCreate<C>` impls for create commands
 - `Handle<C>` impls for commands on existing streams
 
@@ -25,11 +30,31 @@ Then add:
 | Attribute | Required | Description |
 |-----------|----------|-------------|
 | `id = Type` | Yes | Aggregate identifier type |
-| `events(E1, E2, ...)` | Yes | Every event type its streams can contain, including [ones no longer produced](../advanced/event-versioning.md#removing-an-event) |
+| `create(E1, E2, ...)` | No | Events that can come first, handled by `Create<E>` (default: any event, using `Default` plus `Apply`) |
+| `events(E1, E2, ...)` | Unless nothing can follow `create(...)` | Events that can come later, handled by `Apply<E>` |
 | `kind = "name"` | No | Aggregate type identifier (default: kebab-case struct name) |
-| `create(E1, E2, ...)` | No | Events that may start a stream, handled by `Create<E>`. Generates `{Name}CreationEvent` (default: any event, using `Default` plus `Apply`) |
 | `event_enum = "Name"` | No | Generated enum name (default: `{Struct}Event`) |
 | `derives(T1, T2, ...)` | No | Additional derives for generated event enum (always includes `Clone`) |
+
+Between them, `create(...)` and `events(...)` must list every event type that its streams contain, including [ones no longer produced](../advanced/event-versioning.md#removing-an-event).
+
+## Which List to Use
+
+| The event can come | List it in | Implement |
+|---|---|---|
+| First only, like `AccountOpened` | `create(...)` | `Create` |
+| Later only, like `FundsWithdrawn` | `events(...)` | `Apply` |
+| Either first or later | Both | `Create` and `Apply` |
+
+The compiler checks this. `handle` can't return `AccountOpened`, because an account can't be opened twice, and `handle_create` can't start a stream with `FundsWithdrawn`. If a stream already has an event in the wrong place, loading it is an error.
+
+If *any* event can come first, you don't need to distinguish them. Leave out `create(...)`, and the aggregate starts from `Default` and applies whichever comes first:
+
+```rust,ignore
+#[derive(Default, Aggregate)]
+#[aggregate(id = String, events(PageViewed, LinkClicked))]
+pub struct VisitorActivity { views: u64, clicks: u64 }
+```
 
 ## Typical Customisation
 
@@ -81,7 +106,7 @@ pub struct Account { balance: i64 }
 
 The macro generates:
 
-- `enum AccountEvent { ... }`
+- `enum AccountEvent { ... }`, for any of its events
 - `impl Aggregate for Account`
 - `impl From<E> for AccountEvent` per event
 - `impl event::Kind for AccountEvent`
@@ -116,6 +141,7 @@ impl Aggregate for Account {
     type Event = AccountEvent;
     type Id = String;
     type CreationEvent = AccountEvent;
+    type UpdateEvent = AccountEvent;
 
     fn from_first_event(event: &Self::CreationEvent) -> Self {
         let mut this = Self::default();
@@ -123,7 +149,7 @@ impl Aggregate for Account {
         this
     }
 
-    fn apply_event(&mut self, event: &Self::Event) {
+    fn apply_event(&mut self, event: &Self::UpdateEvent) {
         match event {
             AccountEvent::FundsDeposited(e) => Apply::apply(self, e),
             AccountEvent::FundsWithdrawn(e) => Apply::apply(self, e),
@@ -131,6 +157,8 @@ impl Aggregate for Account {
     }
 }
 ```
+
+With `create(...)`, there are two more enums, each with the events of one list: `AccountCreationEvent` and `AccountUpdateEvent`. These are what `handle_create` and `handle` return. You rarely need to name them, as `.into()` converts to whichever is needed. Projections use `AccountEvent`.
 
 ### `event::Decode` Implementation
 

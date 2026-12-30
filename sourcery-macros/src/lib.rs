@@ -72,6 +72,8 @@ struct AggregateArgs {
     ident: Ident,
     vis: syn::Visibility,
     id: TypePath,
+    /// Event types that can come later in a stream, handled by `Apply<E>`.
+    #[darling(default)]
     events: PathList,
     #[darling(default)]
     kind: Option<String>,
@@ -79,11 +81,10 @@ struct AggregateArgs {
     event_enum: Option<String>,
     #[darling(default)]
     derives: Option<PathList>,
-    /// Event types that act as creation events for this aggregate.
+    /// Event types that can start a stream, handled by `Create<E>`.
     ///
-    /// When specified, `fn create` dispatches to `Create<E>::create` for each
-    /// listed event type and panics for all others. When absent, falls back to
-    /// `Default::default()` + `apply` (requires `Self: Default`).
+    /// When absent, any event can, using `Default::default()` + `apply`
+    /// (requires `Self: Default`).
     #[darling(default)]
     create: PathList,
 }
@@ -144,11 +145,14 @@ where
 /// Derives the `Aggregate` trait for a struct.
 ///
 /// This macro generates:
-/// - An event enum containing all aggregate event types
+/// - `{Struct}Event`, an enum of all the aggregate's event types
+/// - With `create(...)`, also `{Struct}CreationEvent` and
+///   `{Struct}UpdateEvent`, for the events in each list
 /// - `event::Kind` trait implementation for runtime kind dispatch
 /// - `Decode` trait implementation for event deserialisation
 /// - `From<E>` implementations for each event type
-/// - `Aggregate` trait implementation that dispatches to `Apply<E>` for events
+/// - `Aggregate` trait implementation that dispatches to `Create<E>` and
+///   `Apply<E>`
 ///
 /// **Note:** Commands are handled via individual `Handle<C>` trait
 /// implementations. No command enum is generated - use
@@ -158,14 +162,21 @@ where
 ///
 /// ## Required
 /// - `id = Type` - Aggregate ID type
-/// - `events(Type1, Type2, ...)` - Event types
+///
+/// ## Events
+/// Each list says where in a stream an event can come. Between them, they must
+/// have every type that a stream contains.
+/// - `create(Type1, Type2, ...)` - Events that can come first, dispatched to
+///   `Create<E>`
+/// - `events(Type1, Type2, ...)` - Events that can come later, dispatched to
+///   `Apply<E>`
+///
+/// An event that can do both goes in both lists. If any event can come first,
+/// leave out `create(...)`: the aggregate starts from `Default` and applies it.
 ///
 /// ## Optional
 /// - `kind = "name"` - Aggregate type identifier (default: kebab-case struct
 ///   name)
-/// - `create(Type1, Type2, ...)` - Events that may start a stream, dispatched
-///   to `Create<E>`. Without it, new aggregates start from `Default` and apply
-///   the first event
 /// - `event_enum = "Name"` - Override generated event enum name (default:
 ///   `{Struct}Event`)
 /// - `derives(Trait1, Trait2, ...)` - Additional derives for the generated
@@ -175,9 +186,10 @@ where
 /// # Example
 ///
 /// ```ignore
-/// #[derive(Default, Aggregate)]
+/// #[derive(Aggregate)]
 /// #[aggregate(
 ///     id = String,
+///     create(AccountOpened),
 ///     events(FundsDeposited, FundsWithdrawn),
 ///     derives(Debug, PartialEq, Eq)
 /// )]
@@ -198,18 +210,21 @@ fn derive_aggregate_impl(input: &DeriveInput) -> TokenStream2 {
 }
 
 /// Generate an enum over `specs`, with everything needed to save and load it.
+///
+/// It has no variants if `specs` is empty.
 fn generate_event_enum(
     name: &Ident,
+    description: &str,
     struct_name: &Ident,
     vis: &syn::Visibility,
     derives: &TokenStream2,
-    specs: &[EventSpec<'_>],
+    specs: &[&EventSpec<'_>],
 ) -> TokenStream2 {
     let event_types: Vec<&Path> = specs.iter().map(|spec| spec.path).collect();
     let variant_names: Vec<&Ident> = specs.iter().map(|spec| &spec.variant).collect();
 
     quote! {
-        #[doc = concat!("Event type for the [`", stringify!(#struct_name), "`] aggregate.")]
+        #[doc = concat!(#description, " the [`", stringify!(#struct_name), "`] aggregate.")]
         #derives
         #vis enum #name {
             #(
@@ -220,7 +235,7 @@ fn generate_event_enum(
 
         impl ::sourcery::event::Kind for #name {
             fn kind(&self) -> &'static str {
-                match self {
+                match *self {
                     #(Self::#variant_names(_) => <#event_types as ::sourcery::DomainEvent>::KIND),*
                 }
             }
@@ -231,8 +246,8 @@ fn generate_event_enum(
             where
                 S: ::serde::Serializer,
             {
-                match self {
-                    #(Self::#variant_names(inner) => ::serde::Serialize::serialize(inner, serializer)),*
+                match *self {
+                    #(Self::#variant_names(ref inner) => ::serde::Serialize::serialize(inner, serializer)),*
                 }
             }
         }
@@ -248,7 +263,7 @@ fn generate_event_enum(
                     #(<#event_types as ::sourcery::DomainEvent>::KIND => Ok(Self::#variant_names(
                         store.decode_event(stored).map_err(::sourcery::event::DecodeError::Store)?
                     )),)*
-                    _ => Err(::sourcery::event::DecodeError::UnknownKind {
+                    _ => Err(::sourcery::event::DecodeError::UnexpectedKind {
                         kind: stored.kind.clone(),
                         expected: Self::KINDS,
                     }),
@@ -267,94 +282,118 @@ fn generate_event_enum(
 }
 
 /// Generate the aggregate derive implementation tokens.
-#[allow(clippy::too_many_lines)]
 fn generate_aggregate_impl(args: AggregateArgs, input: &DeriveInput) -> TokenStream2 {
-    let event_specs: Vec<EventSpec<'_>> = args.events.iter().map(EventSpec::new).collect();
+    let create_specs: Vec<EventSpec<'_>> = args.create.iter().map(EventSpec::new).collect();
+    let update_specs: Vec<EventSpec<'_>> = args.events.iter().map(EventSpec::new).collect();
+    // An event in both lists is one variant.
+    let event_specs: Vec<&EventSpec<'_>> = create_specs
+        .iter()
+        .chain(
+            update_specs
+                .iter()
+                .filter(|spec| !args.create.contains(spec.path)),
+        )
+        .collect();
 
     if event_specs.is_empty() {
-        return darling::Error::custom("events(...) must contain at least one event type")
-            .with_span(&input.ident)
-            .write_errors();
+        return darling::Error::custom(
+            "list at least one event type in events(...) or create(...)",
+        )
+        .with_span(&input.ident)
+        .write_errors();
     }
 
     let struct_name = &args.ident;
-    let struct_vis = &args.vis;
     let id_type = &args.id.0;
     let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
 
     let kind = default_kind(struct_name, args.kind);
 
-    let event_enum_name = args.event_enum.map_or_else(
+    let event_name = args.event_enum.map_or_else(
         || Ident::new(&format!("{struct_name}Event"), struct_name.span()),
         |name| Ident::new(&name, struct_name.span()),
     );
 
-    let variant_names: Vec<&Ident> = event_specs.iter().map(|spec| &spec.variant).collect();
-
     // Build derives list - always include Clone, add user-specified traits
     let user_derives = args.derives.unwrap_or_default();
     let derives = quote! { #[derive(Clone, #(#user_derives),*)] };
+    let event_enum = |name: &Ident, description: &str, specs: &[&EventSpec<'_>]| {
+        generate_event_enum(name, description, struct_name, &args.vis, &derives, specs)
+    };
 
-    let event_enum = generate_event_enum(
-        &event_enum_name,
-        struct_name,
-        struct_vis,
-        &derives,
-        &event_specs,
-    );
+    let all_events = event_enum(&event_name, "Any event of", &event_specs);
 
-    // Without `create(...)`, any event can start a stream.
-    let create_specs: Vec<EventSpec<'_>> = args.create.iter().map(EventSpec::new).collect();
-    let (creation_enum_name, creation_enum, create_body) = if create_specs.is_empty() {
+    // Without `create(...)`, any event can come at any point, so one type is
+    // enough.
+    let (creation_name, update_name, narrower_events, create_body) = if create_specs.is_empty() {
         let body = quote! {
             let mut this = <Self as ::core::default::Default>::default();
             <Self as ::sourcery::Aggregate>::apply_event(&mut this, event);
             this
         };
-        (event_enum_name.clone(), None, body)
+        (event_name.clone(), event_name.clone(), None, body)
     } else {
-        let name = Ident::new(&format!("{struct_name}CreationEvent"), struct_name.span());
-        let creation_enum =
-            generate_event_enum(&name, struct_name, struct_vis, &derives, &create_specs);
-        let types = create_specs.iter().map(|spec| spec.path);
-        let variants: Vec<&Ident> = create_specs.iter().map(|spec| &spec.variant).collect();
-        let creation_enum = quote! {
-            #creation_enum
+        let creation_name = Ident::new(&format!("{struct_name}CreationEvent"), struct_name.span());
+        let update_name = Ident::new(&format!("{struct_name}UpdateEvent"), struct_name.span());
+        let creation_specs: Vec<_> = create_specs.iter().collect();
+        let enums = [
+            (&creation_name, "The events that can create", creation_specs),
+            (
+                &update_name,
+                "The events that can update",
+                update_specs.iter().collect(),
+            ),
+        ]
+        .map(|(name, description, specs)| {
+            let narrower = event_enum(name, description, &specs);
+            let variants = specs.iter().map(|spec| &spec.variant);
+            quote! {
+                #narrower
 
-            impl From<#name> for #event_enum_name {
-                fn from(event: #name) -> Self {
-                    match event {
-                        #(#name::#variants(inner) => Self::#variants(inner)),*
+                impl From<#name> for #event_name {
+                    fn from(event: #name) -> Self {
+                        match event {
+                            #(#name::#variants(inner) => Self::#variants(inner)),*
+                        }
                     }
                 }
             }
-        };
+        });
+        let types = create_specs.iter().map(|spec| spec.path);
+        let variants = create_specs.iter().map(|spec| &spec.variant);
         let body = quote! {
             match event {
-                #(#name::#variants(e) => <Self as ::sourcery::Create<#types>>::create(e)),*
+                #(#creation_name::#variants(e) => <Self as ::sourcery::Create<#types>>::create(e)),*
             }
         };
-        (name, Some(creation_enum), body)
+        (
+            creation_name,
+            update_name,
+            Some(quote! { #(#enums)* }),
+            body,
+        )
     };
 
+    let update_variants = update_specs.iter().map(|spec| &spec.variant);
+
     quote! {
-        #event_enum
-        #creation_enum
+        #all_events
+        #narrower_events
 
         impl #impl_generics ::sourcery::Aggregate for #struct_name #ty_generics #where_clause {
             const KIND: &'static str = #kind;
-            type Event = #event_enum_name;
+            type Event = #event_name;
+            type CreationEvent = #creation_name;
+            type UpdateEvent = #update_name;
             type Id = #id_type;
-
-            type CreationEvent = #creation_enum_name;
 
             fn from_first_event(event: &Self::CreationEvent) -> Self {
                 #create_body
             }
 
-            fn apply_event(&mut self, event: &Self::Event) {
-                match event {
-                    #(#event_enum_name::#variant_names(e) => ::sourcery::Apply::apply(self, e)),*
+            fn apply_event(&mut self, event: &Self::UpdateEvent) {
+                match *event {
+                    #(#update_name::#update_variants(ref e) => ::sourcery::Apply::apply(self, e)),*
                 }
             }
         }
@@ -588,7 +627,45 @@ mod tests {
         let expanded = derive_aggregate_impl(&input);
         let compact = compact(&expanded);
 
-        assert!(compact.contains("events(...)mustcontainatleastoneeventtype"));
+        assert!(compact.contains("listatleastoneeventtypeinevents(...)orcreate(...)"));
+    }
+
+    #[test]
+    /// Confirms each list has its own enum, and that an event in both is one
+    /// variant of the combined one.
+    fn generate_aggregate_impl_separates_creation_and_update_events() {
+        let compact = compact(&derive_aggregate_impl(&parse_quote! {
+            #[aggregate(id = String, create(Listed, Restocked), events(Restocked, Sold))]
+            pub struct Item;
+        }));
+
+        assert!(compact.contains("typeCreationEvent=ItemCreationEvent;"));
+        assert!(compact.contains("typeUpdateEvent=ItemUpdateEvent;"));
+        for (name, events) in [
+            ("ItemEvent", &["Listed", "Restocked", "Sold"][..]),
+            ("ItemCreationEvent", &["Listed", "Restocked"]),
+            ("ItemUpdateEvent", &["Restocked", "Sold"]),
+        ] {
+            let body = compact.split(&format!("pubenum{name}{{")).nth(1).unwrap();
+            let body = body.split('}').next().unwrap();
+            for event in ["Listed", "Restocked", "Sold"] {
+                let variants = body.matches(&format!("{event}({event})")).count();
+                assert_eq!(variants, usize::from(events.contains(&event)), "{name}");
+            }
+        }
+    }
+
+    #[test]
+    /// Confirms one enum is enough without `create(...)`.
+    fn generate_aggregate_impl_without_create_uses_one_enum() {
+        let compact = compact(&derive_aggregate_impl(&parse_quote! {
+            #[aggregate(id = String, events(PointsEarned))]
+            pub struct Account;
+        }));
+
+        assert!(compact.contains("typeCreationEvent=AccountEvent;"));
+        assert!(compact.contains("typeUpdateEvent=AccountEvent;"));
+        assert_eq!(compact.matches("pubenum").count(), 1);
     }
 
     #[test]

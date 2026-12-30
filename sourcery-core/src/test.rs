@@ -258,7 +258,7 @@ impl<A: Aggregate> Framework<A> {
 
         let result = <A as HandleCreate<C>>::handle_create(command).map(|created| {
             std::iter::once(created.first.into())
-                .chain(created.rest)
+                .chain(created.rest.into_iter().map(Into::into))
                 .collect()
         });
         Outcome { result }
@@ -282,7 +282,9 @@ impl<A: Aggregate> Framework<A> {
              creation commands or seed with given()",
         );
 
-        let result = aggregate.handle(command);
+        let result = aggregate
+            .handle(command)
+            .map(|events| events.into_iter().map(Into::into).collect());
         Outcome { result }
     }
 
@@ -295,7 +297,7 @@ impl<A: Aggregate> Framework<A> {
     /// Panics if no aggregate exists. Start with [`given`](Self::given).
     #[must_use]
     #[track_caller]
-    pub fn and(mut self, events: Vec<A::Event>) -> Self {
+    pub fn and(mut self, events: Vec<A::UpdateEvent>) -> Self {
         let aggregate = self
             .aggregate
             .as_mut()
@@ -475,6 +477,7 @@ mod tests {
         type CreationEvent = CounterEvent;
         type Event = CounterEvent;
         type Id = String;
+        type UpdateEvent = CounterEvent;
 
         const KIND: &'static str = "counter";
 
@@ -504,7 +507,7 @@ mod tests {
     impl Handle<AddValue> for Counter {
         type Error = String;
 
-        fn handle(&self, command: &AddValue) -> Result<Vec<Self::Event>, Self::Error> {
+        fn handle(&self, command: &AddValue) -> Result<Vec<Self::UpdateEvent>, Self::Error> {
             if command.amount <= 0 {
                 return Err("amount must be positive".to_string());
             }
@@ -530,7 +533,7 @@ mod tests {
     impl Handle<SubtractValue> for Counter {
         type Error = String;
 
-        fn handle(&self, command: &SubtractValue) -> Result<Vec<Self::Event>, Self::Error> {
+        fn handle(&self, command: &SubtractValue) -> Result<Vec<Self::UpdateEvent>, Self::Error> {
             if command.amount <= 0 {
                 return Err("amount must be positive".to_string());
             }
@@ -603,7 +606,7 @@ mod tests {
     impl Handle<NoOp> for Counter {
         type Error = String;
 
-        fn handle(&self, _: &NoOp) -> Result<Vec<Self::Event>, Self::Error> {
+        fn handle(&self, _: &NoOp) -> Result<Vec<Self::UpdateEvent>, Self::Error> {
             Ok(vec![])
         }
     }
@@ -680,7 +683,7 @@ mod repository_test_ext_tests {
                         .decode_event(stored)
                         .map_err(crate::event::DecodeError::Store)?,
                 )),
-                _ => Err(crate::event::DecodeError::UnknownKind {
+                _ => Err(crate::event::DecodeError::UnexpectedKind {
                     kind: stored.kind.clone(),
                     expected: Self::KINDS,
                 }),
@@ -703,6 +706,7 @@ mod repository_test_ext_tests {
         type CreationEvent = ScoreEvent;
         type Event = ScoreEvent;
         type Id = String;
+        type UpdateEvent = ScoreEvent;
 
         const KIND: &'static str = "score";
 

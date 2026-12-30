@@ -24,7 +24,7 @@ use sourcery::{
 // =============================================================================
 
 #[derive(Default, Serialize, Deserialize, Aggregate)]
-#[aggregate(id = String, events(ProductRestocked, InventoryAdjusted), create(ProductRestocked))]
+#[aggregate(id = String, create(ProductRestocked), events(ProductRestocked, InventoryAdjusted))]
 struct Product {
     quantity: i64,
 }
@@ -43,6 +43,14 @@ struct InventoryAdjusted {
     delta: i64,
 }
 
+impl Create<ProductRestocked> for Product {
+    fn create(event: &ProductRestocked) -> Self {
+        Self {
+            quantity: event.quantity,
+        }
+    }
+}
+
 impl Apply<ProductRestocked> for Product {
     fn apply(&mut self, event: &ProductRestocked) {
         self.quantity += event.quantity;
@@ -55,16 +63,8 @@ impl Apply<InventoryAdjusted> for Product {
     }
 }
 
-impl Create<ProductRestocked> for Product {
-    fn create(event: &ProductRestocked) -> Self {
-        Self {
-            quantity: event.quantity,
-        }
-    }
-}
-
 #[derive(Default, Serialize, Deserialize, Aggregate)]
-#[aggregate(id = String, events(SaleCompleted), create(SaleCompleted))]
+#[aggregate(id = String, create(SaleCompleted))]
 struct Sale {
     quantity_sold: i64,
 }
@@ -77,12 +77,6 @@ struct SaleCompleted {
     quantity: i64,
 }
 
-impl Apply<SaleCompleted> for Sale {
-    fn apply(&mut self, event: &SaleCompleted) {
-        self.quantity_sold += event.quantity;
-    }
-}
-
 impl Create<SaleCompleted> for Sale {
     fn create(event: &SaleCompleted) -> Self {
         Self {
@@ -92,7 +86,7 @@ impl Create<SaleCompleted> for Sale {
 }
 
 #[derive(Default, Serialize, Deserialize, Aggregate)]
-#[aggregate(id = String, events(PromotionApplied), create(PromotionApplied))]
+#[aggregate(id = String, create(PromotionApplied))]
 struct Promotion {
     amount_cents: i64,
 }
@@ -103,12 +97,6 @@ struct PromotionApplied {
     promotion_id: String,
     product_sku: String,
     amount_cents: i64,
-}
-
-impl Apply<PromotionApplied> for Promotion {
-    fn apply(&mut self, event: &PromotionApplied) {
-        self.amount_cents += event.amount_cents;
-    }
 }
 
 impl Create<PromotionApplied> for Promotion {

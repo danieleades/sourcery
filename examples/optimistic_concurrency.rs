@@ -81,7 +81,7 @@ impl Apply<ItemRestocked> for InventoryItem {
 impl Handle<ReserveItem> for InventoryItem {
     type Error = InventoryError;
 
-    fn handle(&self, cmd: &ReserveItem) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, cmd: &ReserveItem) -> Result<Vec<Self::UpdateEvent>, Self::Error> {
         if cmd.quantity > self.available {
             return Err(InventoryError::InsufficientStock {
                 requested: cmd.quantity,
@@ -100,7 +100,7 @@ impl Handle<ReserveItem> for InventoryItem {
 impl Handle<RestockItem> for InventoryItem {
     type Error = !;
 
-    fn handle(&self, cmd: &RestockItem) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, cmd: &RestockItem) -> Result<Vec<Self::UpdateEvent>, Self::Error> {
         Ok(vec![
             ItemRestocked {
                 quantity: cmd.quantity,

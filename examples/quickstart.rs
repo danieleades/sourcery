@@ -45,11 +45,11 @@ pub struct NonPositiveDeposit {
     pub amount: i64,
 }
 
-#[derive(Default, Serialize, Deserialize, sourcery::Aggregate)]
+#[derive(sourcery::Aggregate)]
 #[aggregate(
     id = String,
-    events(AccountOpened, FundsDeposited),
     create(AccountOpened),
+    events(FundsDeposited),
     derives(Debug, PartialEq, Eq)
 )]
 pub struct Account {
@@ -64,28 +64,9 @@ impl Create<AccountOpened> for Account {
     }
 }
 
-impl Apply<AccountOpened> for Account {
-    fn apply(&mut self, event: &AccountOpened) {
-        self.balance = event.initial_balance;
-    }
-}
-
 impl Apply<FundsDeposited> for Account {
     fn apply(&mut self, event: &FundsDeposited) {
         self.balance += event.amount;
-    }
-}
-
-impl Handle<OpenAccount> for Account {
-    type Error = !;
-
-    fn handle(&self, cmd: &OpenAccount) -> Result<Vec<Self::Event>, Self::Error> {
-        Ok(vec![
-            AccountOpened {
-                initial_balance: cmd.initial_balance,
-            }
-            .into(),
-        ])
     }
 }
 
@@ -102,7 +83,7 @@ impl HandleCreate<OpenAccount> for Account {
 impl Handle<Deposit> for Account {
     type Error = NonPositiveDeposit;
 
-    fn handle(&self, cmd: &Deposit) -> Result<Vec<Self::Event>, NonPositiveDeposit> {
+    fn handle(&self, cmd: &Deposit) -> Result<Vec<Self::UpdateEvent>, NonPositiveDeposit> {
         if cmd.amount <= 0 {
             return Err(NonPositiveDeposit { amount: cmd.amount });
         }

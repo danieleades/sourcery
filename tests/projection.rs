@@ -6,8 +6,8 @@ use std::{collections::HashMap, time::Duration};
 
 use serde::{Deserialize, Serialize};
 use sourcery::{
-    Aggregate, Apply, ApplyProjection, Create, Created, DomainEvent, EventContext, Handle,
-    HandleCreate, Projection, Repository,
+    Aggregate, Apply, ApplyProjection, Created, DomainEvent, EventContext, Handle, HandleCreate,
+    Projection, Repository,
     event::{self, inmemory},
     projection, snapshot, subscription,
     test::RepositoryExt,
@@ -50,7 +50,6 @@ impl serde::Serialize for InvalidValueAdded {
 #[aggregate(
     id = String,
     events(ValueAdded),
-    create(ValueAdded),
     derives(Debug, PartialEq, Eq)
 )]
 struct Counter {
@@ -63,14 +62,6 @@ impl Apply<ValueAdded> for Counter {
     }
 }
 
-impl Create<ValueAdded> for Counter {
-    fn create(event: &ValueAdded) -> Self {
-        let mut this = Self::default();
-        <Self as Apply<ValueAdded>>::apply(&mut this, event);
-        this
-    }
-}
-
 struct AddValue {
     amount: i32,
 }
@@ -78,7 +69,7 @@ struct AddValue {
 impl Handle<AddValue> for Counter {
     type Error = String;
 
-    fn handle(&self, command: &AddValue) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, command: &AddValue) -> Result<Vec<Self::UpdateEvent>, Self::Error> {
         if command.amount <= 0 {
             return Err("amount must be positive".to_string());
         }
@@ -222,7 +213,6 @@ impl DomainEvent for ValueReset {
 #[aggregate(
     id = String,
     events(ValueAdded, ValueReset),
-    create(ValueAdded, ValueReset),
     derives(Debug, PartialEq, Eq)
 )]
 struct MultiEventCounter {
@@ -241,22 +231,6 @@ impl Apply<ValueReset> for MultiEventCounter {
     }
 }
 
-impl Create<ValueAdded> for MultiEventCounter {
-    fn create(event: &ValueAdded) -> Self {
-        Self {
-            value: event.amount,
-        }
-    }
-}
-
-impl Create<ValueReset> for MultiEventCounter {
-    fn create(event: &ValueReset) -> Self {
-        Self {
-            value: event.new_value,
-        }
-    }
-}
-
 struct ResetValue {
     new_value: i32,
 }
@@ -264,7 +238,7 @@ struct ResetValue {
 impl Handle<AddValue> for MultiEventCounter {
     type Error = String;
 
-    fn handle(&self, command: &AddValue) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, command: &AddValue) -> Result<Vec<Self::UpdateEvent>, Self::Error> {
         Ok(vec![
             ValueAdded {
                 amount: command.amount,
@@ -287,7 +261,7 @@ impl HandleCreate<AddValue> for MultiEventCounter {
 impl Handle<ResetValue> for MultiEventCounter {
     type Error = String;
 
-    fn handle(&self, command: &ResetValue) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, command: &ResetValue) -> Result<Vec<Self::UpdateEvent>, Self::Error> {
         Ok(vec![
             ValueReset {
                 new_value: command.new_value,
@@ -775,7 +749,7 @@ async fn events_for_reports_an_event_the_aggregate_does_not_list() {
         .await
         .unwrap_err();
     assert!(
-        matches!(&error, projection::Error::EventDecode(event::DecodeError::UnknownKind { kind, .. }) if kind == ValueDoubled::KIND),
+        matches!(&error, projection::Error::EventDecode(event::DecodeError::UnexpectedKind { kind, .. }) if kind == ValueDoubled::KIND),
         "{error}"
     );
 
@@ -818,7 +792,7 @@ async fn unlisted_event_stops_a_running_subscription() {
     assert_eq!(subscription.current().additions, 1);
     let error = subscription.stop().await.unwrap_err();
     assert!(
-        matches!(&error, subscription::Error::EventDecode(event::DecodeError::UnknownKind { kind, .. }) if kind == ValueDoubled::KIND),
+        matches!(&error, subscription::Error::EventDecode(event::DecodeError::UnexpectedKind { kind, .. }) if kind == ValueDoubled::KIND),
         "{error}"
     );
 }
