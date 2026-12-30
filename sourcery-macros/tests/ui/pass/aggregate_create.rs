@@ -24,7 +24,7 @@ event!(FundsDeposited, "funds-deposited");
 
 /// Nothing can come after the creation event.
 #[derive(Aggregate)]
-#[aggregate(id = String, create(AccountOpened))]
+#[aggregate(kind = "unchanging", id = String, create(AccountOpened))]
 pub struct Unchanging;
 
 impl Create<AccountOpened> for Unchanging {
@@ -36,6 +36,7 @@ impl Create<AccountOpened> for Unchanging {
 /// `FundsDeposited` can come first or later.
 #[derive(Debug, PartialEq, Aggregate)]
 #[aggregate(
+    kind = "account",
     id = String,
     create(AccountOpened, FundsDeposited),
     events(FundsDeposited, AccountClosed)

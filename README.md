@@ -33,7 +33,7 @@ use serde::{Deserialize, Serialize};
 pub struct FundsDeposited { pub amount_cents: i64 }
 
 #[derive(Debug, Default, sourcery::Aggregate)]
-#[aggregate(id = String, events(FundsDeposited))]
+#[aggregate(kind = "account", id = String, events(FundsDeposited))]
 pub struct Account { balance_cents: i64 }
 
 impl Apply<FundsDeposited> for Account {

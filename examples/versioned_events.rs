@@ -244,7 +244,7 @@ pub enum OrderError {
 }
 
 #[derive(Serialize, Deserialize, Aggregate)]
-#[aggregate(id = String, create(OrderPlaced), events(OrderShipped, OrderCancelled))]
+#[aggregate(kind = "order", id = String, create(OrderPlaced), events(OrderShipped, OrderCancelled))]
 pub struct Order {
     items: Vec<OrderItem>,
     customer_id: String,

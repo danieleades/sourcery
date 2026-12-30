@@ -37,6 +37,7 @@ impl sourcery::DomainEvent for ValueAdded {
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize, Aggregate)]
 #[aggregate(
+    kind = "counter",
     id = String,
     events(ValueAdded),
     derives(Debug, PartialEq, Eq)
@@ -152,6 +153,7 @@ impl DomainEvent for ProductRenamed {
 
 #[derive(Default, Clone, Serialize, Deserialize, Aggregate)]
 #[aggregate(
+    kind = "product",
     id = ProductId,
     create(ProductCreated),
     events(ProductRenamed),
@@ -234,6 +236,7 @@ impl DomainEvent for OrderLineAdded {
 
 #[derive(Default, Clone, Serialize, Deserialize, Aggregate)]
 #[aggregate(
+    kind = "order",
     id = OrderId,
     create(OrderPlaced),
     events(OrderLineAdded),
@@ -433,7 +436,7 @@ impl snapshot::Store<String> for TrackingSnapshotStore {
 /// A per-counter read model with snapshot support, used to exercise
 /// `load_projection_with_snapshot`.
 #[derive(Default, Serialize, Deserialize, Projection)]
-#[projection(aggregate = Counter)]
+#[projection(kind = "counter-total", aggregate = Counter)]
 struct CounterTotal {
     total: i32,
 }
@@ -647,7 +650,7 @@ async fn per_aggregate_ids_share_one_string_store() {
 /// `Filters::events_for::<Order>` with an `&OrderId`, the case the old
 /// `A: Aggregate<Id = S::Id>` bound made impossible.
 #[derive(Default, Projection)]
-#[projection(aggregate = Order)]
+#[projection(kind = "order-summary", aggregate = Order)]
 struct OrderSummary {
     lines: u32,
     quantity: u32,
@@ -1283,6 +1286,7 @@ async fn load_projection_with_snapshot_can_be_spawned() {
 
 #[derive(Aggregate)]
 #[aggregate(
+    kind = "listing",
     id = String,
     create(ProductCreated),
     events(ProductRenamed),
@@ -1383,7 +1387,7 @@ struct Restocked(u32);
 
 /// A restock can start this stream, or come later.
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize, Aggregate)]
-#[aggregate(id = String, create(Restocked), events(Restocked))]
+#[aggregate(kind = "stock", id = String, create(Restocked), events(Restocked))]
 struct Stock {
     quantity: u32,
     restocks: u32,

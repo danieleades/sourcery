@@ -23,7 +23,7 @@ impl DomainEvent for OrderPlaced {
 }
 
 #[derive(Default, Aggregate)]
-#[aggregate(id = String, events(Deposited))]
+#[aggregate(kind = "account", id = String, events(Deposited))]
 pub struct Account;
 
 impl Apply<Deposited> for Account {
@@ -31,7 +31,7 @@ impl Apply<Deposited> for Account {
 }
 
 #[derive(Default, Projection)]
-#[projection(aggregate = Account, events(OrderPlaced))]
+#[projection(kind = "balance", aggregate = Account, events(OrderPlaced))]
 pub struct Balance;
 
 impl ApplyProjection<OrderPlaced> for Balance {

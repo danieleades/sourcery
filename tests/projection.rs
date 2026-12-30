@@ -48,6 +48,7 @@ impl serde::Serialize for InvalidValueAdded {
 
 #[derive(Default, Clone, Serialize, Deserialize, Aggregate)]
 #[aggregate(
+    kind = "counter",
     id = String,
     events(ValueAdded),
     derives(Debug, PartialEq, Eq)
@@ -100,7 +101,7 @@ impl HandleCreate<AddValue> for Counter {
 // ============================================================================
 
 #[derive(Debug, Default, Projection)]
-#[projection(events(ValueAdded))]
+#[projection(kind = "totals-projection", events(ValueAdded))]
 struct TotalsProjection {
     totals: HashMap<String, i32>,
 }
@@ -120,7 +121,7 @@ impl ApplyProjection<ValueAdded> for TotalsProjection {
 // ============================================================================
 
 #[derive(Debug, Default, Projection)]
-#[projection(aggregate = Counter, events(ValueAdded))]
+#[projection(kind = "filtered-totals-projection", aggregate = Counter, events(ValueAdded))]
 struct FilteredTotalsProjection {
     totals: HashMap<String, i32>,
 }
@@ -211,6 +212,7 @@ impl DomainEvent for ValueReset {
 
 #[derive(Default, Clone, Serialize, Deserialize, Aggregate)]
 #[aggregate(
+    kind = "multi-event-counter",
     id = String,
     events(ValueAdded, ValueReset),
     derives(Debug, PartialEq, Eq)
@@ -318,7 +320,7 @@ impl ApplyProjection<MultiEventCounterEvent> for EnumProjection {
 
 /// Projection using `events_for()` to load from a specific aggregate instance
 #[derive(Clone, Debug, Default, Projection)]
-#[projection(aggregate = MultiEventCounter)]
+#[projection(kind = "events-for-projection", aggregate = MultiEventCounter)]
 struct EventsForProjection {
     additions: i32,
     resets: i32,
@@ -407,7 +409,7 @@ async fn events_for_loads_events_for_specific_aggregate_instance() {
 
 /// One instance per counter, with Serialize/Deserialize for snapshot support.
 #[derive(Debug, Default, Serialize, Deserialize, Projection)]
-#[projection(aggregate = Counter, events(ValueAdded))]
+#[projection(kind = "snapshot-projection", aggregate = Counter, events(ValueAdded))]
 struct SnapshotProjection {
     total: i32,
     event_count: u32,
@@ -428,7 +430,7 @@ impl ApplyProjection<ValueAdded> for SnapshotProjection {
 /// `String`-keyed [`SnapshotProjection`] to prove one repository can snapshot
 /// projections of differing instance-id types.
 #[derive(Debug, Default, Serialize, Deserialize, Projection)]
-#[projection(events(ValueAdded))]
+#[projection(kind = "global-total", events(ValueAdded))]
 struct GlobalTotal {
     sum: i32,
 }
@@ -584,7 +586,7 @@ impl DomainEvent for TicketOpened {
 }
 
 #[derive(Default, Aggregate)]
-#[aggregate(id = String, events(DoorOpened))]
+#[aggregate(kind = "door", id = String, events(DoorOpened))]
 struct Door;
 
 impl Apply<DoorOpened> for Door {
@@ -592,7 +594,7 @@ impl Apply<DoorOpened> for Door {
 }
 
 #[derive(Default, Aggregate)]
-#[aggregate(id = String, events(TicketOpened))]
+#[aggregate(kind = "ticket", id = String, events(TicketOpened))]
 struct Ticket;
 
 impl Apply<TicketOpened> for Ticket {

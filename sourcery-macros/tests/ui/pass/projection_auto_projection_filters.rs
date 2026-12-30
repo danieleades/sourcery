@@ -16,6 +16,7 @@ impl DomainEvent for FundsDeposited {
 
 #[derive(Default, Projection)]
 #[projection(
+    kind = "account-ledger",
     aggregate_id = String,
     metadata = (),
     events(FundsDeposited)

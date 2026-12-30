@@ -47,7 +47,7 @@ pub struct RestockItem {
 // =============================================================================
 
 #[derive(Default, Serialize, Deserialize, sourcery::Aggregate)]
-#[aggregate(id = String, events(ItemReserved, ItemRestocked), create(ItemRestocked))]
+#[aggregate(kind = "inventory-item", id = String, events(ItemReserved, ItemRestocked), create(ItemRestocked))]
 pub struct InventoryItem {
     available: u32,
 }

@@ -18,7 +18,7 @@ impl FundsDeposited {
 }
 
 #[derive(Aggregate)]
-#[aggregate(events(FundsDeposited))]
+#[aggregate(kind = "account", events(FundsDeposited))]
 pub struct Account {}
 
 impl Apply<FundsDeposited> for Account {

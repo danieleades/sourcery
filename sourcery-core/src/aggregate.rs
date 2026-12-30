@@ -20,7 +20,9 @@
 pub trait Aggregate {
     /// Aggregate type identifier used by the event store.
     ///
-    /// This is combined with the aggregate ID to create stream identifiers.
+    /// This is combined with the aggregate ID to create stream identifiers. So
+    /// it must never change, or the existing streams can't be found any more.
+    ///
     /// Use lowercase, kebab-case for consistency: `"product"`,
     /// `"user-account"`, etc.
     const KIND: &'static str;

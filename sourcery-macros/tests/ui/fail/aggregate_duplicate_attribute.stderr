@@ -1,5 +1,5 @@
 error: Duplicate field `id`
-  --> tests/ui/fail/aggregate_duplicate_attribute.rs:21:26
+  --> tests/ui/fail/aggregate_duplicate_attribute.rs:21:44
    |
-21 | #[aggregate(id = String, id = u64, events(FundsDeposited))]
-   |                          ^^
+21 | #[aggregate(kind = "account", id = String, id = u64, events(FundsDeposited))]
+   |                                            ^^

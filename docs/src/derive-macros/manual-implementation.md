@@ -29,7 +29,7 @@ impl DomainEvent for FundsWithdrawn {
 }
 
 #[derive(Debug, Default, Serialize, Deserialize, Aggregate)]
-#[aggregate(id = String, events(FundsDeposited, FundsWithdrawn))]
+#[aggregate(kind = "account", id = String, events(FundsDeposited, FundsWithdrawn))]
 pub struct Account {
     balance: i64,
 }

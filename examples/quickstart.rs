@@ -47,6 +47,7 @@ pub struct NonPositiveDeposit {
 
 #[derive(sourcery::Aggregate)]
 #[aggregate(
+    kind = "account",
     id = String,
     create(AccountOpened),
     events(FundsDeposited),
@@ -94,7 +95,7 @@ impl Handle<Deposit> for Account {
 
 // ANCHOR: projection
 #[derive(Debug, Default, sourcery::Projection)]
-#[projection(events(FundsDeposited))]
+#[projection(kind = "total-deposits", events(FundsDeposited))]
 pub struct TotalDeposits {
     pub total: i64,
 }

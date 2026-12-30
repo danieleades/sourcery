@@ -34,6 +34,7 @@ impl DomainEvent for ItemAdded {
 
 #[derive(Default, Clone, Serialize, Deserialize, Aggregate)]
 #[aggregate(
+    kind = "inventory",
     id = String,
     events(ItemAdded),
     derives(Debug, PartialEq, Eq)

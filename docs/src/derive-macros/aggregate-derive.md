@@ -9,6 +9,7 @@ use sourcery::Aggregate;
 
 #[derive(Debug, Aggregate)]
 #[aggregate(
+    kind = "account",
     id = String,
     create(AccountOpened),
     events(FundsDeposited, FundsWithdrawn)
@@ -29,12 +30,14 @@ Then add:
 
 | Attribute | Required | Description |
 |-----------|----------|-------------|
+| `kind = "name"` | Yes | The name that its streams are saved under |
 | `id = Type` | Yes | Aggregate identifier type |
 | `create(E1, E2, ...)` | No | Events that can come first, handled by `Create<E>` (default: any event, using `Default` plus `Apply`) |
 | `events(E1, E2, ...)` | Unless nothing can follow `create(...)` | Events that can come later, handled by `Apply<E>` |
-| `kind = "name"` | No | Aggregate type identifier (default: kebab-case struct name) |
 | `event_enum = "Name"` | No | Generated enum name (default: `{Struct}Event`) |
 | `derives(T1, T2, ...)` | No | Additional derives for generated event enum (always includes `Clone`) |
+
+Never change an aggregate's `kind`: under a new name, its existing streams can't be found. That is why it doesn't default to the struct's name, which you can rename freely.
 
 Between them, `create(...)` and `events(...)` must list every event type that its streams contain, including [ones no longer produced](../advanced/event-versioning.md#removing-an-event).
 
@@ -52,7 +55,7 @@ If *any* event can come first, you don't need to distinguish them. Leave out `cr
 
 ```rust,ignore
 #[derive(Default, Aggregate)]
-#[aggregate(id = String, events(PageViewed, LinkClicked))]
+#[aggregate(kind = "visitor-activity", id = String, events(PageViewed, LinkClicked))]
 pub struct VisitorActivity { views: u64, clicks: u64 }
 ```
 
@@ -75,6 +78,7 @@ pub struct Account { /* ... */ }
 ```rust,ignore
 #[derive(Default, Aggregate)]
 #[aggregate(
+    kind = "account",
     event_enum = "BankEvent",
     id = String,
     events(FundsDeposited)
@@ -87,6 +91,7 @@ pub struct Account { /* ... */ }
 ```rust,ignore
 #[derive(Default, Aggregate)]
 #[aggregate(
+    kind = "account",
     id = String,
     events(FundsDeposited),
     derives(Debug, PartialEq)
@@ -100,7 +105,7 @@ Given:
 
 ```rust,ignore
 #[derive(Default, Aggregate)]
-#[aggregate(id = String, events(FundsDeposited, FundsWithdrawn))]
+#[aggregate(kind = "account", id = String, events(FundsDeposited, FundsWithdrawn))]
 pub struct Account { balance: i64 }
 ```
 

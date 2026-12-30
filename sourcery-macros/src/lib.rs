@@ -4,7 +4,7 @@
 #![allow(clippy::needless_continue)]
 
 use darling::{FromDeriveInput, FromMeta, util::PathList};
-use heck::{ToKebabCase, ToUpperCamelCase};
+use heck::ToUpperCamelCase;
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::{ToTokens, quote, quote_spanned};
@@ -34,11 +34,6 @@ fn parse_name_value_type(item: &syn::Meta) -> darling::Result<syn::Type> {
         return Err(error());
     };
     syn::parse2(nv.value.to_token_stream()).map_err(|_| error())
-}
-
-/// Returns the kind override or the default kebab-case name from the ident.
-fn default_kind(ident: &Ident, kind: Option<String>) -> String {
-    kind.unwrap_or_else(|| ident.to_string().to_kebab_case())
 }
 
 /// Wrapper for `syn::Path` that parses from `key = Type` syntax.
@@ -71,12 +66,11 @@ impl FromMeta for TypeExpr {
 struct AggregateArgs {
     ident: Ident,
     vis: syn::Visibility,
+    kind: String,
     id: TypePath,
     /// Event types that can come later in a stream, handled by `Apply<E>`.
     #[darling(default)]
     events: PathList,
-    #[darling(default)]
-    kind: Option<String>,
     #[darling(default)]
     event_enum: Option<String>,
     #[darling(default)]
@@ -94,8 +88,7 @@ struct AggregateArgs {
 #[darling(attributes(projection), supports(struct_any))]
 struct ProjectionArgs {
     ident: Ident,
-    #[darling(default)]
-    kind: Option<String>,
+    kind: String,
     #[darling(default)]
     aggregate_id: Option<TypeExpr>,
     #[darling(default)]
@@ -161,6 +154,8 @@ where
 /// # Attributes
 ///
 /// ## Required
+/// - `kind = "name"` - Aggregate type identifier. Its streams are saved under
+///   this name, so it must never change, whereas a struct may be renamed
 /// - `id = Type` - Aggregate ID type
 ///
 /// ## Events
@@ -175,8 +170,6 @@ where
 /// leave out `create(...)`: the aggregate starts from `Default` and applies it.
 ///
 /// ## Optional
-/// - `kind = "name"` - Aggregate type identifier (default: kebab-case struct
-///   name)
 /// - `event_enum = "Name"` - Override generated event enum name (default:
 ///   `{Struct}Event`)
 /// - `derives(Trait1, Trait2, ...)` - Additional derives for the generated
@@ -188,6 +181,7 @@ where
 /// ```ignore
 /// #[derive(Aggregate)]
 /// #[aggregate(
+///     kind = "account",
 ///     id = String,
 ///     create(AccountOpened),
 ///     events(FundsDeposited, FundsWithdrawn),
@@ -307,7 +301,7 @@ fn generate_aggregate_impl(args: AggregateArgs, input: &DeriveInput) -> TokenStr
     let id_type = &args.id.0;
     let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
 
-    let kind = default_kind(struct_name, args.kind);
+    let kind = args.kind;
 
     let event_name = args.event_enum.map_or_else(
         || Ident::new(&format!("{struct_name}Event"), struct_name.span()),
@@ -414,9 +408,11 @@ fn generate_aggregate_impl(args: AggregateArgs, input: &DeriveInput) -> TokenStr
 ///
 /// # Attributes
 ///
+/// ## Required
+/// - `kind = "name"` - Projection type identifier. Its snapshots are saved
+///   under this name, so no other projection may use it
+///
 /// ## Optional
-/// - `kind = "name"` - Projection type identifier (default: kebab-case struct
-///   name)
 /// - `events(Event1, Event2, ...)` - Subscribe to these event types.
 /// - `aggregate = Type` - Only read events from the aggregate whose ID is the
 ///   instance ID. Without `events(...)`, reads all of its events through
@@ -429,7 +425,7 @@ fn generate_aggregate_impl(args: AggregateArgs, input: &DeriveInput) -> TokenStr
 ///
 /// ```ignore
 /// #[derive(Default, Projection)]
-/// #[projection(events(FundsDeposited))]
+/// #[projection(kind = "account-ledger", events(FundsDeposited))]
 /// pub struct AccountLedger {
 ///     total: i64,
 /// }
@@ -450,7 +446,7 @@ fn derive_projection_impl(input: &DeriveInput) -> TokenStream2 {
 fn generate_projection_impl(args: ProjectionArgs, input: &DeriveInput) -> TokenStream2 {
     let struct_name = &args.ident;
     let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
-    let kind = default_kind(struct_name, args.kind);
+    let kind = args.kind;
 
     let aggregate_id_ty = args
         .aggregate_id
@@ -577,10 +573,10 @@ mod tests {
     }
 
     #[test]
-    /// Confirms default kind and event enum names are generated.
-    fn generate_aggregate_impl_uses_default_kind_and_event_enum() {
+    /// Confirms the kind and the default event enum name are generated.
+    fn generate_aggregate_impl_uses_kind_and_default_event_enum() {
         let input: DeriveInput = parse_quote! {
-            #[aggregate(id = String, events(FundsDeposited))]
+            #[aggregate(kind = "account", id = String, events(FundsDeposited))]
             pub struct Account {
                 balance: i64,
             }
@@ -595,8 +591,8 @@ mod tests {
     }
 
     #[test]
-    /// Confirms explicit kind and enum overrides are honored.
-    fn generate_aggregate_impl_respects_kind_and_event_enum_overrides() {
+    /// Confirms the enum override is honored.
+    fn generate_aggregate_impl_respects_event_enum_override() {
         let input: DeriveInput = parse_quote! {
             #[aggregate(
                 id = String,
@@ -620,7 +616,7 @@ mod tests {
     /// Ensures empty event lists yield a compile-time error.
     fn generate_aggregate_impl_emits_error_on_empty_events_list() {
         let input: DeriveInput = parse_quote! {
-            #[aggregate(id = String, events())]
+            #[aggregate(kind = "account", id = String, events())]
             pub struct Account;
         };
 
@@ -635,7 +631,7 @@ mod tests {
     /// variant of the combined one.
     fn generate_aggregate_impl_separates_creation_and_update_events() {
         let compact = compact(&derive_aggregate_impl(&parse_quote! {
-            #[aggregate(id = String, create(Listed, Restocked), events(Restocked, Sold))]
+            #[aggregate(kind = "item", id = String, create(Listed, Restocked), events(Restocked, Sold))]
             pub struct Item;
         }));
 
@@ -659,7 +655,7 @@ mod tests {
     /// Confirms one enum is enough without `create(...)`.
     fn generate_aggregate_impl_without_create_uses_one_enum() {
         let compact = compact(&derive_aggregate_impl(&parse_quote! {
-            #[aggregate(id = String, events(PointsEarned))]
+            #[aggregate(kind = "account", id = String, events(PointsEarned))]
             pub struct Account;
         }));
 
@@ -669,10 +665,10 @@ mod tests {
     }
 
     #[test]
-    /// Confirms default kind and associated types for projections with no
-    /// attributes.
-    fn generate_projection_impl_uses_default_kind() {
+    /// Confirms the default associated types.
+    fn generate_projection_impl_uses_default_types() {
         let input: DeriveInput = parse_quote! {
+            #[projection(kind = "account-ledger")]
             pub struct AccountLedger;
         };
 
@@ -687,25 +683,11 @@ mod tests {
     }
 
     #[test]
-    /// Confirms projection kind override is honored.
-    fn generate_projection_impl_respects_kind_override() {
-        let input: DeriveInput = parse_quote! {
-            #[projection(kind = "custom-ledger")]
-            pub struct AccountLedger;
-        };
-
-        let expanded = derive_projection_impl(&input);
-        let compact = compact(&expanded);
-
-        assert!(compact.contains("constKIND:&'staticstr=\"custom-ledger\""));
-    }
-
-    #[test]
     /// Confirms events(...) generates a complete `Projection` impl with
     /// filters.
     fn generate_projection_impl_with_events_generates_projection_filters() {
         let input: DeriveInput = parse_quote! {
-            #[projection(events(FundsDeposited, FundsWithdrawn))]
+            #[projection(kind = "account-ledger", events(FundsDeposited, FundsWithdrawn))]
             pub struct AccountLedger;
         };
 
@@ -725,6 +707,7 @@ mod tests {
     fn generate_projection_impl_respects_projection_filter_type_overrides() {
         let input: DeriveInput = parse_quote! {
             #[projection(
+                kind = "account-ledger",
                 aggregate_id = uuid::Uuid,
                 metadata = EventMetadata,
                 events(FundsDeposited)
@@ -743,7 +726,7 @@ mod tests {
     /// Confirms `aggregate = ...` filters listed events by instance.
     fn generate_projection_impl_with_aggregate_scopes_listed_events() {
         let compact = compact(&derive_projection_impl(&parse_quote! {
-            #[projection(aggregate = Account, events(FundsDeposited))]
+            #[projection(kind = "balance", aggregate = Account, events(FundsDeposited))]
             pub struct Balance;
         }));
 
@@ -755,7 +738,7 @@ mod tests {
     /// Confirms `aggregate = ...` alone reads all of the aggregate's events.
     fn generate_projection_impl_with_only_aggregate_reads_all_its_events() {
         let compact = compact(&derive_projection_impl(&parse_quote! {
-            #[projection(aggregate = Account)]
+            #[projection(kind = "balance", aggregate = Account)]
             pub struct Balance;
         }));
 

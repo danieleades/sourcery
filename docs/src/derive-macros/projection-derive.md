@@ -2,8 +2,8 @@
 
 `#[derive(Projection)]` generates a complete `Projection` implementation.
 
-For common cases, `#[projection(events(...))]` also generates
-`Projection::filters()` automatically.
+For common cases, `events(...)` also generates `Projection::filters()`
+automatically.
 
 ## Basic Usage
 
@@ -11,7 +11,7 @@ For common cases, `#[projection(events(...))]` also generates
 use sourcery::{ApplyProjection, EventContext};
 
 #[derive(Debug, Default, sourcery::Projection)]
-#[projection(events(FundsDeposited, FundsWithdrawn))]
+#[projection(kind = "account-summary", events(FundsDeposited, FundsWithdrawn))]
 pub struct AccountSummary {
     totals: HashMap<String, i64>,
 }
@@ -43,7 +43,7 @@ That is the recommended default path.
 
 | Attribute | Default | Description |
 |-----------|---------|-------------|
-| `kind = "name"` | kebab-case struct name | Identifies the projection's snapshots. Change it when you [change how events are applied](../advanced/snapshots.md#changing-a-projection) |
+| `kind = "name"` | Required | Identifies the projection's snapshots, so each projection needs its own. Change it when you [change how events are applied](../advanced/snapshots.md#changing-a-projection) |
 | `events(E1, E2, ...)` | none | Auto-generate `Projection::filters()` with `.event::<E>()` calls |
 | `aggregate = Type` | none | One instance per aggregate, reading only that aggregate's events |
 | `aggregate_id = Type` | `String` | Sets `Projection::AggregateId` |
@@ -84,7 +84,7 @@ By default, a projection has a single instance that reads every event of the lis
 
 ```rust,ignore
 #[derive(Debug, Default, sourcery::Projection)]
-#[projection(aggregate = Account, events(FundsDeposited, FundsWithdrawn))]
+#[projection(kind = "account-balance", aggregate = Account, events(FundsDeposited, FundsWithdrawn))]
 pub struct AccountBalance {
     balance: i64,
 }

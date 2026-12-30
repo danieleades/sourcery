@@ -18,7 +18,7 @@ impl FundsDeposited {
 }
 
 #[derive(Aggregate)]
-#[aggregate(id = String, events(FundsDeposited))]
+#[aggregate(kind = "account", id = String, events(FundsDeposited))]
 pub enum Account {
     Active,
     Closed,

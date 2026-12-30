@@ -7,14 +7,14 @@ Projections are read models built by replaying events. They are designed for que
 For most projections, keep to this shape:
 
 1. `#[derive(Projection)]`
-2. `#[projection(events(...))]`
+2. `#[projection(kind = "...", events(...))]`
 3. `impl ApplyProjection<E>` for each event
 
 ```rust,ignore
 use sourcery::{ApplyProjection, EventContext};
 
 #[derive(Debug, Default, sourcery::Projection)]
-#[projection(events(FundsDeposited, FundsWithdrawn))]
+#[projection(kind = "account-summary", events(FundsDeposited, FundsWithdrawn))]
 pub struct AccountSummary {
     pub accounts: HashMap<String, i64>,
 }
@@ -40,7 +40,7 @@ impl ApplyProjection<FundsWithdrawn> for AccountSummary {
 }
 ```
 
-`#[projection(events(...))]` auto-generates `Projection::filters()` for the common case.
+Listing `events(...)` auto-generates `Projection::filters()` for the common case.
 
 ## Loading Projections
 
@@ -119,7 +119,7 @@ Use `metadata = ...` in the derive attribute for the common case:
 
 ```rust,ignore
 #[derive(Debug, Default, sourcery::Projection)]
-#[projection(metadata = EventMetadata, events(FundsDeposited))]
+#[projection(kind = "audit-log", metadata = EventMetadata, events(FundsDeposited))]
 struct AuditLog {
     entries: Vec<AuditEntry>,
 }

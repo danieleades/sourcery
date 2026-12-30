@@ -15,6 +15,7 @@ For most aggregates:
 ```rust,ignore
 #[derive(sourcery::Aggregate)]
 #[aggregate(
+    kind = "account",
     id = String,
     create(AccountOpened),
     events(FundsDeposited, FundsWithdrawn)
