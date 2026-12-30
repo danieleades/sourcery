@@ -12,7 +12,7 @@
 //! ```
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::HashMap,
     sync::{Arc, RwLock},
 };
 
@@ -25,15 +25,15 @@ use crate::{
     subscription::{self, Checkpointed, Delivery},
 };
 
-/// Event stream stored in memory with fixed position and data types.
-type InMemoryStream<Id, M> = Vec<event::Envelope<Id, u64, serde_json::Value, M>>;
+/// An event as this store keeps it.
+type StoredEvent<Id, M> = event::Envelope<Id, u64, serde_json::Value, M>;
 
 /// Capacity of the commit-notification broadcast channel. A subscriber that
 /// lags this far behind misses notifications but recovers on the next one,
 /// since each notification triggers a full re-drain past its cursor.
 const NOTIFY_CHANNEL_CAPACITY: usize = 1024;
 
-/// In-memory event store that keeps streams in a hash map.
+/// In-memory event store that keeps all events in one list.
 ///
 /// Uses a global sequence counter (`Position = u64`) to maintain chronological
 /// ordering across streams, enabling cross-aggregate projections that need to
@@ -51,14 +51,29 @@ pub struct Store<Id, M> {
 
 /// Shared mutable state of the in-memory store, protected by an `RwLock`.
 struct Inner<Id, M> {
-    /// All event streams, keyed by (`aggregate_kind`, `aggregate_id`).
-    streams: HashMap<StreamKey<Id>, InMemoryStream<Id, M>>,
-    /// Monotonically increasing counter used to assign globally ordered
-    /// positions to every committed event.
-    next_position: u64,
+    /// The events of every stream, ordered by position.
+    events: Vec<StoredEvent<Id, M>>,
+    /// The position of the last event in each stream.
+    versions: HashMap<StreamKey<Id>, u64>,
     /// Broadcasts the position of newly committed events. Subscribers use this
     /// to detect live writes without polling.
     notify_tx: broadcast::Sender<u64>,
+}
+
+impl<Id, M> Inner<Id, M> {
+    /// The position of the last event in the store.
+    fn latest(&self) -> Option<u64> {
+        self.events.last().map(|event| event.position)
+    }
+
+    /// The events after `position`, or all of them if it is `None`. This finds
+    /// the first one without looking at everything before it.
+    fn events_after(&self, position: Option<u64>) -> &[StoredEvent<Id, M>] {
+        let start = self
+            .events
+            .partition_point(|event| Some(event.position) <= position);
+        &self.events[start..]
+    }
 }
 
 impl<Id, M> Store<Id, M> {
@@ -70,8 +85,8 @@ impl<Id, M> Store<Id, M> {
         let (notify_tx, _) = broadcast::channel(NOTIFY_CHANNEL_CAPACITY);
         Self {
             inner: Arc::new(RwLock::new(Inner {
-                streams: HashMap::new(),
-                next_position: 0,
+                events: Vec::new(),
+                versions: HashMap::new(),
                 notify_tx,
             })),
         }
@@ -127,10 +142,7 @@ where
         let stream_key = StreamKey::new(aggregate_kind, aggregate_id.clone());
         let version = {
             let inner = self.inner.read().expect("in-memory store lock poisoned");
-            inner
-                .streams
-                .get(&stream_key)
-                .and_then(|s| s.last().map(|e| e.position))
+            inner.versions.get(&stream_key).copied()
         };
         tracing::trace!(?version, "retrieved stream version");
         std::future::ready(Ok(version))
@@ -195,10 +207,7 @@ where
             let mut inner = self.inner.write().expect("in-memory store lock poisoned");
             let stream_key = StreamKey::new(aggregate_kind, aggregate_id.clone());
 
-            let current = inner
-                .streams
-                .get(&stream_key)
-                .and_then(|s| s.last().map(|e| e.position));
+            let current = inner.versions.get(&stream_key).copied();
 
             if current != expected_version {
                 tracing::debug!(?expected_version, ?current, "version mismatch");
@@ -233,10 +242,10 @@ where
     ) -> impl Stream<Item = Result<event::Of<Self>, Self::Error>> + Send {
         // Copied up front, so that the lock isn't held while the caller works
         // through the events. The whole history is in memory anyway.
-        let events = load_matching_events(
-            &self.inner.read().expect("in-memory store lock poisoned"),
-            filters,
-        );
+        let events: Vec<_> = {
+            let inner = self.inner.read().expect("in-memory store lock poisoned");
+            matching(&inner.events, filters).cloned().collect()
+        };
 
         tracing::debug!(events_loaded = events.len(), "loaded events from store");
         tokio_stream::iter(events.into_iter().map(Ok))
@@ -267,32 +276,25 @@ where
         };
 
         async_stream::stream! {
-            // Snapshot the matching events and the global frontier together
-            // under one lock, so the frontier provably covers every matching
-            // event in the batch (positions are gap-free under the write lock).
-            let drain = || {
-                let guard = inner.read().expect("in-memory store lock poisoned");
-                let events = load_matching_events(&guard, &filters);
-                // Highest committed position; `None` while the store is empty.
-                let frontier = guard.next_position.checked_sub(1);
-                drop(guard);
-                (events, frontier)
-            };
-
             let mut last_position = from;
 
-            // First pass is catch-up (drains immediately); each later pass is
-            // live, woken by a commit notification. Dedup by `last_position`
-            // makes the two phases identical, so they share one loop body.
+            // The first pass catches up, and each later one is woken by a
+            // commit. They work the same way.
             loop {
-                let (events, frontier) = drain();
+                // Read under one lock, so the frontier covers every matching
+                // event in the batch.
+                let (events, frontier) = {
+                    let guard = inner.read().expect("in-memory store lock poisoned");
+                    let events: Vec<_> = matching(guard.events_after(last_position), &filters)
+                        .cloned()
+                        .collect();
+                    (events, guard.latest())
+                };
+                // The next pass starts after everything this one looked at,
+                // whether it matched or not.
+                last_position = last_position.max(frontier);
+
                 for event in events {
-                    if let Some(ref lp) = last_position
-                        && event.position <= *lp
-                    {
-                        continue;
-                    }
-                    last_position = Some(event.position);
                     let checkpoint = event.position;
                     yield Ok(Delivery::Event(Checkpointed { checkpoint, event }));
                 }
@@ -301,8 +303,8 @@ where
                 }
 
                 // Wait for the next commit, then loop to re-drain. A lagged
-                // receiver still triggers a drain (dedup absorbs any overlap);
-                // a closed channel ends the stream.
+                // receiver still triggers a drain; a closed channel ends the
+                // stream.
                 if rx.recv().await == Err(broadcast::error::RecvError::Closed) {
                     break;
                 }
@@ -324,32 +326,26 @@ where
         after: Option<&Self::Checkpoint>,
         up_to: Option<&Self::Checkpoint>,
     ) -> impl Stream<Item = Result<event::Of<Self>, Self::Error>> + Send {
-        let events = load_matching_events(
-            &self.inner.read().expect("in-memory store lock poisoned"),
-            filters,
-        );
-        let in_range = move |position| {
-            after.is_none_or(|after| position > *after)
-                && up_to.is_none_or(|up_to| position <= *up_to)
+        let events: Vec<_> = {
+            let inner = self.inner.read().expect("in-memory store lock poisoned");
+            let in_range =
+                |event: &&StoredEvent<Id, M>| up_to.is_none_or(|up_to| event.position <= *up_to);
+            matching(inner.events_after(after.copied()), filters)
+                .take_while(in_range)
+                .cloned()
+                .collect()
         };
-        tokio_stream::iter(
-            events
-                .into_iter()
-                .filter(move |event| in_range(event.position))
-                .map(Ok),
-        )
+        tokio_stream::iter(events.into_iter().map(Ok))
     }
 
     fn latest_matching_checkpoint(
         &self,
         filters: &[event::Filter<Self::Id, Self::Position>],
     ) -> impl Future<Output = Result<Option<Self::Checkpoint>, Self::Error>> + Send {
-        // `load_matching_events` returns events sorted by position, so the last
-        // one carries the highest currently-committed position.
         let latest = {
             let guard = self.inner.read().expect("in-memory store lock poisoned");
-            load_matching_events(&guard, filters)
-                .last()
+            matching(&guard.events, filters)
+                .next_back()
                 .map(|event| event.position)
         };
         std::future::ready(Ok(latest))
@@ -358,12 +354,11 @@ where
     fn latest_checkpoint(
         &self,
     ) -> impl Future<Output = Result<Option<Self::Checkpoint>, Self::Error>> + Send {
-        // Positions are gap-free; the highest committed one is the global
-        // cursor.
-        let latest = {
-            let guard = self.inner.read().expect("in-memory store lock poisoned");
-            guard.next_position.checked_sub(1)
-        };
+        let latest = self
+            .inner
+            .read()
+            .expect("in-memory store lock poisoned")
+            .latest();
         std::future::ready(Ok(latest))
     }
 }
@@ -399,15 +394,12 @@ where
     Id: Clone + Eq + std::hash::Hash,
     M: Clone,
 {
-    let stream_key = StreamKey::new(aggregate_kind, aggregate_id.clone());
-    let mut last_position = 0;
-    let mut stored = Vec::with_capacity(staged.len());
+    let first_position = inner.latest().map_or(0, |latest| latest + 1);
+    let mut last_position = first_position;
 
-    for (kind, data) in staged {
-        let position = inner.next_position;
-        inner.next_position += 1;
+    for (position, (kind, data)) in (first_position..).zip(staged) {
         last_position = position;
-        stored.push(event::Envelope {
+        inner.events.push(event::Envelope {
             id: Uuid::new_v4(),
             aggregate_kind: aggregate_kind.to_string(),
             aggregate_id: aggregate_id.clone(),
@@ -418,39 +410,24 @@ where
         });
     }
 
-    inner.streams.entry(stream_key).or_default().extend(stored);
+    let stream_key = StreamKey::new(aggregate_kind, aggregate_id.clone());
+    inner.versions.insert(stream_key, last_position);
     let notify_tx = inner.notify_tx.clone();
     (last_position, notify_tx)
 }
 
-/// Load all events matching the given filters, sorted by position.
-fn load_matching_events<Id, M>(
-    inner: &Inner<Id, M>,
-    filters: &[event::Filter<Id, u64>],
-) -> Vec<event::Envelope<Id, u64, serde_json::Value, M>>
+/// The events that satisfy *any* of the filters, each of them once. This is the
+/// same as the `UNION` in the Postgres store.
+fn matching<'a, Id, M>(
+    events: &'a [StoredEvent<Id, M>],
+    filters: &'a [event::Filter<Id, u64>],
+) -> impl DoubleEndedIterator<Item = &'a StoredEvent<Id, M>>
 where
-    Id: Clone + Eq + std::hash::Hash,
-    M: Clone,
+    Id: Eq,
 {
-    // An event is included when it satisfies *any* filter — the set-union
-    // semantics of the Postgres store's `UNION`. Keying by the globally unique
-    // position deduplicates events matched by several overlapping filters (e.g.
-    // a global `events()` filter and an aggregate-scoped `events_for()` filter
-    // on the same kind), and yields the result already sorted by position.
-    let mut matched: BTreeMap<u64, event::Envelope<Id, u64, serde_json::Value, M>> =
-        BTreeMap::new();
-
-    for stream in inner.streams.values() {
-        for event in stream {
-            if !matched.contains_key(&event.position)
-                && filters.iter().any(|filter| filter_matches(filter, event))
-            {
-                matched.insert(event.position, event.clone());
-            }
-        }
-    }
-
-    matched.into_values().collect()
+    events
+        .iter()
+        .filter(|event| filters.iter().any(|filter| filter_matches(filter, event)))
 }
 
 /// Whether `event` satisfies `filter`: any present event kind and
@@ -458,10 +435,7 @@ where
 ///
 /// Mirrors the per-filter `WHERE` clause built by the Postgres store, so both
 /// stores agree on which events a filter set selects.
-fn filter_matches<Id, M>(
-    filter: &event::Filter<Id, u64>,
-    event: &event::Envelope<Id, u64, serde_json::Value, M>,
-) -> bool
+fn filter_matches<Id, M>(filter: &event::Filter<Id, u64>, event: &StoredEvent<Id, M>) -> bool
 where
     Id: Eq,
 {
@@ -490,11 +464,16 @@ impl<Id> StreamKey<Id> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use serde::{Deserialize, Serialize};
     use tokio_stream::StreamExt as _;
 
     use super::*;
-    use crate::event::{DomainEvent, Store as _};
+    use crate::{
+        event::{DomainEvent, Store as _},
+        subscription::Store as _,
+    };
 
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     struct TestEvent {
@@ -506,11 +485,11 @@ mod tests {
     }
 
     #[test]
-    fn new_has_no_streams() {
+    fn new_is_empty() {
         let store = Store::<String, ()>::new();
         let inner = store.inner.read().unwrap();
-        assert!(inner.streams.is_empty());
-        assert_eq!(inner.next_position, 0);
+        assert!(inner.events.is_empty());
+        assert!(inner.versions.is_empty());
         drop(inner);
     }
 
@@ -657,5 +636,72 @@ mod tests {
         }
 
         assert_eq!(values, (0..1_000).collect::<Vec<_>>());
+    }
+
+    /// Metadata that counts how often it is cloned, and so how often events
+    /// are.
+    #[derive(Debug, Default)]
+    struct CountClones(Arc<AtomicUsize>);
+
+    impl Clone for CountClones {
+        fn clone(&self) -> Self {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Self(Arc::clone(&self.0))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_live_event_does_not_copy_the_history() {
+        let store = Store::<String, CountClones>::new();
+        let metadata = CountClones::default();
+        let id = "id".to_string();
+        let commit = |value| {
+            let events = NonEmpty::singleton(TestEvent { value });
+            store.commit_events("test-agg", &id, events, &metadata)
+        };
+        for value in 0..100 {
+            commit(value).await.unwrap();
+        }
+
+        let filters = [event::Filter::for_event(TestEvent::KIND)];
+        let mut deliveries = std::pin::pin!(store.subscribe(&filters, None));
+        for _ in 0..100 {
+            let delivery = deliveries.next().await.unwrap().unwrap();
+            assert!(matches!(delivery, Delivery::Event(_)));
+        }
+        let delivery = deliveries.next().await.unwrap().unwrap();
+        assert!(matches!(delivery, Delivery::Frontier(99)));
+
+        let before = metadata.0.load(Ordering::Relaxed);
+        commit(100).await.unwrap();
+        let Delivery::Event(live) = deliveries.next().await.unwrap().unwrap() else {
+            panic!("expected the live event");
+        };
+        assert_eq!(live.checkpoint, 100);
+        // Once to store the event, and once to deliver it.
+        assert_eq!(metadata.0.load(Ordering::Relaxed) - before, 2);
+    }
+
+    #[tokio::test]
+    async fn subscribing_from_a_later_checkpoint_waits_for_it_to_pass() {
+        let store = Store::<String, ()>::new();
+        let id = "id".to_string();
+        let commit = |value| {
+            let events = NonEmpty::singleton(TestEvent { value });
+            store.commit_events("test-agg", &id, events, &())
+        };
+        commit(0).await.unwrap();
+
+        let filters = [event::Filter::for_event(TestEvent::KIND)];
+        let mut deliveries = std::pin::pin!(store.subscribe(&filters, Some(1)));
+        let delivery = deliveries.next().await.unwrap().unwrap();
+        assert!(matches!(delivery, Delivery::Frontier(0)));
+
+        commit(1).await.unwrap();
+        commit(2).await.unwrap();
+        let Delivery::Event(live) = deliveries.next().await.unwrap().unwrap() else {
+            panic!("expected the live event");
+        };
+        assert_eq!(live.checkpoint, 2);
     }
 }
