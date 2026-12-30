@@ -12,7 +12,7 @@ use sourcery_core::{
     projection::{ApplyProjection, EventContext, Filters, Projection},
     reactor::{self, React, Reactor},
     repository::Repository,
-    snapshot::{Policy, Snapshot, Store as _},
+    snapshot::{Key, Policy, Revision, Snapshot, Store as _},
     subscription::{Checkpointed, Delivery, Store as _},
 };
 use sourcery_postgres::{Store, snapshot, subscription::Watermark};
@@ -341,12 +341,16 @@ async fn checkpoint_store_round_trip_and_staleness() {
     snapshot::migrate(&db.pool).await.unwrap();
 
     let instance = "dashboard".to_string();
+    let key = Key {
+        kind: "report",
+        revision: Revision::default(),
+        id: &instance,
+    };
 
     // Store a checkpoint at (xid 5, position 10) with projection state 42.
     store
         .save(
-            "report",
-            &instance,
+            key,
             Snapshot {
                 position: Watermark {
                     xid: 5,
@@ -358,7 +362,7 @@ async fn checkpoint_store_round_trip_and_staleness() {
         .await
         .unwrap();
 
-    let loaded: Option<Snapshot<Watermark, i32>> = store.load("report", &instance).await.unwrap();
+    let loaded: Option<Snapshot<Watermark, i32>> = store.load(key).await.unwrap();
     let loaded = loaded.unwrap();
     assert_eq!(
         loaded.position,
@@ -373,8 +377,7 @@ async fn checkpoint_store_round_trip_and_staleness() {
     // intact.
     store
         .save(
-            "report",
-            &instance,
+            key,
             Snapshot {
                 position: Watermark {
                     xid: 5,
@@ -386,7 +389,7 @@ async fn checkpoint_store_round_trip_and_staleness() {
         .await
         .unwrap();
 
-    let after: Option<Snapshot<Watermark, i32>> = store.load("report", &instance).await.unwrap();
+    let after: Option<Snapshot<Watermark, i32>> = store.load(key).await.unwrap();
     assert_eq!(after.unwrap().data, 42, "stale save must not overwrite");
 }
 
@@ -519,21 +522,6 @@ impl ApplyProjection<TestEvent> for Seen {
     }
 }
 
-/// The checkpoint and state of the only snapshot saved for `P`.
-async fn saved_projection<P>(pool: &PgPool) -> ([i64; 2], P)
-where
-    P: Projection + serde::de::DeserializeOwned + Send + Unpin + 'static,
-{
-    let (position, sqlx::types::Json(data)) = sqlx::query_as(
-        "SELECT position, data FROM es_checkpoints WHERE starts_with(kind, $1 || '#')",
-    )
-    .bind(P::KIND)
-    .fetch_one(pool)
-    .await
-    .unwrap();
-    (position, data)
-}
-
 /// A projection snapshot taken while a lower-positioned write is in flight must
 /// not cause that write to be skipped once it commits.
 #[tokio::test]
@@ -558,8 +546,9 @@ async fn projection_snapshot_does_not_skip_in_flight_event() {
     assert_eq!(seen.0, ["settled", "fast"]);
 
     // ...but the snapshot stops short of it.
-    let (_, saved) = saved_projection::<Seen>(&db.pool).await;
-    assert_eq!(saved.0, ["settled"]);
+    let key = Key::projection::<Seen, Store<Uuid, TestMetadata>>(&());
+    let saved = snapshots.load::<Seen>(key).await.unwrap().unwrap();
+    assert_eq!(saved.data.0, ["settled"]);
 
     slow.commit().await.unwrap();
     let seen: Seen = repo
@@ -621,12 +610,13 @@ async fn one_snapshot_store_type_serves_every_use() {
     let store: Store<Uuid, TestMetadata> = Store::new(db.pool.clone());
     store.migrate().await.unwrap();
     let snapshots = snapshot::Store::new(db.pool.clone());
+    let checkpoints = snapshot::Store::new(db.pool.clone());
     snapshot::migrate(&db.pool).await.unwrap();
     let (position, xid) = raw_insert(&db.pool, Uuid::new_v4(), "event").await;
 
     let repo = Repository::new(store).with_snapshots(snapshots.clone(), Policy::Always);
     repo.subscribe::<Seen>(())
-        .with_snapshots(snapshot::Store::new(db.pool.clone()), Policy::Always)
+        .with_snapshots(checkpoints.clone(), Policy::Always)
         .start()
         .await
         .unwrap()
@@ -642,16 +632,17 @@ async fn one_snapshot_store_type_serves_every_use() {
     reactor.caught_up().await.unwrap();
     reactor.stop().await.unwrap();
 
-    // An aggregate may share its kind and id with a projection.
+    // An aggregate may share its whole key with a projection.
+    let key = Key::projection::<Seen, Store<Uuid, TestMetadata>>(&());
     let aggregate = Snapshot {
         position,
         data: "aggregate",
     };
-    snapshots.save(Seen::KIND, &(), aggregate).await.unwrap();
+    snapshots.save(key, aggregate).await.unwrap();
 
-    let (checkpoint, saved) = saved_projection::<Seen>(&db.pool).await;
-    assert_eq!(checkpoint, [xid, position]);
-    assert_eq!(saved.0, ["event"]);
+    let saved = checkpoints.load::<Seen>(key).await.unwrap().unwrap();
+    assert_eq!(saved.position, Watermark { xid, position });
+    assert_eq!(saved.data.0, ["event"]);
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

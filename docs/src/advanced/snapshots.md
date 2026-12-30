@@ -51,6 +51,14 @@ Policies work the same way for subscriptions, reactor checkpoints and projection
 {{#include ../../../sourcery-core/src/snapshot.rs:snapshot_store_trait}}
 ```
 
+A `Key` says what the snapshot is of:
+
+```rust,ignore
+{{#include ../../../sourcery-core/src/snapshot.rs:snapshot_key}}
+```
+
+Every part of it must match when loading. The `revision` is what [rebuilds a projection when its events change](#changing-a-projection). It's always the default for aggregates and reactors.
+
 Stores only load and save; the repository applies the policy. Writers can finish out of order, so `save` must never replace a snapshot with one from the same or an earlier position.
 
 ## The `Snapshot` Type
@@ -117,9 +125,16 @@ let subscription = repo
     .await?;
 ```
 
+To read a saved snapshot yourself, such as in a test, build its key with `Key::projection`, `Key::aggregate` or `Key::reactor`:
+
+```rust,ignore
+let key = snapshot::Key::projection::<LoyaltySummary, event::inmemory::Store<String, ()>>(&());
+let saved = snapshots.load::<LoyaltySummary>(key).await?;
+```
+
 ### Changing a Projection
 
-A snapshot only includes the events that the projection received when it was saved. If you then list another event, the snapshot is missing the older ones of that kind. So snapshots are saved under the projection's `KIND` plus a hash of its filters, and a projection with different filters doesn't find the old one:
+A snapshot only includes the events that the projection received when it was saved. If you then list another event, the snapshot is missing the older ones of that kind. So the key of a projection's snapshot has a `revision`, which is a hash of its filters. A projection with different filters doesn't find the old snapshot:
 
 | Change | What happens |
 |--------|--------------|
@@ -133,7 +148,7 @@ Snapshots of versions you no longer run stay in the store until you delete them.
 
 ```sql
 DELETE FROM es_checkpoints
-WHERE starts_with(kind, 'loyalty.summary#')
+WHERE kind = 'loyalty.summary'
   AND created_at < now() - interval '30 days';
 ```
 

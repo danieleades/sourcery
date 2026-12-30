@@ -611,8 +611,7 @@ impl snapshot::Store<String> for UnreachableCheckpointStore {
     )]
     async fn load<T>(
         &self,
-        _kind: &str,
-        _id: &String,
+        _key: snapshot::Key<'_, String>,
     ) -> Result<Option<Snapshot<Self::Position, T>>, Self::Error>
     where
         T: serde::de::DeserializeOwned,
@@ -622,8 +621,7 @@ impl snapshot::Store<String> for UnreachableCheckpointStore {
 
     fn save<T>(
         &self,
-        _: &str,
-        _: &String,
+        _: snapshot::Key<'_, String>,
         _: Snapshot<Self::Position, T>,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send
     where
@@ -688,14 +686,21 @@ impl snapshot::Store<String> for FlakyCheckpointStore {
     type Error = io::Error;
     type Position = u64;
 
-    async fn load<T>(&self, kind: &str, id: &String) -> Result<Option<Snapshot<u64, T>>, io::Error>
+    async fn load<T>(
+        &self,
+        key: snapshot::Key<'_, String>,
+    ) -> Result<Option<Snapshot<u64, T>>, io::Error>
     where
         T: serde::de::DeserializeOwned,
     {
-        self.inner.load(kind, id).await.map_err(io::Error::other)
+        self.inner.load(key).await.map_err(io::Error::other)
     }
 
-    async fn save<T>(&self, kind: &str, id: &String, new: Snapshot<u64, T>) -> Result<(), io::Error>
+    async fn save<T>(
+        &self,
+        key: snapshot::Key<'_, String>,
+        new: Snapshot<u64, T>,
+    ) -> Result<(), io::Error>
     where
         T: Serialize + Send,
     {
@@ -705,10 +710,7 @@ impl snapshot::Store<String> for FlakyCheckpointStore {
             self.failures.store(failures - 1, Ordering::SeqCst);
             return Err(io::Error::other("checkpoint store unreachable"));
         }
-        self.inner
-            .save(kind, id, new)
-            .await
-            .map_err(io::Error::other)
+        self.inner.save(key, new).await.map_err(io::Error::other)
     }
 }
 
@@ -740,8 +742,9 @@ async fn reactor_survives_failing_to_save_its_checkpoint() {
 
     // The failed saves are retried without repeating any reactions.
     assert_eq!(*seen.lock().unwrap(), ["apple", "banana"]);
+    let checkpoint_id = "default".to_string();
     let saved = checkpoints
-        .load::<()>(RecordingReactor::KIND, &"default".to_string())
+        .load::<()>(snapshot::Key::reactor::<RecordingReactor>(&checkpoint_id))
         .await
         .unwrap();
     assert_eq!(saved.map(|saved| saved.position), Some(1));

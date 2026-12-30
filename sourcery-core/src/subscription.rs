@@ -1,7 +1,7 @@
 //! Push-based projection subscriptions, and the runner they share with
 //! reactors.
 
-use std::{future::Future, marker::PhantomData, pin::Pin};
+use std::{fmt::Display, future::Future, marker::PhantomData, pin::Pin};
 
 use futures_core::Stream;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -10,7 +10,7 @@ use tokio_stream::{StreamExt, wrappers::WatchStream};
 
 use crate::{
     event,
-    projection::{self, EventHandler, Projection, Routes},
+    projection::{EventHandler, Projection, Routes},
     repository::private,
     snapshot::{self, Snapshot},
 };
@@ -510,14 +510,9 @@ where
 /// serde support only when snapshots are enabled.
 #[doc(hidden)]
 pub trait ProjectionSnapshots<S: Store, P: Projection>: private::Sealed {
-    /// The kind to save a projection with these filters under, or `None` if it
-    /// isn't saved.
-    fn kind(filters: &[event::Filter<S::Id, S::Position>]) -> Option<String>;
-
     /// Load the saved projection and its checkpoint, or start from `P::init`.
     fn load(
         &self,
-        kind: Option<&str>,
         instance_id: &P::InstanceId,
     ) -> impl Future<Output = (P, Option<S::Checkpoint>)> + Send;
 
@@ -526,7 +521,6 @@ pub trait ProjectionSnapshots<S: Store, P: Projection>: private::Sealed {
     /// mean replaying more events after a restart.
     fn save_if_due(
         &self,
-        kind: Option<&str>,
         instance_id: &P::InstanceId,
         events_since: &mut u64,
         checkpoint: &S::Checkpoint,
@@ -540,13 +534,8 @@ where
     P: Projection + Send + Sync,
     P::InstanceId: Sync,
 {
-    fn kind(_filters: &[event::Filter<S::Id, S::Position>]) -> Option<String> {
-        None
-    }
-
     fn load(
         &self,
-        _kind: Option<&str>,
         instance_id: &P::InstanceId,
     ) -> impl Future<Output = (P, Option<S::Checkpoint>)> + Send {
         std::future::ready((P::init(instance_id), None))
@@ -554,7 +543,6 @@ where
 
     fn save_if_due(
         &self,
-        _kind: Option<&str>,
         _instance_id: &P::InstanceId,
         _events_since: &mut u64,
         _checkpoint: &S::Checkpoint,
@@ -567,40 +555,36 @@ where
 impl<S, P, SS> ProjectionSnapshots<S, P> for snapshot::Enabled<SS>
 where
     S: Store,
-    S::Id: Serialize,
-    P: Projection + Serialize + DeserializeOwned + Send + Sync,
+    S::Id: Display,
+    P: Projection<AggregateId = S::Id, Metadata = S::Metadata>
+        + Serialize
+        + DeserializeOwned
+        + Send
+        + Sync,
     P::InstanceId: Sync,
     SS: snapshot::Store<P::InstanceId, Position = S::Checkpoint> + Sync,
 {
-    fn kind(filters: &[event::Filter<S::Id, S::Position>]) -> Option<String> {
-        projection::snapshot_kind::<P, S>(filters)
-    }
-
-    async fn load(
-        &self,
-        kind: Option<&str>,
-        instance_id: &P::InstanceId,
-    ) -> (P, Option<S::Checkpoint>) {
-        load_snapshot(&self.store, kind, instance_id).await
+    async fn load(&self, instance_id: &P::InstanceId) -> (P, Option<S::Checkpoint>) {
+        load_snapshot(&self.store, snapshot::Key::projection::<P, S>(instance_id)).await
     }
 
     async fn save_if_due(
         &self,
-        kind: Option<&str>,
         instance_id: &P::InstanceId,
         events_since: &mut u64,
         checkpoint: &S::Checkpoint,
         projection: &P,
     ) {
-        let Some(kind) = kind else { return };
+        // Building the key hashes the filters, so don't do it for every event.
+        if !self.policy.is_due(*events_since) {
+            return;
+        }
+        let key = snapshot::Key::projection::<P, S>(instance_id);
         let snapshot = Snapshot {
             position: checkpoint.clone(),
             data: projection,
         };
-        if let Err(error) = self
-            .save_if_due(kind, instance_id, events_since, snapshot)
-            .await
-        {
+        if let Err(error) = self.save_if_due(key, events_since, snapshot).await {
             tracing::warn!(%error, "failed to store projection snapshot");
         }
     }
@@ -657,7 +641,7 @@ where
         policy: snapshot::Policy,
     ) -> Builder<S, P, snapshot::Enabled<SS>>
     where
-        S::Id: Serialize,
+        S::Id: Display,
         P: Serialize + DeserializeOwned,
         SS: snapshot::Store<P::InstanceId, Position = S::Checkpoint>,
     {
@@ -698,15 +682,8 @@ where
             instance_id,
         } = self;
 
-        // Filters are position-free: the subscription cursor is the checkpoint,
-        // passed to `subscribe` directly rather than baked into the filters.
-        let routes = P::filters::<S>(&instance_id).routes;
-        let event_filters = routes.event_filters();
-        let snapshot_kind = M::kind(&event_filters);
-
         // Resume from the persisted checkpoint, if any.
-        let (projection, from_checkpoint) =
-            snapshots.load(snapshot_kind.as_deref(), &instance_id).await;
+        let (projection, from_checkpoint) = snapshots.load(&instance_id).await;
 
         let (state_tx, state) = watch::channel(projection.clone());
 
@@ -715,6 +692,11 @@ where
         // background task advances it as it processes events; when the task
         // ends the sender drops, waking any waiters with `Stopped`.
         let (progress_tx, progress_rx) = watch::channel(from_checkpoint.clone());
+
+        // Filters are position-free: the subscription cursor is the checkpoint,
+        // passed to `subscribe` directly rather than baked into the filters.
+        let routes = P::filters::<S>(&instance_id).routes;
+        let event_filters = routes.event_filters();
 
         // Snapshot the catch-up target before subscribing.
         let catchup_target = store
@@ -726,7 +708,6 @@ where
 
         let strategy = ProjectionStrategy {
             snapshots,
-            snapshot_kind,
             instance_id,
             routes,
             projection,
@@ -912,7 +893,6 @@ where
     P: Projection<AggregateId = S::Id>,
 {
     snapshots: M,
-    snapshot_kind: Option<String>,
     instance_id: P::InstanceId,
     routes: Routes<S, EventHandler<P, S>>,
     projection: P,
@@ -966,7 +946,6 @@ where
         async move {
             self.snapshots
                 .save_if_due(
-                    self.snapshot_kind.as_deref(),
                     &self.instance_id,
                     &mut self.events_since_snapshot,
                     checkpoint,
@@ -1014,34 +993,28 @@ fn advance_observed<Cp>(
     }
 }
 
-/// Load the latest projection snapshot saved under `kind`, falling back to
-/// `P::init`. See [`projection::snapshot_kind`].
+/// Load the latest projection snapshot, falling back to `P::init`.
 ///
 /// Snapshot load failures are logged and treated as cache misses so the caller
 /// can still start from event replay.
 pub(crate) async fn load_snapshot<P, SS>(
     snapshots: &SS,
-    kind: Option<&str>,
-    instance_id: &P::InstanceId,
+    key: snapshot::Key<'_, P::InstanceId>,
 ) -> (P, Option<SS::Position>)
 where
     P: Projection + DeserializeOwned,
     P::InstanceId: Sync,
     SS: snapshot::Store<P::InstanceId>,
 {
-    if let Some(kind) = kind
-        && let Some(snapshot) = snapshots
-            .load::<P>(kind, instance_id)
-            .await
-            .inspect_err(|e| {
-                tracing::error!(error = %e, "failed to load projection snapshot");
-            })
-            .ok()
-            .flatten()
-    {
-        (snapshot.data, Some(snapshot.position))
-    } else {
-        (P::init(instance_id), None)
+    let snapshot = snapshots
+        .load::<P>(key)
+        .await
+        .inspect_err(|error| tracing::error!(%error, "failed to load projection snapshot"))
+        .ok()
+        .flatten();
+    match snapshot {
+        Some(Snapshot { position, data }) => (data, Some(position)),
+        None => (P::init(key.id), None),
     }
 }
 

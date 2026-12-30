@@ -8,7 +8,7 @@
 use std::sync::OnceLock;
 
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
-use sourcery_core::snapshot::{Snapshot, Store as _};
+use sourcery_core::snapshot::{Key, Revision, Snapshot, Store as _};
 use sourcery_postgres::snapshot::{Store, migrate};
 use sqlx::PgPool;
 use testcontainers::{ContainerAsync, runners::AsyncRunner};
@@ -51,6 +51,14 @@ fn get_bench_db() -> &'static BenchDb {
     })
 }
 
+fn key(id: &Uuid) -> Key<'_, Uuid> {
+    Key {
+        kind: "bench.aggregate",
+        revision: Revision::default(),
+        id,
+    }
+}
+
 fn bench_snapshot_load(c: &mut Criterion) {
     let db = get_bench_db();
     let rt = get_runtime();
@@ -62,8 +70,7 @@ fn bench_snapshot_load(c: &mut Criterion) {
         for id in &ids {
             store
                 .save(
-                    "bench.aggregate",
-                    id,
+                    key(id),
                     Snapshot {
                         position: 1000,
                         data: vec![0u8; 1024], // 1KB snapshot
@@ -82,14 +89,14 @@ fn bench_snapshot_load(c: &mut Criterion) {
         b.iter(|| {
             let id = &ids[idx % ids.len()];
             idx += 1;
-            rt.block_on(async { store.load::<Vec<u8>>("bench.aggregate", id).await.unwrap() })
+            rt.block_on(async { store.load::<Vec<u8>>(key(id)).await.unwrap() })
         });
     });
 
     group.bench_function("load_nonexistent", |b| {
         b.iter(|| {
             let id = Uuid::new_v4();
-            rt.block_on(async { store.load::<Vec<u8>>("bench.aggregate", &id).await.unwrap() })
+            rt.block_on(async { store.load::<Vec<u8>>(key(&id)).await.unwrap() })
         });
     });
 
@@ -111,8 +118,7 @@ fn bench_snapshot_save(c: &mut Criterion) {
             rt.block_on(async {
                 store
                     .save(
-                        "bench.aggregate",
-                        &id,
+                        key(&id),
                         Snapshot {
                             position: 1000,
                             data: vec![0u8; 1024],
@@ -134,8 +140,7 @@ fn bench_snapshot_save(c: &mut Criterion) {
         rt.block_on(async {
             store
                 .save(
-                    "bench.aggregate",
-                    &id,
+                    key(&id),
                     Snapshot {
                         position: 0,
                         data: vec![0u8; 1024],
@@ -151,8 +156,7 @@ fn bench_snapshot_save(c: &mut Criterion) {
             rt.block_on(async {
                 store
                     .save(
-                        "bench.aggregate",
-                        &id,
+                        key(&id),
                         Snapshot {
                             position: pos,
                             data: vec![0u8; 1024],
@@ -183,8 +187,7 @@ fn bench_snapshot_sizes(c: &mut Criterion) {
                 rt.block_on(async {
                     store
                         .save(
-                            "bench.aggregate",
-                            &id,
+                            key(&id),
                             Snapshot {
                                 position: 1000,
                                 data: vec![0u8; size],
@@ -201,8 +204,7 @@ fn bench_snapshot_sizes(c: &mut Criterion) {
         rt.block_on(async {
             store
                 .save(
-                    "bench.aggregate",
-                    &id,
+                    key(&id),
                     Snapshot {
                         position: 1000,
                         data: vec![0u8; size],
@@ -213,9 +215,7 @@ fn bench_snapshot_sizes(c: &mut Criterion) {
         });
 
         group.bench_function(format!("load_{size}b"), |b| {
-            b.iter(|| {
-                rt.block_on(async { store.load::<Vec<u8>>("bench.aggregate", &id).await.unwrap() })
-            });
+            b.iter(|| rt.block_on(async { store.load::<Vec<u8>>(key(&id)).await.unwrap() }));
         });
     }
 

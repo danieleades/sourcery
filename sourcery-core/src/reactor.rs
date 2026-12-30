@@ -467,7 +467,7 @@ where
         let checkpoint_id = reactor.checkpoint_id().into_owned();
         let from_checkpoint = checkpoints
             .store
-            .load::<()>(R::KIND, &checkpoint_id)
+            .load::<()>(snapshot::Key::reactor::<R>(&checkpoint_id))
             .await
             .map_err(StartError::Checkpoint)?
             .map(|snapshot| snapshot.position);
@@ -701,8 +701,7 @@ where
                 let Err(error) = self
                     .checkpoints
                     .save_if_due(
-                        R::KIND,
-                        &self.checkpoint_id,
+                        snapshot::Key::reactor::<R>(&self.checkpoint_id),
                         &mut self.events_since_checkpoint,
                         snapshot,
                     )

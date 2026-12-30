@@ -34,6 +34,8 @@
 //! See the [quickstart example](https://github.com/danieleades/sourcery/blob/main/examples/quickstart.rs)
 //! for a complete working example.
 
+use std::fmt::Display;
+
 use nonempty::NonEmpty;
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -233,7 +235,7 @@ where
 
     async fn load(&self, id: &S::Id) -> Option<Snapshot<S::Position, A>> {
         self.store
-            .load(A::KIND, id)
+            .load(snapshot::Key::aggregate::<A>(id))
             .await
             .inspect_err(|error| {
                 tracing::error!(%error, "failed to load snapshot, falling back to full replay");
@@ -243,7 +245,8 @@ where
     }
 
     async fn save(&self, id: &S::Id, snapshot: Snapshot<S::Position, A>) {
-        if let Err(error) = self.store.save(A::KIND, id, snapshot).await {
+        let key = snapshot::Key::aggregate::<A>(id);
+        if let Err(error) = self.store.save(key, snapshot).await {
             tracing::warn!(%error, "failed to store aggregate snapshot");
         }
     }
@@ -771,18 +774,18 @@ where
             + DeserializeOwned
             + Sync,
         P::InstanceId: Send + Sync,
-        S::Id: Serialize,
+        S::Id: Display,
         PS: snapshot::Store<P::InstanceId, Position = S::Checkpoint> + Sync,
         M: Sync,
     {
         tracing::debug!("loading projection with snapshot");
 
+        let key = snapshot::Key::projection::<P, S>(instance_id);
+        let (mut projection, checkpoint) =
+            subscription::load_snapshot::<P, PS>(snapshots, key).await;
+
         let routes = P::filters::<S>(instance_id).routes;
         let event_filters = routes.event_filters();
-        let kind = projection::snapshot_kind::<P, S>(&event_filters);
-
-        let (mut projection, checkpoint) =
-            subscription::load_snapshot::<P, PS>(snapshots, kind.as_deref(), instance_id).await;
 
         let CheckpointedEvents { settled, unsettled } = self
             .store
@@ -792,15 +795,14 @@ where
 
         let events = settled.iter().map(|delivery| &delivery.event);
         replay_projection_events(&mut projection, events, &routes, &self.store)?;
-        if let Some(kind) = &kind
-            && let Some(last) = settled.last()
+        if let Some(last) = settled.last()
             && policy.is_due(settled.len() as u64)
         {
             let snapshot = Snapshot {
                 position: last.checkpoint.clone(),
                 data: &projection,
             };
-            if let Err(error) = snapshots.save(kind, instance_id, snapshot).await {
+            if let Err(error) = snapshots.save(key, snapshot).await {
                 tracing::warn!(%error, "failed to store projection snapshot");
             }
         }
