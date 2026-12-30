@@ -18,7 +18,7 @@ pub struct Deposit {
 impl Handle<Deposit> for Account {
     type Error = NonPositiveDeposit;
 
-    fn handle(&self, cmd: &Deposit) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, cmd: &Deposit) -> Result<Vec<Self::UpdateEvent>, Self::Error> {
         if cmd.amount <= 0 {
             return Err(NonPositiveDeposit);
         }
@@ -83,7 +83,7 @@ Key points:
 
 - Takes `&self` (validate against current state)
 - `Error` lists only what can go wrong with this command, and is what callers of `update` get
-- Returns `Vec<Event>` (0..n events)
+- Returns the events to save, if any, as `UpdateEvent`s: those that can come later in a stream
 - Returns `Result` (commands can fail)
 
 ### The `HandleCreate<C>` Trait

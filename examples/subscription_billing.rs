@@ -129,7 +129,7 @@ impl HandleCreate<StartSubscription> for Subscription {
 impl Handle<CancelSubscription> for Subscription {
     type Error = SubscriptionError;
 
-    fn handle(&self, command: &CancelSubscription) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, command: &CancelSubscription) -> Result<Vec<Self::UpdateEvent>, Self::Error> {
         if self.status != SubscriptionStatus::Active {
             return Err(SubscriptionError::NotActive);
         }
@@ -270,7 +270,7 @@ impl HandleCreate<IssueInvoice> for Invoice {
 impl Handle<RecordPayment> for Invoice {
     type Error = InvoiceError;
 
-    fn handle(&self, command: &RecordPayment) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, command: &RecordPayment) -> Result<Vec<Self::UpdateEvent>, Self::Error> {
         if self.settled {
             return Err(InvoiceError::AlreadySettled);
         }

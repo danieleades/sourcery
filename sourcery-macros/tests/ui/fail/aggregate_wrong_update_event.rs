@@ -28,7 +28,7 @@ impl DomainEvent for FundsDeposited {
 #[aggregate(
     id = String,
     create(AccountOpened),
-    events(AccountOpened, FundsDeposited)
+    events(FundsDeposited)
 )]
 pub struct Account;
 
@@ -42,4 +42,7 @@ impl Apply<FundsDeposited> for Account {
     fn apply(&mut self, _: &FundsDeposited) {}
 }
 
-fn main() {}
+fn main() {
+    let _: Vec<<Account as Aggregate>::UpdateEvent> =
+        vec![FundsDeposited.into(), AccountOpened.into()];
+}

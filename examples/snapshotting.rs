@@ -17,8 +17,9 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 use sourcery::{
-    Aggregate, Apply, ApplyProjection, Created, DomainEvent, EventContext, Handle, HandleCreate,
-    Repository, event::inmemory, snapshot, snapshot::inmemory::Store as InMemorySnapshotStore,
+    Aggregate, Apply, ApplyProjection, Create, Created, DomainEvent, EventContext, Handle,
+    HandleCreate, Repository, event::inmemory, snapshot,
+    snapshot::inmemory::Store as InMemorySnapshotStore,
 };
 use thiserror::Error;
 
@@ -75,12 +76,21 @@ pub struct InsufficientPoints {
 #[aggregate(
     id = String,
     events(PointsEarned, PointsRedeemed),
+    create(PointsEarned),
     derives(Debug, PartialEq, Eq)
 )]
 pub struct LoyaltyAccount {
     points: u64,
     lifetime_earned: u64,
     lifetime_redeemed: u64,
+}
+
+impl Create<PointsEarned> for LoyaltyAccount {
+    fn create(event: &PointsEarned) -> Self {
+        let mut this = Self::default();
+        <Self as Apply<PointsEarned>>::apply(&mut this, event);
+        this
+    }
 }
 
 impl LoyaltyAccount {
@@ -131,7 +141,7 @@ pub struct RedeemPoints {
 impl Handle<EarnPoints> for LoyaltyAccount {
     type Error = ZeroPoints;
 
-    fn handle(&self, command: &EarnPoints) -> Result<Vec<Self::Event>, ZeroPoints> {
+    fn handle(&self, command: &EarnPoints) -> Result<Vec<Self::UpdateEvent>, ZeroPoints> {
         if command.amount == 0 {
             return Err(ZeroPoints);
         }
@@ -162,7 +172,7 @@ impl HandleCreate<EarnPoints> for LoyaltyAccount {
 impl Handle<RedeemPoints> for LoyaltyAccount {
     type Error = InsufficientPoints;
 
-    fn handle(&self, command: &RedeemPoints) -> Result<Vec<Self::Event>, InsufficientPoints> {
+    fn handle(&self, command: &RedeemPoints) -> Result<Vec<Self::UpdateEvent>, InsufficientPoints> {
         if command.amount > self.points {
             return Err(InsufficientPoints {
                 available: self.points,

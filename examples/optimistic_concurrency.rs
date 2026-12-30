@@ -8,8 +8,8 @@
 
 use serde::{Deserialize, Serialize};
 use sourcery::{
-    Apply, Created, DomainEvent, Handle, HandleCreate, Repository, command, event::inmemory,
-    test::RepositoryExt,
+    Apply, Create, Created, DomainEvent, Handle, HandleCreate, Repository, command,
+    event::inmemory, test::RepositoryExt,
 };
 
 // =============================================================================
@@ -47,9 +47,17 @@ pub struct RestockItem {
 // =============================================================================
 
 #[derive(Default, Serialize, Deserialize, sourcery::Aggregate)]
-#[aggregate(id = String, events(ItemReserved, ItemRestocked))]
+#[aggregate(id = String, events(ItemReserved, ItemRestocked), create(ItemRestocked))]
 pub struct InventoryItem {
     available: u32,
+}
+
+impl Create<ItemRestocked> for InventoryItem {
+    fn create(event: &ItemRestocked) -> Self {
+        Self {
+            available: event.quantity,
+        }
+    }
 }
 
 #[derive(Debug, Clone, thiserror::Error)]
@@ -73,7 +81,7 @@ impl Apply<ItemRestocked> for InventoryItem {
 impl Handle<ReserveItem> for InventoryItem {
     type Error = InventoryError;
 
-    fn handle(&self, cmd: &ReserveItem) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, cmd: &ReserveItem) -> Result<Vec<Self::UpdateEvent>, Self::Error> {
         if cmd.quantity > self.available {
             return Err(InventoryError::InsufficientStock {
                 requested: cmd.quantity,
@@ -92,7 +100,7 @@ impl Handle<ReserveItem> for InventoryItem {
 impl Handle<RestockItem> for InventoryItem {
     type Error = !;
 
-    fn handle(&self, cmd: &RestockItem) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, cmd: &RestockItem) -> Result<Vec<Self::UpdateEvent>, Self::Error> {
         Ok(vec![
             ItemRestocked {
                 quantity: cmd.quantity,

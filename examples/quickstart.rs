@@ -83,7 +83,7 @@ impl HandleCreate<OpenAccount> for Account {
 impl Handle<Deposit> for Account {
     type Error = NonPositiveDeposit;
 
-    fn handle(&self, cmd: &Deposit) -> Result<Vec<Self::Event>, NonPositiveDeposit> {
+    fn handle(&self, cmd: &Deposit) -> Result<Vec<Self::UpdateEvent>, NonPositiveDeposit> {
         if cmd.amount <= 0 {
             return Err(NonPositiveDeposit { amount: cmd.amount });
         }

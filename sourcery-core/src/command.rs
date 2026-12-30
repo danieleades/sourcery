@@ -222,12 +222,13 @@ pub trait CommandFor<A: Aggregate, Mode: Operation>: Sync {
 // If there are two handlers, their errors must be the same type, as either
 // could run.
 macro_rules! command_for {
-    ($mode:ty, $method:ident, $handler:ident $($also:ident)?, $($event:ident)+, $($creation:ident)*) => {
+    ($mode:ty, $method:ident, $handler:ident $($also:ident)?, $($decode:ident)?) => {
         impl<A, C: Sync> CommandFor<A, $mode> for C
         where
             A: Aggregate + $handler<C> $(+ $also<C, Error = <A as $handler<C>>::Error>)? + Send,
-            A::CreationEvent: $($creation)*,
-            A::Event: $($event +)+ Send + Sync,
+            A::CreationEvent: $($decode)?,
+            A::UpdateEvent: $($decode)?,
+            A::Event: Kind + Serialize + Send + Sync,
         {
             type Error = <A as $handler<C>>::Error;
 
@@ -247,9 +248,9 @@ macro_rules! command_for {
         }
     };
 }
-command_for!(Create, create_committed, HandleCreate, Kind Serialize,);
-command_for!(Update, update_committed, Handle, Kind Serialize Decode, Decode);
-command_for!(Upsert, upsert_committed, Handle HandleCreate, Kind Serialize Decode, Decode);
+command_for!(Create, create_committed, HandleCreate,);
+command_for!(Update, update_committed, Handle, Decode);
+command_for!(Upsert, upsert_committed, Handle HandleCreate, Decode);
 
 /// What executing a command returns: `()`, or a token once
 /// [`tracked`](Builder::tracked).

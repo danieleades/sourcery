@@ -217,7 +217,7 @@ impl HandleCreate<Authorize> for Payment {
 impl Handle<Capture> for Payment {
     type Error = PaymentError;
 
-    fn handle(&self, _command: &Capture) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, _command: &Capture) -> Result<Vec<Self::UpdateEvent>, Self::Error> {
         match self.status {
             PaymentStatus::Authorized => Ok(vec![
                 PaymentCaptured {
@@ -241,7 +241,7 @@ impl Handle<Capture> for Payment {
 impl Handle<Refund> for Payment {
     type Error = PaymentError;
 
-    fn handle(&self, command: &Refund) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, command: &Refund) -> Result<Vec<Self::UpdateEvent>, Self::Error> {
         match self.status {
             PaymentStatus::Captured => Ok(vec![
                 PaymentRefunded {
@@ -266,7 +266,7 @@ impl Handle<Refund> for Payment {
 impl Handle<FailPayment> for Payment {
     type Error = PaymentError;
 
-    fn handle(&self, command: &FailPayment) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, command: &FailPayment) -> Result<Vec<Self::UpdateEvent>, Self::Error> {
         match self.status {
             PaymentStatus::Authorized => Ok(vec![
                 PaymentFailed {

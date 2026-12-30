@@ -69,7 +69,7 @@ struct AddValue {
 impl Handle<AddValue> for Counter {
     type Error = String;
 
-    fn handle(&self, command: &AddValue) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, command: &AddValue) -> Result<Vec<Self::UpdateEvent>, Self::Error> {
         if command.amount <= 0 {
             return Err("amount must be positive".to_string());
         }
@@ -238,7 +238,7 @@ struct ResetValue {
 impl Handle<AddValue> for MultiEventCounter {
     type Error = String;
 
-    fn handle(&self, command: &AddValue) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, command: &AddValue) -> Result<Vec<Self::UpdateEvent>, Self::Error> {
         Ok(vec![
             ValueAdded {
                 amount: command.amount,
@@ -261,7 +261,7 @@ impl HandleCreate<AddValue> for MultiEventCounter {
 impl Handle<ResetValue> for MultiEventCounter {
     type Error = String;
 
-    fn handle(&self, command: &ResetValue) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, command: &ResetValue) -> Result<Vec<Self::UpdateEvent>, Self::Error> {
         Ok(vec![
             ValueReset {
                 new_value: command.new_value,
@@ -749,7 +749,7 @@ async fn events_for_reports_an_event_the_aggregate_does_not_list() {
         .await
         .unwrap_err();
     assert!(
-        matches!(&error, projection::Error::EventDecode(event::DecodeError::UnknownKind { kind, .. }) if kind == ValueDoubled::KIND),
+        matches!(&error, projection::Error::EventDecode(event::DecodeError::UnexpectedKind { kind, .. }) if kind == ValueDoubled::KIND),
         "{error}"
     );
 
@@ -792,7 +792,7 @@ async fn unlisted_event_stops_a_running_subscription() {
     assert_eq!(subscription.current().additions, 1);
     let error = subscription.stop().await.unwrap_err();
     assert!(
-        matches!(&error, subscription::Error::EventDecode(event::DecodeError::UnknownKind { kind, .. }) if kind == ValueDoubled::KIND),
+        matches!(&error, subscription::Error::EventDecode(event::DecodeError::UnexpectedKind { kind, .. }) if kind == ValueDoubled::KIND),
         "{error}"
     );
 }

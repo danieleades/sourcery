@@ -1,5 +1,0 @@
-error: list each event once: in create(...) if it creates the aggregate, or in events(...) if it changes one
-  --> tests/ui/fail/aggregate_event_in_both_lists.rs:30:12
-   |
-30 |     create(AccountOpened),
-   |            ^^^^^^^^^^^^^

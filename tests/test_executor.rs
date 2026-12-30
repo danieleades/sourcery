@@ -12,6 +12,7 @@ fn test_framework_is_publicly_reexported() {
         type CreationEvent = ();
         type Event = ();
         type Id = String;
+        type UpdateEvent = ();
 
         const KIND: &'static str = "empty";
 

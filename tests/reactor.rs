@@ -55,7 +55,7 @@ struct AddItem {
 impl Handle<AddItem> for Inventory {
     type Error = String;
 
-    fn handle(&self, command: &AddItem) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, command: &AddItem) -> Result<Vec<Self::UpdateEvent>, Self::Error> {
         Ok(vec![
             ItemAdded {
                 name: command.name.clone(),
@@ -1280,7 +1280,7 @@ async fn reactor_reports_an_event_the_aggregate_does_not_list() {
 
     let error = failure_during_catch_up(reactor).await;
     assert!(
-        matches!(&error, reactor::Error::Runner(subscription::Error::EventDecode(event::DecodeError::UnknownKind { kind, .. })) if kind == ItemRemoved::KIND),
+        matches!(&error, reactor::Error::Runner(subscription::Error::EventDecode(event::DecodeError::UnexpectedKind { kind, .. })) if kind == ItemRemoved::KIND),
         "{error}"
     );
     // It stops at the unlisted event, rather than moving past it.

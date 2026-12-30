@@ -23,12 +23,13 @@ pub(crate) type Of<S> =
 /// Error returned when deserialising a stored event fails.
 #[derive(Debug, thiserror::Error)]
 pub enum DecodeError<StoreError> {
-    /// The event kind was not recognised by this event enum.
-    #[error("unknown event kind `{kind}`, expected one of {expected:?}")]
-    UnknownKind {
-        /// The unrecognised event kind string.
+    /// The event isn't one that is allowed here, such as a second creation
+    /// event.
+    #[error("unexpected event kind `{kind}`, expected one of {expected:?}")]
+    UnexpectedKind {
+        /// The kind of the event.
         kind: String,
-        /// The list of event kinds this enum can handle.
+        /// The kinds that are allowed.
         expected: &'static [&'static str],
     },
     /// The store failed to deserialise the event data.
@@ -91,7 +92,7 @@ pub trait Decode: Sized {
     ///
     /// # Errors
     ///
-    /// Returns [`DecodeError::UnknownKind`] if the event kind is not
+    /// Returns [`DecodeError::UnexpectedKind`] if the event kind is not
     /// recognised, or [`DecodeError::Store`] if deserialisation fails.
     fn from_stored<S: Store>(
         stored: &Envelope<S::Id, S::Position, S::Data, S::Metadata>,

@@ -58,7 +58,7 @@ struct AddValue {
 impl Handle<AddValue> for Counter {
     type Error = String;
 
-    fn handle(&self, command: &AddValue) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, command: &AddValue) -> Result<Vec<Self::UpdateEvent>, Self::Error> {
         if command.amount <= 0 {
             return Err("amount must be positive".to_string());
         }
@@ -89,7 +89,7 @@ struct NoOp;
 impl Handle<NoOp> for Counter {
     type Error = String;
 
-    fn handle(&self, _: &NoOp) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, _: &NoOp) -> Result<Vec<Self::UpdateEvent>, Self::Error> {
         Ok(vec![])
     }
 }
@@ -101,7 +101,7 @@ struct RequireAtLeast {
 impl Handle<RequireAtLeast> for Counter {
     type Error = String;
 
-    fn handle(&self, command: &RequireAtLeast) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, command: &RequireAtLeast) -> Result<Vec<Self::UpdateEvent>, Self::Error> {
         if self.value < command.min {
             return Err("insufficient value".to_string());
         }
@@ -203,7 +203,7 @@ struct RenameProduct {
 impl Handle<RenameProduct> for Product {
     type Error = String;
 
-    fn handle(&self, command: &RenameProduct) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, command: &RenameProduct) -> Result<Vec<Self::UpdateEvent>, Self::Error> {
         Ok(vec![
             ProductRenamed {
                 name: command.name.clone(),
@@ -284,7 +284,7 @@ struct AddOrderLine {
 impl Handle<AddOrderLine> for Order {
     type Error = String;
 
-    fn handle(&self, command: &AddOrderLine) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, command: &AddOrderLine) -> Result<Vec<Self::UpdateEvent>, Self::Error> {
         Ok(vec![
             OrderLineAdded {
                 sku: command.sku.clone(),
@@ -1144,7 +1144,7 @@ struct InsufficientValue {
 impl Handle<RemoveValue> for Counter {
     type Error = InsufficientValue;
 
-    fn handle(&self, command: &RemoveValue) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, command: &RemoveValue) -> Result<Vec<Self::UpdateEvent>, Self::Error> {
         if command.amount > self.value {
             return Err(InsufficientValue {
                 requested: command.amount,
@@ -1166,7 +1166,7 @@ struct DoubleValue;
 impl Handle<DoubleValue> for Counter {
     type Error = !;
 
-    fn handle(&self, _: &DoubleValue) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, _: &DoubleValue) -> Result<Vec<Self::UpdateEvent>, Self::Error> {
         Ok(vec![ValueAdded { amount: self.value }.into()])
     }
 }
@@ -1352,8 +1352,96 @@ async fn loading_a_stream_with_the_wrong_first_event_is_an_error() {
 
     assert_eq!(
         std::error::Error::source(&error).unwrap().to_string(),
-        "unknown event kind `product-renamed`, expected one of [\"product-created\"]"
+        "unexpected event kind `product-renamed`, expected one of [\"product-created\"]"
     );
+}
+
+/// Applying it would lose everything since the first one.
+#[tokio::test]
+async fn loading_a_stream_with_a_second_creation_event_is_an_error() {
+    let repo = Repository::new(inmemory::Store::<String, ()>::new());
+    let id = "p1".to_string();
+    let created = || ProductCreated {
+        product_id: id.clone(),
+        name: "Widget".to_string(),
+    };
+    repo.seed_events::<Listing>(&id, vec![created().into(), created().into()])
+        .await
+        .unwrap();
+
+    let error = repo.load::<Listing>(&id).await.err().unwrap();
+
+    assert_eq!(
+        std::error::Error::source(&error).unwrap().to_string(),
+        "unexpected event kind `product-created`, expected one of [\"product-renamed\"]"
+    );
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, DomainEvent)]
+#[event(kind = "restocked")]
+struct Restocked(u32);
+
+/// A restock can start this stream, or come later.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize, Aggregate)]
+#[aggregate(id = String, create(Restocked), events(Restocked))]
+struct Stock {
+    quantity: u32,
+    restocks: u32,
+}
+
+impl Create<Restocked> for Stock {
+    fn create(event: &Restocked) -> Self {
+        Self {
+            quantity: event.0,
+            restocks: 0,
+        }
+    }
+}
+
+impl Apply<Restocked> for Stock {
+    fn apply(&mut self, event: &Restocked) {
+        self.quantity += event.0;
+        self.restocks += 1;
+    }
+}
+
+impl HandleCreate<Restocked> for Stock {
+    type Error = !;
+
+    fn handle_create(command: &Restocked) -> Result<Created<Self>, Self::Error> {
+        Ok(Created::new(command.clone()))
+    }
+}
+
+impl Handle<Restocked> for Stock {
+    type Error = !;
+
+    fn handle(&self, command: &Restocked) -> Result<Vec<Self::UpdateEvent>, Self::Error> {
+        Ok(vec![command.clone().into()])
+    }
+}
+
+/// Its position decides which handler an event goes to.
+#[tokio::test]
+async fn an_event_in_both_lists_creates_first_and_applies_later() {
+    let store = inmemory::Store::<String, ()>::new();
+    let snapshots = InMemorySnapshotStore::<u64>::new();
+    let repo = Repository::new(store.clone()).with_snapshots(snapshots, snapshot::Policy::Always);
+    let id = "s1".to_string();
+    for quantity in [5, 10] {
+        repo.upsert::<Stock>(&id, &())
+            .execute(&Restocked(quantity))
+            .await
+            .unwrap();
+    }
+
+    let expected = Some(Stock {
+        quantity: 15,
+        restocks: 1,
+    });
+    assert_eq!(repo.load::<Stock>(&id).await.unwrap(), expected);
+    let replayed = Repository::new(store).load::<Stock>(&id).await;
+    assert_eq!(replayed.unwrap(), expected);
 }
 
 #[tokio::test]
@@ -1396,7 +1484,7 @@ async fn add_unlisted_event<M: Sync>(
 fn is_unknown_kind<E: std::error::Error>(error: &projection::Error<E>) -> bool {
     matches!(
         error,
-        projection::Error::EventDecode(event::DecodeError::UnknownKind { kind, .. }) if kind == ValueDoubled::KIND
+        projection::Error::EventDecode(event::DecodeError::UnexpectedKind { kind, .. }) if kind == ValueDoubled::KIND
     )
 }
 

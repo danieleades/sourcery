@@ -55,7 +55,7 @@ pub enum ProductError {
 }
 
 #[derive(Default, Serialize, Deserialize, Aggregate)]
-#[aggregate(id = String, events(ProductRestocked, InventoryAdjusted))]
+#[aggregate(id = String, create(ProductRestocked), events(ProductRestocked, InventoryAdjusted))]
 pub struct Product {
     // No SKU field! The ID is external metadata
     quantity: i64,
@@ -77,6 +77,15 @@ pub struct InventoryAdjusted {
     pub reason: String,
 }
 
+impl Create<ProductRestocked> for Product {
+    fn create(event: &ProductRestocked) -> Self {
+        Self {
+            quantity: event.quantity,
+            unit_price_cents: event.unit_price_cents,
+        }
+    }
+}
+
 impl Apply<ProductRestocked> for Product {
     fn apply(&mut self, event: &ProductRestocked) {
         self.quantity += event.quantity;
@@ -94,7 +103,7 @@ impl Apply<InventoryAdjusted> for Product {
 impl Handle<Restock> for Product {
     type Error = ProductError;
 
-    fn handle(&self, command: &Restock) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, command: &Restock) -> Result<Vec<Self::UpdateEvent>, Self::Error> {
         if command.quantity <= 0 {
             return Err(ProductError::QuantityNotPositive);
         }
@@ -125,7 +134,7 @@ impl HandleCreate<Restock> for Product {
 impl Handle<AdjustInventory> for Product {
     type Error = ProductError;
 
-    fn handle(&self, command: &AdjustInventory) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, command: &AdjustInventory) -> Result<Vec<Self::UpdateEvent>, Self::Error> {
         let new_quantity = self.quantity + command.quantity_delta;
         if new_quantity < 0 {
             return Err(ProductError::NegativeInventory(new_quantity));
@@ -240,23 +249,6 @@ impl Apply<SaleRefunded> for Sale {
     }
 }
 
-impl Handle<CompleteSale> for Sale {
-    type Error = SaleError;
-
-    fn handle(&self, command: &CompleteSale) -> Result<Vec<Self::Event>, Self::Error> {
-        if command.quantity <= 0 {
-            return Err(SaleError::QuantityNotPositive);
-        }
-        Ok(vec![
-            SaleCompleted {
-                quantity: command.quantity,
-                sale_price_cents: command.sale_price_cents,
-            }
-            .into(),
-        ])
-    }
-}
-
 impl HandleCreate<CompleteSale> for Sale {
     type Error = SaleError;
 
@@ -274,7 +266,7 @@ impl HandleCreate<CompleteSale> for Sale {
 impl Handle<RefundSale> for Sale {
     type Error = SaleError;
 
-    fn handle(&self, command: &RefundSale) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, command: &RefundSale) -> Result<Vec<Self::UpdateEvent>, Self::Error> {
         if command.amount_cents <= 0 {
             return Err(SaleError::RefundNotPositive);
         }

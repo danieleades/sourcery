@@ -76,7 +76,7 @@ pub struct Deposit {
 impl Handle<Deposit> for Account {
     type Error = NonPositiveDeposit;
 
-    fn handle(&self, command: &Deposit) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, command: &Deposit) -> Result<Vec<Self::UpdateEvent>, Self::Error> {
         if command.amount <= 0 {
             return Err(NonPositiveDeposit);
         }

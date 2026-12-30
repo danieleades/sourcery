@@ -121,7 +121,7 @@ impl event::Decode for AccountEvent {
             FundsWithdrawn::KIND => Ok(Self::Withdrawn(
                 store.decode_event(stored).map_err(event::DecodeError::Store)?
             )),
-            _ => Err(event::DecodeError::UnknownKind {
+            _ => Err(event::DecodeError::UnexpectedKind {
                 kind: stored.kind.clone(),
                 expected: Self::KINDS,
             }),
@@ -139,8 +139,10 @@ pub struct Account {
 impl Aggregate for Account {
     const KIND: &'static str = "account";
     type Event = AccountEvent;
-    // Any event can start a stream. To allow only some, use an enum of those.
+    // Any event can come at any point. To allow only some of them at the start
+    // of a stream, or only some later, use an enum of those.
     type CreationEvent = AccountEvent;
+    type UpdateEvent = AccountEvent;
     type Id = String;
 
     fn from_first_event(event: &Self::CreationEvent) -> Self {
@@ -149,7 +151,7 @@ impl Aggregate for Account {
         account
     }
 
-    fn apply_event(&mut self, event: &Self::Event) {
+    fn apply_event(&mut self, event: &Self::UpdateEvent) {
         match event {
             AccountEvent::Deposited(e) => self.balance += e.amount,
             AccountEvent::Withdrawn(e) => self.balance -= e.amount,

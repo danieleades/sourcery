@@ -54,7 +54,7 @@ struct AddItem {
 impl Handle<AddItem> for Inventory {
     type Error = String;
 
-    fn handle(&self, command: &AddItem) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, command: &AddItem) -> Result<Vec<Self::UpdateEvent>, Self::Error> {
         Ok(vec![
             ItemAdded {
                 name: command.name.clone(),
@@ -80,7 +80,7 @@ struct AddNothing;
 impl Handle<AddNothing> for Inventory {
     type Error = String;
 
-    fn handle(&self, _command: &AddNothing) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, _command: &AddNothing) -> Result<Vec<Self::UpdateEvent>, Self::Error> {
         Ok(Vec::new())
     }
 }

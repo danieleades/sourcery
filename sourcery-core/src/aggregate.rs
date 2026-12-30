@@ -25,7 +25,7 @@ pub trait Aggregate {
     /// `"user-account"`, etc.
     const KIND: &'static str;
 
-    /// The sum type of all events this aggregate can produce and handle.
+    /// Any event in this aggregate's streams.
     ///
     /// Generated automatically by `#[derive(Aggregate)]` as `{Struct}Event`.
     type Event;
@@ -41,6 +41,13 @@ pub trait Aggregate {
     /// in `create(...)`. Without `create(...)`, any event can start a stream,
     /// and this is the same type as [`Event`](Self::Event).
     type CreationEvent: Into<Self::Event>;
+
+    /// The events that can come later in a stream.
+    ///
+    /// `#[derive(Aggregate)]` generates `{Struct}UpdateEvent` from the types in
+    /// `events(...)`. Without `create(...)`, this is the same type as
+    /// [`Event`](Self::Event).
+    type UpdateEvent: Into<Self::Event>;
 
     /// Construct aggregate state from its very first event.
     ///
@@ -59,11 +66,10 @@ pub trait Aggregate {
     /// This is called during event replay to rebuild aggregate state from
     /// history.
     ///
-    /// When using `#[derive(Aggregate)]`, this dispatches to your [`Apply<E>`]
-    /// implementations, or to [`Create<E>`] for a creation event. For
-    /// hand-written aggregates, implement this directly with a match
-    /// expression.
-    fn apply_event(&mut self, event: &Self::Event);
+    /// When using `#[derive(Aggregate)]`, this dispatches to your `Apply<E>`
+    /// implementations. For hand-written aggregates, implement this
+    /// directly with a match expression.
+    fn apply_event(&mut self, event: &Self::UpdateEvent);
 }
 // ANCHOR_END: aggregate_trait
 
@@ -74,9 +80,8 @@ pub trait Aggregate {
 /// properly without resorting to `Option<T>` or sentinel values.
 ///
 /// Use the `create(EventType)` attribute on `#[derive(Aggregate)]` to wire
-/// this up automatically. An event creates an aggregate or changes one, so it
-/// needs either this or [`Apply<E>`], never both. If a creation event comes
-/// later in a stream, the aggregate is created afresh.
+/// this up automatically. An event only needs [`Apply<E>`] as well if it can
+/// also come later in a stream.
 ///
 /// ```ignore
 /// struct AccountOpened {
@@ -129,7 +134,7 @@ pub trait Apply<E> {
 /// impl Handle<DepositFunds> for Account {
 ///     type Error = AmountNotPositive;
 ///
-///     fn handle(&self, command: &DepositFunds) -> Result<Vec<Self::Event>, Self::Error> {
+///     fn handle(&self, command: &DepositFunds) -> Result<Vec<Self::UpdateEvent>, Self::Error> {
 ///         if command.amount <= 0 {
 ///             return Err(AmountNotPositive);
 ///         }
@@ -157,7 +162,7 @@ pub trait Handle<C>: Aggregate {
     ///
     /// Returns [`Self::Error`](Self::Error) if the command is
     /// invalid for the current aggregate state.
-    fn handle(&self, command: &C) -> Result<Vec<Self::Event>, Self::Error>;
+    fn handle(&self, command: &C) -> Result<Vec<Self::UpdateEvent>, Self::Error>;
 }
 // ANCHOR_END: handle_trait
 
@@ -172,7 +177,7 @@ pub trait Handle<C>: Aggregate {
 // ANCHOR: created
 pub struct Created<A: Aggregate> {
     pub(crate) first: A::CreationEvent,
-    pub(crate) rest: Vec<A::Event>,
+    pub(crate) rest: Vec<A::UpdateEvent>,
 }
 
 impl<A: Aggregate> Created<A> {
@@ -186,14 +191,14 @@ impl<A: Aggregate> Created<A> {
 
     /// Add another event, saved together with the first.
     #[must_use]
-    pub fn and(mut self, event: impl Into<A::Event>) -> Self {
+    pub fn and(mut self, event: impl Into<A::UpdateEvent>) -> Self {
         self.rest.push(event.into());
         self
     }
 }
 
 /// Add any number of events, saved together with the first.
-impl<A: Aggregate, E: Into<A::Event>> Extend<E> for Created<A> {
+impl<A: Aggregate, E: Into<A::UpdateEvent>> Extend<E> for Created<A> {
     fn extend<I: IntoIterator<Item = E>>(&mut self, events: I) {
         self.rest.extend(events.into_iter().map(Into::into));
     }

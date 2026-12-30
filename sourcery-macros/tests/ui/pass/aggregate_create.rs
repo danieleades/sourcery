@@ -19,10 +19,10 @@ macro_rules! event {
     };
 }
 event!(AccountOpened, "account-opened");
-event!(AccountImported, "account-imported");
+event!(AccountClosed, "account-closed");
 event!(FundsDeposited, "funds-deposited");
 
-/// The creation event doesn't need `Apply`.
+/// Nothing can come after the creation event.
 #[derive(Aggregate)]
 #[aggregate(id = String, create(AccountOpened))]
 pub struct Unchanging;
@@ -33,39 +33,51 @@ impl Create<AccountOpened> for Unchanging {
     }
 }
 
+/// `FundsDeposited` can come first or later.
 #[derive(Debug, PartialEq, Aggregate)]
 #[aggregate(
     id = String,
-    create(AccountOpened, AccountImported),
-    events(FundsDeposited)
+    create(AccountOpened, FundsDeposited),
+    events(FundsDeposited, AccountClosed)
 )]
-pub struct Account(u32);
+pub struct Account(&'static str);
 
 impl Create<AccountOpened> for Account {
     fn create(_: &AccountOpened) -> Self {
-        Self(0)
+        Self("opened")
     }
 }
 
-impl Create<AccountImported> for Account {
-    fn create(_: &AccountImported) -> Self {
-        Self(100)
+impl Create<FundsDeposited> for Account {
+    fn create(_: &FundsDeposited) -> Self {
+        Self("created by a deposit")
     }
 }
 
 impl Apply<FundsDeposited> for Account {
     fn apply(&mut self, _: &FundsDeposited) {
-        self.0 += 1;
+        self.0 = "deposited";
+    }
+}
+
+impl Apply<AccountClosed> for Account {
+    fn apply(&mut self, _: &AccountClosed) {
+        self.0 = "closed";
     }
 }
 
 fn main() {
-    let mut account = Account::from_first_event(&AccountImported.into());
-    assert_eq!(account, Account(100));
-    account.apply_event(&FundsDeposited.into());
-    assert_eq!(account, Account(101));
+    let _ = [
+        AccountEvent::AccountOpened(AccountOpened),
+        AccountEvent::FundsDeposited(FundsDeposited),
+        AccountEvent::AccountClosed(AccountClosed),
+    ];
 
-    // A later creation event starts afresh.
-    account.apply_event(&AccountOpened.into());
-    assert_eq!(account, Account(0));
+    assert_eq!(Account::from_first_event(&AccountOpened.into()).0, "opened");
+    let mut account = Account::from_first_event(&FundsDeposited.into());
+    assert_eq!(account.0, "created by a deposit");
+    account.apply_event(&FundsDeposited.into());
+    assert_eq!(account.0, "deposited");
+    account.apply_event(&AccountClosed.into());
+    assert_eq!(account.0, "closed");
 }

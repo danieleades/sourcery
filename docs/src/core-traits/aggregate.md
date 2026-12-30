@@ -7,8 +7,8 @@ An **aggregate** rebuilds state from events and validates commands to produce ne
 For most aggregates:
 
 1. `#[derive(Aggregate)]`
-2. Implement `Create<E>` for each event that starts a stream
-3. Implement `Apply<E>` for each event that changes the aggregate after that
+2. Implement `Create<E>` for each event that can come first
+3. Implement `Apply<E>` for each event that can come later
 4. Implement `HandleCreate<C>` for create commands
 5. Implement `Handle<C>` for existing aggregate commands
 
@@ -68,7 +68,7 @@ This replays events for that aggregate ID, and returns `None` if there aren't an
 {{#include ../../../sourcery-core/src/aggregate.rs:create_trait}}
 ```
 
-If every event can start a stream, leave out `create(...)`. The aggregate then starts from `Default`, and applies its first event like any other.
+See [which list to use](../derive-macros/aggregate-derive.md#which-list-to-use) for events that can come both first and later, and for aggregates without a creation event.
 
 ### The `Apply<E>` Trait
 

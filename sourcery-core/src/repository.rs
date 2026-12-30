@@ -58,6 +58,10 @@ use crate::{
 /// Internal alias for aggregate load/replay failures.
 type LoadError<S> = projection::Error<<S as event::Store>::Error>;
 
+/// Internal alias for commit failures.
+type CommitError<S> =
+    event::OptimisticCommitError<<S as event::Store>::Position, <S as event::Store>::Error>;
+
 /// Whether a repository snapshots aggregates: [`snapshot::Disabled`] or
 /// [`snapshot::Enabled`].
 ///
@@ -94,25 +98,12 @@ struct LoadedAggregate<A, Pos> {
     events_since_snapshot: u64,
 }
 
-/// The state a commit builds on.
-enum Stream<A, Pos> {
-    /// A new stream, with the aggregate built from its first event.
-    New(A),
-    /// A stream that already has events.
-    Existing(LoadedAggregate<A, Pos>),
-}
-
-/// Build the aggregate from its first event, and gather the events to save.
-fn new_stream<A: Aggregate, Pos>(created: Created<A>) -> (Stream<A, Pos>, NonEmpty<A::Event>) {
-    let Created { first, rest } = created;
-    let stream = Stream::New(A::from_first_event(&first));
-    (
-        stream,
-        NonEmpty {
-            head: first.into(),
-            tail: rest,
-        },
-    )
+/// What a command does to a stream.
+enum Change<A: Aggregate, Pos> {
+    /// Start a new stream.
+    Create(Created<A>),
+    /// Add to the stream that the aggregate was loaded from.
+    Update(LoadedAggregate<A, Pos>, Vec<A::UpdateEvent>),
 }
 
 /// Apply an event to a projection, using every handler registered for it.
@@ -366,7 +357,7 @@ where
         A: Aggregate + Send,
         A::Id: StorageKey<S::Id> + Sync,
         A::CreationEvent: event::Decode,
-        A::Event: event::Decode,
+        A::UpdateEvent: event::Decode,
         M: AggregateSnapshots<S, A> + Sync,
     {
         let key = id.to_key();
@@ -382,7 +373,7 @@ where
     where
         A: Aggregate + Send,
         A::CreationEvent: event::Decode,
-        A::Event: event::Decode,
+        A::UpdateEvent: event::Decode,
         M: AggregateSnapshots<S, A> + Sync,
     {
         let snapshot = self.snapshots.load(id).await;
@@ -405,7 +396,7 @@ where
         while let Some(stored) = events.next().await {
             let stored = stored.map_err(projection::Error::Store)?;
             if let Some(loaded) = &mut loaded {
-                let event = A::Event::from_stored(&stored, &self.store)
+                let event = A::UpdateEvent::from_stored(&stored, &self.store)
                     .map_err(projection::Error::EventDecode)?;
                 loaded.aggregate.apply_event(&event);
                 loaded.version = stored.position;
@@ -427,29 +418,32 @@ where
     /// Commit the events produced by a command and, if one is due, save a
     /// snapshot.
     ///
-    /// `loaded` is the aggregate that handled the command, or `None` for a new
-    /// stream.
-    async fn commit<A>(
+    /// Returns the commit's checkpoint, or `None` if there were no events.
+    ///
+    /// `change` is used up before the future is returned, so that only
+    /// `A::Event` needs to be `Send`.
+    fn commit<A>(
         &self,
         id: &S::Id,
-        stream: Stream<A, S::Position>,
-        events: NonEmpty<A::Event>,
+        change: Change<A, S::Position>,
         metadata: &S::Metadata,
-    ) -> Result<S::Checkpoint, event::OptimisticCommitError<S::Position, S::Error>>
+    ) -> impl Future<Output = Result<Option<S::Checkpoint>, CommitError<S>>> + Send
     where
         A: Aggregate + Send,
         A::Event: event::Kind + Serialize + Send + Sync,
         S::Metadata: Clone,
         M: AggregateSnapshots<S, A> + Sync,
     {
-        // A new aggregate already includes its first event.
-        let (mut aggregate, version, events_since_snapshot, applied) = match stream {
-            Stream::New(aggregate) => (aggregate, None, 0, 1),
-            Stream::Existing(loaded) => (
+        let (mut aggregate, version, events_since_snapshot, first, updates) = match change {
+            Change::Create(Created { first, rest }) => {
+                (A::from_first_event(&first), None, 1, Some(first), rest)
+            }
+            Change::Update(loaded, updates) => (
                 loaded.aggregate,
                 Some(loaded.version),
                 loaded.events_since_snapshot,
-                0,
+                None,
+                updates,
             ),
         };
 
@@ -457,25 +451,35 @@ where
         // will be saved.
         let snapshot = self
             .snapshots
-            .should_snapshot(events_since_snapshot + events.len() as u64)
+            .should_snapshot(events_since_snapshot + updates.len() as u64)
             .then(|| {
-                for event in events.iter().skip(applied) {
+                for event in &updates {
                     aggregate.apply_event(event);
                 }
                 aggregate
             });
 
-        let committed = self
-            .store
-            .commit_events_optimistic::<A::Event>(A::KIND, id, version, events, metadata)
-            .await?;
+        let first = first.into_iter().map(Into::into);
+        let updates = updates.into_iter().map(Into::into);
+        let events = NonEmpty::collect(first.chain(updates));
 
-        if let Some(data) = snapshot {
-            let position = committed.last_position;
-            self.snapshots.save(id, Snapshot { position, data }).await;
+        async move {
+            let Some(events) = events else {
+                return Ok(None);
+            };
+
+            let committed = self
+                .store
+                .commit_events_optimistic::<A::Event>(A::KIND, id, version, events, metadata)
+                .await?;
+
+            if let Some(data) = snapshot {
+                let position = committed.last_position;
+                self.snapshots.save(id, Snapshot { position, data }).await;
+            }
+
+            Ok(Some(committed.checkpoint))
         }
-
-        Ok(committed.checkpoint)
     }
 
     /// Execute a creation command, initialising a new aggregate stream.
@@ -510,15 +514,13 @@ where
         S::Metadata: Clone,
         M: AggregateSnapshots<S, A> + Sync,
     {
-        let (stream, events) = <A as HandleCreate<Cmd>>::handle_create(command)
-            .map(new_stream)
+        let created = <A as HandleCreate<Cmd>>::handle_create(command)
             .map_err(command::CreateError::Rejected)?;
 
         // No preflight existence check: the commit expects a new stream, so it
         // conflicts if there already is one.
-        self.commit(id, stream, events, metadata)
+        self.commit(id, Change::Create(created), metadata)
             .await
-            .map(Some)
             .map_err(command::CreateError::from_commit)
     }
 
@@ -552,7 +554,8 @@ where
     where
         A: Aggregate + Handle<Cmd> + Send,
         A::CreationEvent: event::Decode,
-        A::Event: event::Decode + event::Kind + Serialize + Send + Sync,
+        A::UpdateEvent: event::Decode,
+        A::Event: event::Kind + Serialize + Send + Sync,
         Cmd: Sync,
         S::Metadata: Clone,
         M: AggregateSnapshots<S, A> + Sync,
@@ -563,16 +566,11 @@ where
             .map_err(command::UpdateError::Load)?
             .ok_or(command::UpdateError::NotFound)?;
 
-        let new_events = Handle::<Cmd>::handle(&loaded.aggregate, command)
+        let events = Handle::<Cmd>::handle(&loaded.aggregate, command)
             .map_err(command::UpdateError::Rejected)?;
 
-        let Some(events) = NonEmpty::from_vec(new_events) else {
-            return Ok(None);
-        };
-
-        self.commit(id, Stream::Existing(loaded), events, metadata)
+        self.commit(id, Change::Update(loaded, events), metadata)
             .await
-            .map(Some)
             .map_err(command::UpdateError::from_commit)
     }
 
@@ -618,7 +616,8 @@ where
     where
         A: Aggregate + Handle<Cmd> + HandleCreate<Cmd, Error = <A as Handle<Cmd>>::Error> + Send,
         A::CreationEvent: event::Decode,
-        A::Event: event::Decode + event::Kind + Serialize + Send + Sync,
+        A::UpdateEvent: event::Decode,
+        A::Event: event::Kind + Serialize + Send + Sync,
         Cmd: Sync,
         S::Metadata: Clone,
         M: AggregateSnapshots<S, A> + Sync,
@@ -628,28 +627,20 @@ where
             .await
             .map_err(command::UpsertError::Load)?;
 
-        if let Some(loaded) = loaded {
-            let new_events = Handle::<Cmd>::handle(&loaded.aggregate, command)
-                .map_err(command::UpsertError::Rejected)?;
+        let change = match loaded {
+            Some(loaded) => {
+                let events = Handle::<Cmd>::handle(&loaded.aggregate, command)
+                    .map_err(command::UpsertError::Rejected)?;
+                Change::Update(loaded, events)
+            }
+            None => <A as HandleCreate<Cmd>>::handle_create(command)
+                .map(Change::Create)
+                .map_err(command::UpsertError::Rejected)?,
+        };
 
-            let Some(events) = NonEmpty::from_vec(new_events) else {
-                return Ok(None);
-            };
-
-            self.commit(id, Stream::Existing(loaded), events, metadata)
-                .await
-                .map(Some)
-                .map_err(command::UpsertError::from_commit)
-        } else {
-            let (stream, events) = <A as HandleCreate<Cmd>>::handle_create(command)
-                .map(new_stream)
-                .map_err(command::UpsertError::Rejected)?;
-
-            self.commit(id, stream, events, metadata)
-                .await
-                .map(Some)
-                .map_err(command::UpsertError::from_commit)
-        }
+        self.commit(id, change, metadata)
+            .await
+            .map_err(command::UpsertError::from_commit)
     }
 }
 

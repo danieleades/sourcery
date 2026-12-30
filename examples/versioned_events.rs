@@ -327,7 +327,7 @@ impl HandleCreate<PlaceOrder> for Order {
 impl Handle<ShipOrder> for Order {
     type Error = OrderError;
 
-    fn handle(&self, command: &ShipOrder) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, command: &ShipOrder) -> Result<Vec<Self::UpdateEvent>, Self::Error> {
         if self.status != OrderStatus::Pending {
             return Err(OrderError::CannotShip);
         }
@@ -343,7 +343,7 @@ impl Handle<ShipOrder> for Order {
 impl Handle<CancelOrder> for Order {
     type Error = OrderError;
 
-    fn handle(&self, command: &CancelOrder) -> Result<Vec<Self::Event>, Self::Error> {
+    fn handle(&self, command: &CancelOrder) -> Result<Vec<Self::UpdateEvent>, Self::Error> {
         if self.status != OrderStatus::Pending {
             return Err(OrderError::CannotCancel);
         }
