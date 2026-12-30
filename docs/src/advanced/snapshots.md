@@ -45,6 +45,8 @@ The store decides *how* snapshots are saved, and the policy decides *when*.
 
 Policies work the same way for subscriptions, reactor checkpoints and projection snapshots. Each takes its own policy, so they can share one store and still save at different rates.
 
+Subscriptions and reactors also save when you call `stop()`, even if fewer than `n` events have accumulated. So after a clean shutdown, they carry on from where they stopped. `Never` still never saves.
+
 ## The `snapshot::Store` Trait
 
 ```rust,ignore

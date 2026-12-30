@@ -43,6 +43,10 @@ pub struct Snapshot<Pos, Data> {
 ///
 /// Passed alongside a [`Store`], so one store can serve several uses at
 /// different cadences.
+///
+/// A subscription or reactor also saves when it is stopped, so that it carries
+/// on from there when it starts again. Only [`Never`](Self::Never) prevents
+/// that.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum Policy {
@@ -70,6 +74,15 @@ impl Policy {
                 Self::Every(threshold) => events_since >= threshold,
                 Self::Never => false,
             }
+    }
+
+    /// The policy to use for the last save before stopping, when anything left
+    /// unsaved would have to be repeated.
+    pub(crate) const fn on_stop(self) -> Self {
+        match self {
+            Self::Always | Self::Every(_) => Self::Always,
+            Self::Never => Self::Never,
+        }
     }
 }
 
@@ -197,27 +210,6 @@ impl<SS> Enabled<SS> {
     pub(crate) const fn new(store: SS, policy: Policy) -> Self {
         Self { store, policy }
     }
-
-    /// Save a snapshot if the policy says it is due, resetting `events_since`
-    /// once it is saved.
-    pub(crate) async fn save_if_due<Id, T>(
-        &self,
-        kind: &str,
-        id: &Id,
-        events_since: &mut u64,
-        snapshot: Snapshot<SS::Position, T>,
-    ) -> Result<(), SS::Error>
-    where
-        Id: Sync,
-        T: Serialize + Send,
-        SS: Store<Id>,
-    {
-        if self.policy.is_due(*events_since) {
-            self.store.save(kind, id, snapshot).await?;
-            *events_since = 0;
-        }
-        Ok(())
-    }
 }
 
 #[cfg(test)]
@@ -237,5 +229,13 @@ mod tests {
         assert_eq!(due(Policy::Always), [false, true, true, true, true]);
         assert_eq!(due(Policy::Every(3)), [false, false, false, true, true]);
         assert_eq!(due(Policy::Never), [false; 5]);
+    }
+
+    #[test]
+    fn stopping_saves_anything_unsaved_except_with_never() {
+        let due = |policy: Policy| [0, 1, 2].map(|n| policy.on_stop().is_due(n));
+        assert_eq!(due(Policy::Always), [false, true, true]);
+        assert_eq!(due(Policy::Every(3)), [false, true, true]);
+        assert_eq!(due(Policy::Never), [false; 3]);
     }
 }

@@ -239,57 +239,146 @@ async fn reactor_with_checkpoints_resumes_after_persisted_checkpoint() {
     second.stop().await.unwrap();
 }
 
+/// Start a reactor, wait for it to catch up, and return it with what it
+/// received.
+async fn caught_up_recorder(
+    repo: &Repository<inmemory::Store<String, ()>>,
+    checkpoints: &snapshot::inmemory::Store<u64>,
+    policy: snapshot::Policy,
+) -> (
+    reactor::Running<u64, inmemory::Error, snapshot::inmemory::Error>,
+    Vec<String>,
+) {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let reactor = repo
+        .react(RecordingReactor::new(Arc::clone(&seen)))
+        .with_checkpoints(checkpoints.clone(), policy)
+        .start()
+        .await
+        .unwrap();
+    reactor.caught_up().await.unwrap();
+    let seen = seen.lock().expect("seen lock poisoned").clone();
+    (reactor, seen)
+}
+
 #[tokio::test]
 async fn reactor_with_batched_checkpoints_resumes_from_last_persisted_batch() {
-    let store = inmemory::Store::new();
-    let repo = Repository::new(store);
-    // `every(2)` persists a checkpoint only on every second processed event.
-    let checkpoints = sourcery::snapshot::inmemory::Store::<u64>::new();
+    let repo = Repository::new(inmemory::Store::new());
+    let checkpoints = snapshot::inmemory::Store::new();
+    for name in ["apple", "banana", "cherry"] {
+        add_item(&repo, "inv1", name).await;
+    }
 
-    // Three historical events. With `every(2)`, the checkpoint advances to the
-    // second event ("banana"); the third ("cherry") is processed but left in an
-    // un-checkpointed partial batch.
-    add_item(&repo, "inv1", "apple").await;
-    add_item(&repo, "inv1", "banana").await;
-    add_item(&repo, "inv1", "cherry").await;
+    let policy = snapshot::Policy::Every(2);
+    let (first, seen) = caught_up_recorder(&repo, &checkpoints, policy).await;
+    assert_eq!(seen, ["apple", "banana", "cherry"]);
 
-    let first_seen = Arc::new(Mutex::new(Vec::new()));
-    let first = repo
-        .react(RecordingReactor::new(Arc::clone(&first_seen)))
-        .with_checkpoints(checkpoints.clone(), snapshot::Policy::Every(2))
-        .start()
-        .await
-        .unwrap();
-    first.caught_up().await.unwrap();
+    // The first reactor hasn't been stopped, so this is what a restart after a
+    // crash would find: a checkpoint at "banana".
+    let (second, seen) = caught_up_recorder(&repo, &checkpoints, policy).await;
+    assert_eq!(seen, ["cherry"]);
+
     first.stop().await.unwrap();
+    second.stop().await.unwrap();
+}
 
-    add_item(&repo, "inv1", "date").await;
+#[tokio::test]
+async fn stopping_a_reactor_saves_its_progress_unless_the_policy_is_never() {
+    for (policy, seen_after_restart) in [
+        (snapshot::Policy::Every(100), vec!["cherry"]),
+        (snapshot::Policy::Never, vec!["apple", "banana", "cherry"]),
+    ] {
+        let repo = Repository::new(inmemory::Store::new());
+        let checkpoints = snapshot::inmemory::Store::new();
+        add_item(&repo, "inv1", "apple").await;
+        add_item(&repo, "inv1", "banana").await;
 
-    let second_seen = Arc::new(Mutex::new(Vec::new()));
-    let second = repo
-        .react(RecordingReactor::new(Arc::clone(&second_seen)))
-        .with_checkpoints(checkpoints, snapshot::Policy::Every(2))
-        .start()
+        let (first, seen) = caught_up_recorder(&repo, &checkpoints, policy).await;
+        assert_eq!(seen, ["apple", "banana"]);
+        first.stop().await.unwrap();
+
+        add_item(&repo, "inv1", "cherry").await;
+        let (second, seen) = caught_up_recorder(&repo, &checkpoints, policy).await;
+        assert_eq!(seen, seen_after_restart, "{policy:?}");
+        second.stop().await.unwrap();
+    }
+}
+
+/// Records each item, but can't handle a "sprout" until it is told to.
+struct PickyReactor {
+    seen: Arc<Mutex<Vec<String>>>,
+    accepts_sprouts: bool,
+}
+
+impl Reactor for PickyReactor {
+    type AggregateId = String;
+    type Metadata = ();
+
+    const KIND: &'static str = "picky-reactor";
+
+    fn filters<S>(&self) -> reactor::Filters<S, Self>
+    where
+        S: sourcery::event::Store<Id = Self::AggregateId, Metadata = Self::Metadata>,
+    {
+        reactor::Filters::new().event::<ItemAdded>()
+    }
+}
+
+impl React<ItemAdded> for PickyReactor {
+    fn react(
+        &self,
+        _ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
+        event: &ItemAdded,
+    ) -> impl Future<Output = Result<(), reactor::Failure>> + Send {
+        self.seen
+            .lock()
+            .expect("seen lock poisoned")
+            .push(event.name.clone());
+        std::future::ready(if event.name == "sprout" && !self.accepts_sprouts {
+            Err(reactor::Failure::retry(io::Error::other("no sprouts")))
+        } else {
+            Ok(())
+        })
+    }
+}
+
+#[tokio::test]
+async fn stopping_a_reactor_during_a_retry_saves_only_what_it_finished() {
+    let repo = Repository::new(inmemory::Store::new());
+    let checkpoints = snapshot::inmemory::Store::<u64>::new();
+    let start = async |accepts_sprouts| {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let reactor = repo
+            .react(PickyReactor {
+                seen: Arc::clone(&seen),
+                accepts_sprouts,
+            })
+            .with_checkpoints(checkpoints.clone(), snapshot::Policy::Every(100))
+            .with_retry(RetryPolicy::exponential(
+                Duration::from_secs(60),
+                Duration::from_secs(60),
+                None,
+            ))
+            .start()
+            .await
+            .unwrap();
+        (reactor, seen)
+    };
+    add_item(&repo, "inv1", "apple").await;
+    add_item(&repo, "inv1", "sprout").await;
+
+    let (first, seen) = start(false).await;
+    while seen.lock().expect("seen lock poisoned").len() < 2 {
+        tokio::task::yield_now().await;
+    }
+    tokio::time::timeout(Duration::from_secs(5), first.stop())
         .await
+        .expect("stopping must interrupt the retry")
         .unwrap();
+
+    let (second, seen) = start(true).await;
     second.caught_up().await.unwrap();
-
-    assert_eq!(
-        *first_seen.lock().expect("seen lock poisoned"),
-        vec![
-            "apple".to_string(),
-            "banana".to_string(),
-            "cherry".to_string()
-        ]
-    );
-    // Resume must restart after the last *persisted* checkpoint ("banana"), so
-    // the second runner re-delivers the un-checkpointed tail ("cherry") and the
-    // new live event ("date") — and nothing before "banana".
-    assert_eq!(
-        *second_seen.lock().expect("seen lock poisoned"),
-        vec!["cherry".to_string(), "date".to_string()]
-    );
-
+    assert_eq!(*seen.lock().expect("seen lock poisoned"), ["sprout"]);
     second.stop().await.unwrap();
 }
 
@@ -794,6 +883,31 @@ async fn reactor_can_be_stopped_while_retrying_its_checkpoint() {
 
     // Progress is still unsaved, which the caller is told about.
     assert!(matches!(stopped, Ok(Err(reactor::Error::Checkpoint(_)))));
+}
+
+#[tokio::test]
+async fn stopping_a_reactor_reports_progress_it_cannot_save() {
+    let repo = Repository::new(inmemory::Store::new());
+    let checkpoints = FlakyCheckpointStore::new(1);
+    let reactor = repo
+        .react(RecordingReactor::new(Arc::new(Mutex::new(Vec::new()))))
+        .with_checkpoints(checkpoints, snapshot::Policy::Every(100))
+        .start()
+        .await
+        .unwrap();
+    // With nothing to save, it doesn't try to.
+    reactor.stop().await.unwrap();
+
+    add_item(&repo, "inv1", "apple").await;
+    let reactor = repo
+        .react(RecordingReactor::new(Arc::new(Mutex::new(Vec::new()))))
+        .with_checkpoints(FlakyCheckpointStore::new(1), snapshot::Policy::Every(100))
+        .start()
+        .await
+        .unwrap();
+    reactor.caught_up().await.unwrap();
+    let error = reactor.stop().await.unwrap_err();
+    assert!(matches!(error, reactor::Error::Checkpoint(_)));
 }
 
 #[tokio::test]

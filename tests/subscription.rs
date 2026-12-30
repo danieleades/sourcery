@@ -12,7 +12,9 @@ use sourcery::{
     Aggregate, Apply, ApplyProjection, Create, Created, DomainEvent, EventContext, Handle,
     HandleCreate, Projection, Repository, command,
     event::{NonEmpty, Store as _, inmemory},
-    snapshot, subscription,
+    projection,
+    snapshot::{self, Store as _},
+    subscription,
 };
 use tokio_stream::StreamExt;
 
@@ -256,6 +258,44 @@ async fn subscription_with_snapshot_resumes() {
     assert_eq!(sub2.current().count, 3);
 
     sub2.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn stopping_a_subscription_saves_a_snapshot_unless_the_policy_is_never() {
+    for (policy, saves) in [
+        (snapshot::Policy::Every(10), true),
+        (snapshot::Policy::Never, false),
+    ] {
+        let repo = Repository::new(inmemory::Store::new());
+        let snapshots = snapshot::inmemory::Store::<u64>::new();
+        let start = || {
+            repo.subscribe::<ItemCount>(())
+                .with_snapshots(snapshots.clone(), policy)
+                .start()
+        };
+        for name in ["a", "b", "c"] {
+            add_item(&repo, "inv1", name).await;
+        }
+
+        let subscription = start().await.unwrap();
+        let id = projection::SnapshotId::new::<ItemCount, inmemory::Store<String, ()>>(&());
+        let saved = async || {
+            snapshots
+                .load::<ItemCount>(ItemCount::KIND, &id)
+                .await
+                .unwrap()
+                .map(|snapshot| (snapshot.position, snapshot.data.count))
+        };
+        assert_eq!(saved().await, None);
+
+        subscription.stop().await.unwrap();
+        assert_eq!(saved().await, saves.then_some((2, 3)), "{policy:?}");
+
+        // Nothing is counted twice after a restart.
+        let subscription = start().await.unwrap();
+        assert_eq!(subscription.current().count, 3);
+        subscription.stop().await.unwrap();
+    }
 }
 
 // ============================================================================
