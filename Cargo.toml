@@ -9,7 +9,7 @@ members = [
 ]
 
 [workspace.package]
-license = "AGPL-3.0-only"
+license = "AGPL-3.0-only OR LicenseRef-Sourcery-Commercial"
 edition = "2024"
 version = "0.2.0"
 rust-version = "1.100"
