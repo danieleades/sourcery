@@ -386,7 +386,8 @@ where
     /// Persist reactor progress to `store` when `policy` says so.
     ///
     /// After a crash, events since the last saved checkpoint are delivered
-    /// again. [`Running::stop`] saves a checkpoint first, except with
+    /// again. A reactor that fails or is [stopped](Running::stop) saves a
+    /// checkpoint first, except with
     /// [`Policy::Never`](snapshot::Policy::Never).
     ///
     /// The checkpoint is kept when you change which events the reactor

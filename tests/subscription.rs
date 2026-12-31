@@ -614,6 +614,83 @@ async fn start_returns_the_error_that_stopped_catch_up() {
     assert!(matches!(result, Err(subscription::Error::EventDecode(_))));
 }
 
+/// Isn't one of the events that `Inventory` lists.
+#[derive(Clone, Serialize, Deserialize, DomainEvent)]
+#[event(kind = "item-removed")]
+struct ItemRemoved {}
+
+/// Handles `ItemRemoved` twice, and the second handler can't decode it.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct StockLevel {
+    added: u32,
+    removed: u32,
+}
+
+impl Projection for StockLevel {
+    type AggregateId = String;
+    type InstanceId = ();
+    type Metadata = ();
+
+    const KIND: &'static str = "stock-level";
+
+    fn init((): &()) -> Self {
+        Self::default()
+    }
+
+    fn filters<S>((): &()) -> projection::Filters<S, Self>
+    where
+        S: sourcery::event::Store<Id = Self::AggregateId, Metadata = Self::Metadata>,
+    {
+        projection::Filters::new()
+            .event::<ItemRemoved>()
+            .events_for::<Inventory>(&"inv1".to_string())
+    }
+}
+
+impl ApplyProjection<ItemRemoved> for StockLevel {
+    fn apply_projection(&mut self, _ctx: EventContext<'_, String, ()>, _event: &ItemRemoved) {
+        self.removed += 1;
+    }
+}
+
+impl ApplyProjection<InventoryEvent> for StockLevel {
+    fn apply_projection(&mut self, _ctx: EventContext<'_, String, ()>, _event: &InventoryEvent) {
+        self.added += 1;
+    }
+}
+
+#[tokio::test]
+async fn a_subscription_does_not_save_a_partly_applied_event() {
+    let store = inmemory::Store::<String, ()>::new();
+    let repo = Repository::new(store.clone());
+    add_item(&repo, "inv1", "a").await;
+    add_item(&repo, "inv1", "b").await;
+    store
+        .commit_events(
+            Inventory::KIND,
+            &"inv1".to_string(),
+            NonEmpty::singleton(ItemRemoved {}),
+            &(),
+        )
+        .await
+        .unwrap();
+    let snapshots = snapshot::inmemory::Store::<u64>::new();
+
+    let result = repo
+        .subscribe::<StockLevel>(())
+        .with_snapshots(snapshots.clone(), snapshot::Policy::Every(100))
+        .start()
+        .await;
+    assert!(matches!(result, Err(subscription::Error::EventDecode(_))));
+
+    let id = projection::SnapshotId::new::<StockLevel, inmemory::Store<String, ()>>(&());
+    let saved = snapshots
+        .load::<StockLevel>(StockLevel::KIND, &id)
+        .await
+        .unwrap();
+    assert_eq!(saved.map(|saved| saved.data), None);
+}
+
 /// Without snapshots, a projection can hold things that can't be serialised.
 #[derive(Clone, Default, Projection)]
 #[projection(kind = "shared-count", events(ItemAdded))]

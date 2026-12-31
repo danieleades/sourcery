@@ -519,6 +519,67 @@ async fn reactor_fatal_error_surfaces_as_reaction_error() {
 }
 
 #[tokio::test]
+async fn a_failed_reactor_saves_what_it_finished_unless_the_policy_is_never() {
+    for (policy, seen_after_restart) in [
+        (snapshot::Policy::Every(100), vec!["sprout"]),
+        (snapshot::Policy::Never, vec!["apple", "banana", "sprout"]),
+    ] {
+        let repo = Repository::new(inmemory::Store::new());
+        let checkpoints = snapshot::inmemory::Store::<u64>::new();
+        for name in ["apple", "banana", "sprout"] {
+            add_item(&repo, "inv1", name).await;
+        }
+        let start = async |accepts_sprouts| {
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let reactor = repo
+                .react(PickyReactor {
+                    seen: Arc::clone(&seen),
+                    accepts_sprouts,
+                })
+                .with_checkpoints(checkpoints.clone(), policy)
+                .with_retry(quick_retry(Some(0)))
+                .start()
+                .await
+                .unwrap();
+            (reactor, seen)
+        };
+
+        let (first, _) = start(false).await;
+        let error = failure_during_catch_up(first).await;
+        assert!(matches!(error, reactor::Error::Reaction(_)));
+
+        let (second, seen) = start(true).await;
+        second.caught_up().await.unwrap();
+        second.stop().await.unwrap();
+        assert_eq!(*seen.lock().unwrap(), seen_after_restart, "{policy:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_failed_reactor_that_cannot_save_reports_the_first_error() {
+    let repo = Repository::new(inmemory::Store::new());
+    add_item(&repo, "inv1", "apple").await;
+    add_item(&repo, "inv1", "sprout").await;
+    let checkpoints = FlakyCheckpointStore::new(1);
+
+    let reactor = repo
+        .react(PickyReactor {
+            seen: Arc::new(Mutex::new(Vec::new())),
+            accepts_sprouts: false,
+        })
+        .with_checkpoints(checkpoints.clone(), snapshot::Policy::Every(100))
+        .with_retry(quick_retry(Some(0)))
+        .start()
+        .await
+        .unwrap();
+
+    let error = failure_during_catch_up(reactor).await;
+    assert!(matches!(error, reactor::Error::Reaction(_)), "{error}");
+    let failures_left = checkpoints.failures.load(Ordering::SeqCst);
+    assert_eq!(failures_left, 0, "it must have tried to save");
+}
+
+#[tokio::test]
 async fn reactor_exhausting_max_retries_surfaces_as_reaction_error() {
     let store = inmemory::Store::new();
     let repo = Repository::new(store);
