@@ -35,23 +35,52 @@ If the two changes must never be seen apart, consider making them one aggregate,
 
 Never change a reactor's `kind`. Under a new name it has no saved progress, so it would start from the first event and repeat every side effect. That is why it has no default.
 
-To choose events in another way, such as only those of one aggregate, implement `Reactor` yourself. `filters` offers the same choices as [a projection's](../core-traits/projections.md):
+## Running Several Side by Side
+
+To run the same reactor several times, such as once for each URL that wants to hear about orders, mark the field that tells them apart:
+
+```rust,ignore
+#[derive(Reactor)]
+#[reactor(kind = "webhook", events(OrderPlaced))]
+struct Webhook {
+    #[reactor(instance_id)]
+    url: String,
+    client: HttpClient,
+}
+```
+
+Each one saves its own progress, under its `kind` and its instance ID. Without the marker, they would share their progress, and one could miss events after a restart. Like `kind`, an instance ID must never change.
+
+If it takes several values to tell them apart, put them in a struct and mark that. Leave out anything that you might change later, such as a timeout.
+
+## Choosing Events in Another Way
+
+To choose events by anything other than their type, implement `Reactor` yourself. `filters` offers the same choices as [a projection's](../core-traits/projections.md). This reactor follows one customer:
 
 ```rust,ignore
 impl Reactor for VipOrders {
     type AggregateId = String;
     type Metadata = ();
+    type InstanceId = String;
 
     const KIND: &'static str = "vip-orders";
 
-    fn filters<S>(&self) -> reactor::Filters<S, Self>
+    fn instance_id(&self) -> &String {
+        &self.customer_id
+    }
+
+    fn filters<S>(customer_id: &String) -> reactor::Filters<S, Self>
     where
         S: event::Store<Id = Self::AggregateId, Metadata = Self::Metadata>,
     {
-        reactor::Filters::new().events_for::<Customer>(&self.customer_id)
+        reactor::Filters::new().events_for::<Customer>(customer_id)
     }
 }
 ```
+
+`filters` only receives the instance ID, so that what a reactor follows always matches the progress it has saved.
+
+To follow many customers, use one reactor for all of them instead, and check `ctx.aggregate_id` where they need different treatment.
 
 ## Starting a Reactor
 

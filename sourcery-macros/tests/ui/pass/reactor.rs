@@ -39,7 +39,32 @@ where
 
 impl<T: Send + Sync + 'static> React<OrderPlaced> for Audit<T> {}
 
+/// Runs once for each URL.
+#[derive(Reactor)]
+#[reactor(kind = "webhook", events(OrderPlaced))]
+pub struct Webhook<T: Send + Sync + 'static> {
+    client: T,
+    #[reactor(instance_id)]
+    url: String,
+}
+
+impl<T: Send + Sync + 'static> React<OrderPlaced> for Webhook<T> {}
+
+#[derive(Reactor)]
+#[reactor(kind = "shard", events(OrderPlaced))]
+pub struct Shard((), #[reactor(instance_id)] u8);
+
+impl React<OrderPlaced> for Shard {}
+
 fn main() {
+    let () = Shipping.instance_id();
+    let webhook = Webhook {
+        client: (),
+        url: "example.com".to_string(),
+    };
+    assert_eq!(webhook.instance_id(), "example.com");
+    assert_eq!(*Shard((), 7).instance_id(), 7);
+
     assert_eq!(Shipping::KIND, "shipping");
     assert_eq!(Audit::<()>::KIND, "store.audit");
 }

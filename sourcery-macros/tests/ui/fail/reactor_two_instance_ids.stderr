@@ -1,0 +1,27 @@
+error: only one field can be the instance ID: to use several, put them in a struct
+  --> tests/ui/fail/reactor_two_instance_ids.rs:23:15
+   |
+23 |     #[reactor(instance_id)]
+   |               ^^^^^^^^^^^
+
+error[E0277]: the trait bound `Webhook: Reactor` is not satisfied
+  --> tests/ui/fail/reactor_two_instance_ids.rs:27:29
+   |
+27 | impl React<OrderPlaced> for Webhook {}
+   |                             ^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `Reactor` is not implemented for `Webhook`
+  --> tests/ui/fail/reactor_two_instance_ids.rs:20:1
+   |
+20 | pub struct Webhook {
+   | ^^^^^^^^^^^^^^^^^^
+help: this trait has no implementations, consider adding one
+  --> tests/ui/fail/../common.rs
+   |
+   | pub trait Reactor: Send + Sync + Sized + 'static {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: required by a bound in `React`
+  --> tests/ui/fail/../common.rs
+   |
+   | pub trait React<E>: Reactor {}
+   |                     ^^^^^^^ required by this bound in `React`

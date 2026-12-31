@@ -155,8 +155,11 @@ pub trait Reactor: Send + Sync + Sized + 'static {
     const KIND: &'static str;
     type AggregateId;
     type Metadata;
+    type InstanceId;
 
-    fn filters<S>(&self) -> reactor::Filters<S, Self>
+    fn instance_id(&self) -> &Self::InstanceId;
+
+    fn filters<S>(instance_id: &Self::InstanceId) -> reactor::Filters<S, Self>
     where
         S: event::Store<Id = Self::AggregateId, Metadata = Self::Metadata>;
 }
