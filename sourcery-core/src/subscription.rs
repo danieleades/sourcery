@@ -781,9 +781,12 @@ where
     S: Store,
 {
     /// Error surfaced by this consumer.
-    type Error: From<Error<S::Error>> + Send + 'static;
+    type Error: From<Error<S::Error>> + Display + Send + 'static;
 
     /// Handle one already-deduplicated matching event.
+    ///
+    /// [`save_on_stop`](Self::save_on_stop) is still called after an error, and
+    /// must not save anything from the event that failed.
     fn on_event<'a>(
         &'a mut self,
         checkpoint: &'a S::Checkpoint,
@@ -802,8 +805,8 @@ where
     ) -> impl Future<Output = Result<RunEventOutcome, Self::Error>> + Send + 'a;
 
     /// Save any progress that hasn't been, unless the snapshot policy is
-    /// [`Never`](snapshot::Policy::Never). Called once, when stopping, so it
-    /// makes only one attempt.
+    /// [`Never`](snapshot::Policy::Never). Called once, when stopping or after a
+    /// failure, so it makes only one attempt.
     fn save_on_stop<'a>(
         &'a mut self,
         checkpoint: &'a S::Checkpoint,
@@ -830,7 +833,7 @@ where
     Strategy: RunStrategy<S> + 'static,
 {
     /// Drive the shared catch-up + live loop. Returns `Ok` only when asked to
-    /// stop.
+    /// stop. Saves progress however the loop ends.
     pub(crate) async fn run(
         mut self,
         store: S,
@@ -851,23 +854,27 @@ where
                     let Some(result) = item else {
                         break Err(Error::StreamEnded.into());
                     };
-                    if matches!(
-                        self
-                        .handle_delivery(result, &store, &mut stop_rx)
-                        .await?,
-                        RunEventOutcome::Stop
-                    ) {
-                        tracing::debug!("subscription stopped during event handling");
-                        break Ok(());
+                    match self.handle_delivery(result, &store, &mut stop_rx).await {
+                        Ok(RunEventOutcome::Processed) => {}
+                        Ok(RunEventOutcome::Stop) => {
+                            tracing::debug!("subscription stopped during event handling");
+                            break Ok(());
+                        }
+                        Err(error) => break Err(error),
                     }
                 }
             }
         };
 
-        if let Some(checkpoint) = &self.last_checkpoint {
-            self.strategy.save_on_stop(checkpoint).await?;
+        let saved = match &self.last_checkpoint {
+            Some(checkpoint) => self.strategy.save_on_stop(checkpoint).await,
+            None => Ok(()),
+        };
+        if let (Err(_), Err(error)) = (&result, &saved) {
+            // The caller only gets the first error.
+            tracing::warn!(%error, "failed to save progress after an earlier error");
         }
-        result
+        result.and(saved)
     }
 
     /// Apply one stream item: advance the global cursor on a frontier, or
@@ -975,7 +982,12 @@ where
     ) -> impl Future<Output = Result<RunEventOutcome, Self::Error>> + Send + 'a {
         async move {
             for handler in self.routes.handlers_for(event) {
-                handler(&mut self.projection, event, store).map_err(Error::EventDecode)?;
+                if let Err(error) = handler(&mut self.projection, event, store) {
+                    // An earlier handler may have applied this event. Go back
+                    // to the state before it, which is safe to save.
+                    self.projection = self.state_tx.borrow().clone();
+                    return Err(Error::EventDecode(error));
+                }
             }
 
             self.events_since_snapshot += 1;
