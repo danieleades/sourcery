@@ -49,6 +49,29 @@ async fn migrate_creates_every_table_and_is_idempotent() {
     }
 }
 
+/// `CREATE TABLE IF NOT EXISTS` can fail here by itself. That depends on
+/// timing, so this tries several times.
+#[tokio::test]
+async fn migrate_can_run_concurrently() {
+    let db = TestDb::new().await;
+
+    for _ in 0..10 {
+        let migrations: Vec<_> = (0..6)
+            .map(|_| {
+                let pool = db.pool.clone();
+                tokio::spawn(async move { migrate(&pool).await })
+            })
+            .collect();
+        for migration in migrations {
+            migration.await.unwrap().unwrap();
+        }
+        sqlx::query("DROP TABLE es_snapshots, es_checkpoints")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+    }
+}
+
 #[tokio::test]
 async fn load_returns_none_for_nonexistent_snapshot() {
     let db = TestDb::new().await;
