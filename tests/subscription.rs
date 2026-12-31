@@ -660,7 +660,7 @@ impl ApplyProjection<InventoryEvent> for StockLevel {
 }
 
 #[tokio::test]
-async fn a_failed_subscription_saves_nothing_from_the_event_that_failed() {
+async fn a_subscription_does_not_save_a_partly_applied_event() {
     let store = inmemory::Store::<String, ()>::new();
     let repo = Repository::new(store.clone());
     add_item(&repo, "inv1", "a").await;
@@ -687,14 +687,8 @@ async fn a_failed_subscription_saves_nothing_from_the_event_that_failed() {
     let saved = snapshots
         .load::<StockLevel>(StockLevel::KIND, &id)
         .await
-        .unwrap()
-        .expect("the first two events must be saved");
-    assert_eq!(saved.position, 1);
-    let expected = StockLevel {
-        added: 2,
-        removed: 0,
-    };
-    assert_eq!(saved.data, expected);
+        .unwrap();
+    assert_eq!(saved.map(|saved| saved.data), None);
 }
 
 /// Without snapshots, a projection can hold things that can't be serialised.

@@ -983,9 +983,9 @@ where
         async move {
             for handler in self.routes.handlers_for(event) {
                 if let Err(error) = handler(&mut self.projection, event, store) {
-                    // An earlier handler may have applied this event. Go back
-                    // to the state before it, which is safe to save.
-                    self.projection = self.state_tx.borrow().clone();
+                    // An earlier handler may have applied this event already,
+                    // so there is nothing that is safe to save.
+                    self.events_since_snapshot = 0;
                     return Err(Error::EventDecode(error));
                 }
             }
