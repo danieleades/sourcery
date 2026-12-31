@@ -267,7 +267,7 @@ fn generate_event_enum(
         }
 
         impl ::serde::Serialize for #name {
-            fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+            fn serialize<S>(&self, serializer: S) -> ::core::result::Result<S::Ok, S::Error>
             where
                 S: ::serde::Serializer,
             {
@@ -283,7 +283,7 @@ fn generate_event_enum(
             fn from_stored<S: ::sourcery::event::Store>(
                 stored: &::sourcery::event::Envelope<S::Id, S::Position, S::Data, S::Metadata>,
                 store: &S,
-            ) -> Result<Self, ::sourcery::event::DecodeError<S::Error>> {
+            ) -> ::core::result::Result<Self, ::sourcery::event::DecodeError<S::Error>> {
                 match stored.kind.as_str() {
                     #(<#event_types as ::sourcery::DomainEvent>::KIND => Ok(Self::#variant_names(
                         store.decode_event(stored).map_err(::sourcery::event::DecodeError::Store)?
