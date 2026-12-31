@@ -636,7 +636,8 @@ where
     P::Metadata: Send,
     M: ProjectionSnapshots<S, P> + Send + Sync + 'static,
 {
-    /// Create a builder. Called internally by [`Repository::subscribe`].
+    /// Create a builder. Called internally by
+    /// [`Repository::subscribe`](crate::repository::Repository::subscribe).
     pub(crate) const fn new(store: S, snapshots: M, instance_id: P::InstanceId) -> Self {
         Self {
             store,
