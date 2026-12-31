@@ -91,7 +91,7 @@ jobs:
         with:
           toolchain: ${{ env.NIGHTLY_VERSION }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - run: cargo doc --workspace --all-features --no-deps
+      - run: cargo doc --workspace --all-features --no-deps --document-private-items
         env:
           # Build as docs.rs does, so feature badges are checked too.
           RUSTDOCFLAGS: -D warnings --cfg docsrs
