@@ -127,7 +127,6 @@ impl Decode for ! {
 /// - `Metadata`: Infrastructure metadata type (timestamps, causation tracking,
 ///   etc.)
 /// - `Data`: Serialised event payload type (e.g., `serde_json::Value` for JSON)
-// ANCHOR: event_store_trait
 pub trait Store: Send + Sync {
     /// Aggregate identifier type.
     ///
@@ -279,7 +278,6 @@ pub trait Store: Send + Sync {
         Item = Result<Envelope<Self::Id, Self::Position, Self::Data, Self::Metadata>, Self::Error>,
     > + Send;
 }
-// ANCHOR_END: event_store_trait
 
 /// An event loaded from the store.
 ///

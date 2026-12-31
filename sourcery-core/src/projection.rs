@@ -28,7 +28,6 @@ use crate::{
 /// `init()` constructs a fresh instance from the instance identifier,
 /// allowing instance-aware projections to capture their identity at
 /// construction time rather than inferring it from the first event.
-// ANCHOR: projection_trait
 pub trait Projection: Sized {
     /// Identifies this projection's snapshots, together with its
     /// [`filters`](Self::filters).
@@ -60,7 +59,6 @@ pub trait Projection: Sized {
     where
         S: event::Store<Id = Self::AggregateId, Metadata = Self::Metadata>;
 }
-// ANCHOR_END: projection_trait
 
 /// What a projection's snapshot is saved under, together with its
 /// [`KIND`](Projection::KIND).
@@ -68,7 +66,6 @@ pub trait Projection: Sized {
 /// A snapshot only holds the events that the projection's filters selected, so
 /// it is of no use once they change. Each set of filters therefore has
 /// snapshots of its own.
-// ANCHOR: snapshot_id
 #[derive(Debug, Eq, PartialEq, Hash, Serialize)]
 #[non_exhaustive]
 pub struct SnapshotId<'a, Id> {
@@ -79,7 +76,6 @@ pub struct SnapshotId<'a, Id> {
     /// Their order and any duplicates make no difference.
     pub revision: Uuid,
 }
-// ANCHOR_END: snapshot_id
 
 impl<'a, Id> SnapshotId<'a, Id> {
     /// The id for an instance of `P` that reads from event store `S`.
@@ -181,7 +177,6 @@ impl<'a, Id, M> EventContext<'a, Id, M> {
 ///     }
 /// }
 /// ```
-// ANCHOR: apply_projection_trait
 pub trait ApplyProjection<E>: Projection {
     fn apply_projection(
         &mut self,
@@ -189,7 +184,6 @@ pub trait ApplyProjection<E>: Projection {
         event: &E,
     );
 }
-// ANCHOR_END: apply_projection_trait
 
 /// Errors that can occur when rebuilding a projection.
 #[derive(Debug, thiserror::Error)]

@@ -1,56 +1,48 @@
 # Introduction
 
-**sourcery** provides building blocks for pragmatic event-sourced systems in Rust. It keeps your domain types pure while giving you tools to rebuild state, project read models, and persist events through a pluggable store interface.
+**Sourcery** is a Rust library for building event-sourced applications. Instead of storing the current state of your data, you store the events that led to it, and derive the state from those.
 
-## When to Use Event Sourcing
+The library has four main concepts:
 
-Event sourcing shines when you need:
+- **Aggregates** handle commands. They check your business rules and produce events.
+- **Events** are stored permanently, in order.
+- **Projections** build read models from events, for queries.
+- **Reactors** perform side effects in response to events, such as sending an email.
 
-- **Complete audit trails** — every state change is recorded
-- **Time travel** — reconstruct state at any point in history
-- **Decoupled read models** — optimise queries independently of writes
-- **Complex domain logic** — model behaviour as a sequence of facts
+```d2
+direction: right
 
-It adds complexity, so consider simpler approaches for CRUD-heavy applications with minimal business logic.
-
-## What This Crate Provides
-
-| Included | Not Included |
-|----------|--------------|
-| Traits and derive macros for aggregates, events and projections | Command bus |
-| Repository for running commands, with conflict detection | Message broker, or a connector for one |
-| [Subscriptions](advanced/subscriptions.md) that keep read models up to date | Scheduler for timed work |
-| [Reactors](advanced/reactors.md) that act on events and coordinate aggregates | |
-| [Snapshots](advanced/snapshots.md) for faster loading | |
-| PostgreSQL store (optional), and an in-memory store for testing | Stores for other databases |
-| [Test framework](testing/test-framework.md) (given-when-then) | |
-
-The crate is intentionally minimal. You wire the repository into whichever pipeline you prefer—whether that's a web framework, actor system, or CLI tool.
-
-If you're choosing between libraries, see [How Sourcery Compares](reference/comparison.md).
-
-## A Taste of the API
-
-```rust,ignore
-#[derive(Default, Aggregate)]
-#[aggregate(kind = "account", id = String, events(FundsDeposited, FundsWithdrawn))]
-pub struct Account {
-    balance: i64,
-}
-
-impl Handle<Deposit> for Account {
-    type Error = !;
-
-    fn handle(&self, cmd: &Deposit) -> Result<Vec<Self::UpdateEvent>, Self::Error> {
-        Ok(vec![FundsDeposited { amount: cmd.amount }.into()])
-    }
-}
+Command -> Aggregate -> Events
+Events: {shape: cylinder}
+Events -> Projection
+Events -> Reactor
 ```
 
-The derive macro generates the event enum and serialisation glue. You focus on domain behaviour.
+This is what it looks like to execute a command and load a projection:
 
-## Next Steps
+```rust,ignore
+bank.update::<Account>(&id, &request)
+    .execute(&Withdraw { amount: 30 })
+    .await?;
 
-- [Event Sourcing Primer](concepts/event-sourcing-primer.md) — understand the core concepts
-- [Quick Start](getting-started/quickstart.md) — build your first aggregate in 5 minutes
-- [Core Traits](core-traits/aggregate.md) — deep dive into the API
+let total = bank.load_projection::<TotalBalance>(&()).await?;
+```
+
+The [Quick Start](getting-started/quick-start.md) has the complete example.
+
+## When to Use It
+
+Event sourcing is a good fit for applications that need an audit history, have complex business rules, or need several different views of the same data. For a simple CRUD application, it adds more complexity than it's worth.
+
+| Included | Not included |
+|----------|--------------|
+| PostgreSQL and in-memory event stores | Stores for other databases |
+| Optimistic concurrency control | Command bus |
+| Read models, loaded on demand or updated continuously | Message broker integrations |
+| Reactors that resume after a restart | Scheduler |
+
+See [Comparison with Other Libraries](reference/comparison.md) for the alternatives.
+
+## Using This Guide
+
+**Getting Started** and **Essentials** cover what most applications need. The **Advanced** pages are independent of each other, so you can read them as you need them. **Reference** covers the internals, custom stores and design decisions.

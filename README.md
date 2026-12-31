@@ -5,69 +5,84 @@
 
 Building blocks for pragmatic event-sourced systems in Rust.
 
-## Highlights
-
-- **Domain-first API** – events are plain structs that implement `DomainEvent`; IDs and
-  metadata live in an envelope rather than in your payloads.
-- **Aggregate derive** – `#[derive(Aggregate)]` generates the event enum plus
-  serialisation/deserialisation glue so command handlers stay focused on behaviour.
-- **Repository orchestration** – `Repository` loads aggregates, executes commands via
-  `Handle<C>` / `HandleCreate<C>`, and persists the resulting events in a single
-  transaction.
-- **Metadata-aware projections** – projections receive aggregate IDs, events, and metadata
-  via `ApplyProjection`, enabling cross-aggregate correlation using causation, timestamps,
-  or custom metadata.
-- **Subscriptions and reactors** – keep read models up to date as events are saved, and act
-  on events to call other services or coordinate aggregates.
-- **PostgreSQL included** – with an in-memory store for demos/tests; implement the
-  `event::Store` trait to plug in another database.
-
-## Quick Look
-
-```rust,ignore
-use sourcery::{Apply, DomainEvent, Handle};
+```rust
 use serde::{Deserialize, Serialize};
+use sourcery::{Aggregate, Apply, Create, DomainEvent, Handle, Repository, event::inmemory};
 
-#[derive(Clone, Debug, Serialize, Deserialize, DomainEvent)]
-#[event(kind = "bank.account.deposited")]
-pub struct FundsDeposited { pub amount_cents: i64 }
+// Events
+#[derive(Clone, Serialize, Deserialize, DomainEvent)]
+#[event(kind = "account.opened")]
+struct AccountOpened { initial_deposit: u64 }
 
-#[derive(Debug, Default, sourcery::Aggregate)]
-#[aggregate(kind = "account", id = String, events(FundsDeposited))]
-pub struct Account { balance_cents: i64 }
+#[derive(Clone, Serialize, Deserialize, DomainEvent)]
+#[event(kind = "account.withdrawn")]
+struct FundsWithdrawn { amount: u64 }
 
-impl Apply<FundsDeposited> for Account {
-    fn apply(&mut self, event: &FundsDeposited) {
-        self.balance_cents += event.amount_cents;
+// An aggregate, whose state is built from its events
+#[derive(Aggregate)]
+#[aggregate(kind = "account", id = String, create(AccountOpened), events(FundsWithdrawn))]
+struct Account { balance: u64 }
+
+impl Create<AccountOpened> for Account {
+    fn create(event: &AccountOpened) -> Self {
+        Self { balance: event.initial_deposit }
     }
 }
 
-pub struct DepositFunds { pub amount_cents: i64 }
-
-impl Handle<DepositFunds> for Account {
-    type Error = !;
-
-    fn handle(&self, cmd: &DepositFunds) -> Result<Vec<Self::UpdateEvent>, Self::Error> {
-        Ok(vec![FundsDeposited { amount_cents: cmd.amount_cents }.into()])
+impl Apply<FundsWithdrawn> for Account {
+    fn apply(&mut self, event: &FundsWithdrawn) {
+        self.balance -= event.amount;
     }
+}
+
+// A command, which produces events or an error
+struct Withdraw { amount: u64 }
+
+#[derive(Debug, thiserror::Error)]
+#[error("insufficient funds")]
+struct InsufficientFunds;
+
+impl Handle<Withdraw> for Account {
+    type Error = InsufficientFunds;
+
+    fn handle(&self, command: &Withdraw) -> Result<Vec<Self::UpdateEvent>, Self::Error> {
+        if command.amount > self.balance {
+            return Err(InsufficientFunds);
+        }
+        Ok(vec![FundsWithdrawn { amount: command.amount }.into()])
+    }
+}
+
+// Metadata, stored with each event
+#[derive(Clone, Serialize, Deserialize)]
+struct RequestInfo { user: String }
+
+async fn withdraw(
+    bank: &Repository<inmemory::Store<String, RequestInfo>>,
+    account_id: &String,
+    request: &RequestInfo,
+) -> Result<(), Box<dyn std::error::Error>> {
+    bank.update::<Account>(account_id, request)
+        .execute(&Withdraw { amount: 30 })
+        .await?;
+    Ok(())
 }
 ```
 
-## Key Concepts
+## Features
 
-| Concept | Description |
-|---------|-------------|
-| **[Aggregates](https://danieleades.github.io/sourcery/core-traits/aggregate.html)** | Rebuild state from events and validate commands via `Apply<E>`, `Handle<C>`, and `HandleCreate<C>`. |
-| **[Projections](https://danieleades.github.io/sourcery/core-traits/projections.html)** | Read models that replay events via `ApplyProjection<E>`, potentially across multiple aggregates. |
-| **[Reactors](https://danieleades.github.io/sourcery/advanced/reactors.html)** | Act on saved events via `React<E>`, for example to call a service or send a command to another aggregate. |
-| **[Repository](https://danieleades.github.io/sourcery/concepts/architecture.html)** | Orchestrates loading, command execution, and persistence in a single transaction. |
-| **[event::Store](https://danieleades.github.io/sourcery/core-traits/stores.html)** | Trait defining the persistence boundary. Implemented for Postgres; implement it yourself for other databases. |
+- **Checked at compile time.** You declare which events can create an aggregate and which can update it, and command handlers can't return the wrong kind.
+- **Events are plain structs.** IDs and metadata are stored alongside them.
+- **Projections** build read models from any combination of events, either [on demand](https://danieleades.github.io/sourcery/essentials/projections.html) or [continuously](https://danieleades.github.io/sourcery/essentials/subscriptions.html).
+- **[Reactors](https://danieleades.github.io/sourcery/essentials/reactors.html)** call services or run commands in response to events, and resume after a restart.
+- **[Optimistic concurrency](https://danieleades.github.io/sourcery/advanced/optimistic-concurrency.html)** detects conflicting writes.
+- **[PostgreSQL](https://danieleades.github.io/sourcery/essentials/postgresql.html)** and in-memory stores, and [test helpers](https://danieleades.github.io/sourcery/essentials/testing.html).
 
 ## Documentation
 
-- **[Full documentation](https://danieleades.github.io/sourcery/)** — Conceptual guides and tutorials
-- **[API docs](https://docs.rs/sourcery/latest/sourcery/)** — Type and trait reference
-- **[How sourcery compares](https://danieleades.github.io/sourcery/reference/comparison.html)** — Design trade-offs vs other Rust event-sourcing crates
+- **[User guide](https://danieleades.github.io/sourcery/)**, including a [quick start](https://danieleades.github.io/sourcery/getting-started/quick-start.html)
+- **[API documentation](https://docs.rs/sourcery/latest/sourcery/)**
+- **[Comparison](https://danieleades.github.io/sourcery/reference/comparison.html)** with other Rust event-sourcing libraries
 
 ## Examples
 

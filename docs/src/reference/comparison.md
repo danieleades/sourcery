@@ -1,8 +1,8 @@
-# How Sourcery Compares
+# Comparison with Other Libraries
 
-Several Rust libraries do event sourcing, and they make different choices. This page is to help you pick one. It was last checked in December 2026, against the versions listed below.
+This page compares Sourcery with other event-sourcing libraries for Rust. It was last checked in December 2026, against the versions in the table.
 
-| Library | A command can change | Read models and reactions | Databases | Licence |
+| Library | A command can change | Event processing | Databases | Licence |
 |---------|----------------------|---------------------------|-----------|---------|
 | Sourcery | One aggregate | Subscriptions and reactors, which can resume after a restart | PostgreSQL | AGPL-3.0 or commercial |
 | [`cqrs-es`](https://github.com/serverlesstechnology/cqrs) 0.5 | One aggregate | Queries, called after each commit | PostgreSQL, MySQL, DynamoDB; SQLite from [another project](https://crates.io/crates/sqlite-es) | Apache-2.0 |
@@ -13,21 +13,22 @@ Several Rust libraries do event sourcing, and they make different choices. This 
 
 ## What Sourcery Offers
 
+- **Creation and update events are checked at compile time.** An aggregate declares which events can create it and which can update it. A command handler can't return the wrong kind. See [Aggregates](../essentials/aggregates.md#creation-and-update-events).
 - **Events are separate structs.** Several aggregates can share one, and a projection can combine events from any of them. In `cqrs-es` and `esrs`, an aggregate has a single event type, usually an enum, and queries or handlers belong to one aggregate.
-- **Read models can stay up to date in memory.** [Subscriptions](../advanced/subscriptions.md) do this, and can wait until they include a write you just made.
-- **Reactors resume where they stopped.** With [checkpoints](../advanced/reactors.md), a restart doesn't lose events.
-- **PostgreSQL subscriptions don't skip events when writes overlap.** With automatic numbering, a later event can be committed before an earlier one, and a simple reader never sees the earlier one. Sourcery waits until it's safe to move on. `disintegrate` also guards against this.
-- **Conflicting writes are always detected.** See [Optimistic Concurrency](../advanced/optimistic-concurrency.md).
-- **Old events are read with serde**, using its attributes or [conversions](../advanced/event-versioning.md). `cqrs-es` and `esrs` have upcasters, which change the stored JSON before it is decoded.
+- **Read models can be updated continuously in memory.** [Subscriptions](../essentials/subscriptions.md) also support [read-your-writes consistency](../advanced/read-your-writes.md).
+- **Reactors resume after a restart.** With [checkpoints](../essentials/reactors.md#checkpoints), they continue from the last event that they processed.
+- **PostgreSQL subscriptions don't miss events from concurrent transactions.** Transactions can commit in a different order from their events' positions, so a subscription that only looks for higher positions can miss some. Sourcery [accounts for this](how-it-works.md#event-ordering-in-postgresql), as does `disintegrate`.
+- **Concurrency checks can't be disabled.** See [Optimistic Concurrency](../advanced/optimistic-concurrency.md).
+- **Event versioning uses serde**, with attributes or [conversions between versions](../advanced/event-versioning.md). `cqrs-es` and `esrs` have upcasters, which transform the stored JSON before it's deserialised.
 
-## When to Choose Something Else
+## When to Choose Another Library
 
-- **You use SQLite, MySQL or DynamoDB.** Sourcery only has a PostgreSQL store, although you can [write your own](../advanced/custom-stores.md). `cqrs-es` supports all three, and `eventcore` supports SQLite.
-- **A command must change several streams together, or not at all.** `eventcore` and `disintegrate` are designed for this. In Sourcery, a command changes one aggregate, and a [reactor](../advanced/reactors.md#coordinating-two-aggregates) updates others afterwards.
+- **You use SQLite, MySQL or DynamoDB.** Sourcery only has a PostgreSQL store, although you can [write your own](custom-stores.md). `cqrs-es` supports all three, and `eventcore` supports SQLite.
+- **You need atomic commands across several streams.** `eventcore` and `disintegrate` are designed for this. In Sourcery, a command changes one aggregate, and a [reactor](../essentials/reactors.md#coordinate-aggregates) updates others afterwards.
 - **You need a permissive licence.** All the others here have one. Sourcery is AGPL-3.0, with a [commercial licence](https://github.com/danieleades/sourcery/blob/main/LICENSING.md) that is free for many users.
-- **You want SQL read models that are updated in the same transaction as the events.** `esrs` can do this. In Sourcery, they are updated shortly after.
-- **You run several copies of your application, and want the library to choose which one handles events.** `disintegrate` and `eventcore` use database locks for this. Sourcery runs a reactor in every copy that starts it.
-- **You want command handlers to call services themselves.** In `cqrs-es`, handlers are async and are given your services. In Sourcery, you [call the service first](../core-traits/commands.md#calling-a-service).
-- **You need a stable API.** Sourcery is before 1.0, and releases still make breaking changes.
+- **You want SQL read models that are updated in the same transaction as the events.** `esrs` supports this. In Sourcery, a [reactor updates them](../advanced/sql-read-models.md) shortly afterwards.
+- **You run several instances of your application, and want the library to choose which one processes events.** `disintegrate` and `eventcore` use database locks for this. With Sourcery, a reactor runs in every instance that starts it.
+- **You want command handlers to call services.** In `cqrs-es`, handlers are async and have access to your services. In Sourcery, you [call the service before executing the command](../essentials/commands.md#call-external-services).
+- **You need a stable API.** Sourcery hasn't reached 1.0, and releases still include breaking changes.
 
-See [Design Decisions](design-decisions.md) for the reasons behind Sourcery's choices.
+See [Design Decisions](design-decisions.md) for the reasoning behind Sourcery's approach.
