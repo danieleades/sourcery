@@ -49,6 +49,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Run PostgreSQL integration tests
         run: cargo test -p sourcery-postgres --all-features
+      - name: Run the guide's PostgreSQL examples
+        run: cargo test -p guide -- --ignored
 
   format:
     runs-on: ubuntu-latest
@@ -123,7 +125,8 @@ jobs:
           components: llvm-tools-preview
       - uses: taiki-e/install-action@a5555942451dce489a7e81d0032e07bc4b507be4 # cargo-llvm-cov
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - run: cargo llvm-cov --all-features --doctests --workspace --lcov --output-path lcov.info -- --skip ui
+      # The README's example is only compiled, so it would count as untested.
+      - run: cargo llvm-cov --all-features --doctests --workspace --ignore-filename-regex 'README\.md$' --lcov --output-path lcov.info -- --skip ui
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7
         with:

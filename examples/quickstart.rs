@@ -1,112 +1,135 @@
-//! A minimal example demonstrating the core concepts of event sourcing.
+//! The guide's quick start: a bank account.
 //!
 //! Run with: `cargo run --example quickstart`
 
-// NB: the 'ANCHOR's support embedding in mdbook in docs/ directory.
-
-// ANCHOR: full_example
+// ANCHOR: imports
 use serde::{Deserialize, Serialize};
 use sourcery::{
-    Apply, ApplyProjection, Create, Created, DomainEvent, EventContext, Handle, HandleCreate,
-    Repository, event::inmemory,
+    Aggregate, Apply, ApplyProjection, Create, Created, DomainEvent, EventContext, Handle,
+    HandleCreate, Projection, Repository, event::inmemory,
 };
+// ANCHOR_END: imports
 
 // ANCHOR: events
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, DomainEvent)]
+#[derive(Clone, Serialize, Deserialize, DomainEvent)]
 #[event(kind = "account.opened")]
 pub struct AccountOpened {
-    pub initial_balance: i64,
+    pub initial_deposit: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, DomainEvent)]
-#[event(kind = "account.deposited")]
-pub struct FundsDeposited {
-    pub amount: i64,
+#[derive(Clone, Serialize, Deserialize, DomainEvent)]
+#[event(kind = "account.withdrawn")]
+pub struct FundsWithdrawn {
+    pub amount: u64,
 }
 // ANCHOR_END: events
 
-// ANCHOR: commands
-#[derive(Debug)]
-pub struct OpenAccount {
-    pub initial_balance: i64,
+// ANCHOR: metadata
+#[derive(Clone, Serialize, Deserialize)]
+pub struct RequestInfo {
+    pub user: String,
 }
-
-#[derive(Debug)]
-pub struct Deposit {
-    pub amount: i64,
-}
-// ANCHOR_END: commands
+// ANCHOR_END: metadata
 
 // ANCHOR: aggregate
-/// Why a deposit can be rejected. Use an enum if there are several reasons.
-#[derive(Debug, PartialEq, Eq, thiserror::Error)]
-#[error("deposit amount must be positive, got {amount}")]
-pub struct NonPositiveDeposit {
-    pub amount: i64,
-}
-
-#[derive(sourcery::Aggregate)]
+#[derive(Aggregate)]
 #[aggregate(
     kind = "account",
     id = String,
     create(AccountOpened),
-    events(FundsDeposited),
-    derives(Debug, PartialEq, Eq)
+    events(FundsWithdrawn)
 )]
 pub struct Account {
-    balance: i64,
+    balance: u64,
 }
 
 impl Create<AccountOpened> for Account {
     fn create(event: &AccountOpened) -> Self {
         Self {
-            balance: event.initial_balance,
+            balance: event.initial_deposit,
         }
     }
 }
 
-impl Apply<FundsDeposited> for Account {
-    fn apply(&mut self, event: &FundsDeposited) {
-        self.balance += event.amount;
-    }
-}
-
-impl HandleCreate<OpenAccount> for Account {
-    type Error = !;
-
-    fn handle_create(cmd: &OpenAccount) -> Result<Created<Self>, Self::Error> {
-        Ok(Created::new(AccountOpened {
-            initial_balance: cmd.initial_balance,
-        }))
-    }
-}
-
-impl Handle<Deposit> for Account {
-    type Error = NonPositiveDeposit;
-
-    fn handle(&self, cmd: &Deposit) -> Result<Vec<Self::UpdateEvent>, NonPositiveDeposit> {
-        if cmd.amount <= 0 {
-            return Err(NonPositiveDeposit { amount: cmd.amount });
-        }
-        Ok(vec![FundsDeposited { amount: cmd.amount }.into()])
+impl Apply<FundsWithdrawn> for Account {
+    fn apply(&mut self, event: &FundsWithdrawn) {
+        self.balance -= event.amount;
     }
 }
 // ANCHOR_END: aggregate
 
-// ANCHOR: projection
-#[derive(Debug, Default, sourcery::Projection)]
-#[projection(kind = "total-deposits", events(FundsDeposited))]
-pub struct TotalDeposits {
-    pub total: i64,
+// ANCHOR: open
+pub struct OpenAccount {
+    pub initial_deposit: u64,
 }
 
-impl ApplyProjection<FundsDeposited> for TotalDeposits {
+impl HandleCreate<OpenAccount> for Account {
+    // Opening an account can't fail
+    type Error = !;
+
+    fn handle_create(command: &OpenAccount) -> Result<Created<Self>, Self::Error> {
+        Ok(Created::new(AccountOpened {
+            initial_deposit: command.initial_deposit,
+        }))
+    }
+}
+// ANCHOR_END: open
+
+// ANCHOR: withdraw
+pub struct Withdraw {
+    pub amount: u64,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("the balance is only {balance}")]
+pub struct InsufficientFunds {
+    balance: u64,
+}
+
+impl Handle<Withdraw> for Account {
+    type Error = InsufficientFunds;
+
+    fn handle(&self, command: &Withdraw) -> Result<Vec<Self::UpdateEvent>, Self::Error> {
+        let amount = command.amount;
+        if amount > self.balance {
+            return Err(InsufficientFunds {
+                balance: self.balance,
+            });
+        }
+        Ok(vec![FundsWithdrawn { amount }.into()])
+    }
+}
+// ANCHOR_END: withdraw
+
+// ANCHOR: projection
+/// The total balance of every account.
+#[derive(Default, Projection)]
+#[projection(
+    kind = "total-balance",
+    metadata = RequestInfo,
+    events(AccountOpened, FundsWithdrawn)
+)]
+pub struct TotalBalance {
+    pub amount: u64,
+}
+
+impl ApplyProjection<AccountOpened> for TotalBalance {
     fn apply_projection(
         &mut self,
-        _ctx: EventContext<'_, Self::AggregateId, Self::Metadata>,
-        event: &FundsDeposited,
+        _ctx: EventContext<'_, String, RequestInfo>,
+        event: &AccountOpened,
     ) {
-        self.total += event.amount;
+        self.amount += event.initial_deposit;
+    }
+}
+
+impl ApplyProjection<FundsWithdrawn> for TotalBalance {
+    fn apply_projection(
+        &mut self,
+        _ctx: EventContext<'_, String, RequestInfo>,
+        event: &FundsWithdrawn,
+    ) {
+        self.amount -= event.amount;
     }
 }
 // ANCHOR_END: projection
@@ -114,30 +137,24 @@ impl ApplyProjection<FundsDeposited> for TotalDeposits {
 // ANCHOR: main
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Create an in-memory store
-    let store = inmemory::Store::new();
-    let repository = Repository::new(store);
+    let bank = Repository::new(inmemory::Store::new());
 
-    // Open a new account — this is the creation event, handled by
-    // Create<AccountOpened>
-    repository
-        .create::<Account>(&"ACC-001".to_string(), &())
-        .execute(&OpenAccount { initial_balance: 0 })
+    let id = "ACC-001".to_string();
+    let request = RequestInfo {
+        user: "ada".to_string(),
+    };
+
+    bank.create::<Account>(&id, &request)
+        .execute(&OpenAccount {
+            initial_deposit: 100,
+        })
+        .await?;
+    bank.update::<Account>(&id, &request)
+        .execute(&Withdraw { amount: 30 })
         .await?;
 
-    // Execute a deposit command
-    repository
-        .update::<Account>(&"ACC-001".to_string(), &())
-        .execute(&Deposit { amount: 100 })
-        .await?;
-
-    // Load a projection
-    let totals = repository.load_projection::<TotalDeposits>(&()).await?;
-
-    println!("Total deposits: {}", totals.total);
-    assert_eq!(totals.total, 100);
-
+    let total = bank.load_projection::<TotalBalance>(&()).await?;
+    println!("Total balance: {}", total.amount);
     Ok(())
 }
 // ANCHOR_END: main
-// ANCHOR_END: full_example

@@ -16,7 +16,6 @@
 ///
 /// If you enable snapshots (via `Repository::with_snapshots`), the aggregate
 /// state must be serialisable (`Serialize + DeserializeOwned`).
-// ANCHOR: aggregate_trait
 pub trait Aggregate {
     /// Aggregate type identifier used by the event store.
     ///
@@ -73,7 +72,6 @@ pub trait Aggregate {
     /// directly with a match expression.
     fn apply_event(&mut self, event: &Self::UpdateEvent);
 }
-// ANCHOR_END: aggregate_trait
 
 /// Construct an aggregate from a specific creation event.
 ///
@@ -96,12 +94,10 @@ pub trait Aggregate {
 ///     }
 /// }
 /// ```
-// ANCHOR: create_trait
 pub trait Create<E>: Sized {
     /// Construct `Self` from the creation event.
     fn create(event: &E) -> Self;
 }
-// ANCHOR_END: create_trait
 
 /// Mutate an aggregate with a domain event.
 ///
@@ -120,12 +116,10 @@ pub trait Create<E>: Sized {
 ///     }
 /// }
 /// ```
-// ANCHOR: apply_trait
 pub trait Apply<E> {
     /// Apply `event` to update `self` in place.
     fn apply(&mut self, event: &E);
 }
-// ANCHOR_END: apply_trait
 
 /// Entry point for command handling.
 ///
@@ -144,7 +138,6 @@ pub trait Apply<E> {
 ///     }
 /// }
 /// ```
-// ANCHOR: handle_trait
 pub trait Handle<C>: Aggregate {
     /// Why this command can be rejected.
     ///
@@ -165,7 +158,6 @@ pub trait Handle<C>: Aggregate {
     /// invalid for the current aggregate state.
     fn handle(&self, command: &C) -> Result<Vec<Self::UpdateEvent>, Self::Error>;
 }
-// ANCHOR_END: handle_trait
 
 /// The events of a new stream, returned by [`HandleCreate`].
 ///
@@ -175,7 +167,6 @@ pub trait Handle<C>: Aggregate {
 /// ```ignore
 /// Created::new(AccountOpened { owner }).and(FundsDeposited { amount })
 /// ```
-// ANCHOR: created
 pub struct Created<A: Aggregate> {
     pub(crate) first: A::CreationEvent,
     pub(crate) rest: Vec<A::UpdateEvent>,
@@ -204,14 +195,12 @@ impl<A: Aggregate, E: Into<A::UpdateEvent>> Extend<E> for Created<A> {
         self.rest.extend(events.into_iter().map(Into::into));
     }
 }
-// ANCHOR_END: created
 
 /// Entry point for creation command handling.
 ///
 /// `HandleCreate<C>` is used when the aggregate stream does not yet exist.
 /// It allows create commands to have their own validation logic and error
 /// type.
-// ANCHOR: handle_create_trait
 pub trait HandleCreate<C>: Aggregate + Sized {
     /// Why this command can be rejected, as in [`Handle::Error`].
     ///
@@ -227,4 +216,3 @@ pub trait HandleCreate<C>: Aggregate + Sized {
     /// command is invalid for a missing aggregate.
     fn handle_create(command: &C) -> Result<Created<Self>, Self::Error>;
 }
-// ANCHOR_END: handle_create_trait

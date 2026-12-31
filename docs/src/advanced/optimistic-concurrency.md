@@ -1,103 +1,53 @@
 # Optimistic Concurrency
 
-When multiple processes or threads write to the same aggregate simultaneously, you risk
-losing updates. Optimistic concurrency control detects these conflicts by checking that
-the stream version hasn't changed between loading the aggregate and committing new events.
+Two requests may try to change the same aggregate at the same time. To prevent one from overwriting the other's decision, Sourcery checks that no events have been added since the aggregate was loaded. If there are any, the command fails with a conflict.
 
-## Default Behaviour
+```d2
+shape: sequence_diagram
 
-Version checking is performed on every write, and cannot be turned off.
+A: Request A
+Store: Event store
+B: Request B
 
-```rust,ignore
-use sourcery::{Repository, event::inmemory};
-
-let store: inmemory::Store<String, ()> = inmemory::Store::new();
-let repo = Repository::new(store);
+Store -> A: "balance 100, version 7"
+Store -> B: "balance 100, version 7"
+A -> Store: "withdraw 80, expecting version 7"
+Store -> A: "stored as version 8"
+B -> Store: "withdraw 80, expecting version 7"
+Store -> B: "conflict"
 ```
 
-## Error Types
+In this example, each withdrawal is allowed on its own, but together they would overdraw the account. The check applies to every command, and can't be disabled.
 
-Each operation has its own error type, with only the failures that it can have:
+## Retry After a Conflict
 
-| Operation | Error | `Rejected` and `Store` | `AlreadyExists` | `NotFound` | `Conflict` and `Load` |
-|---|---|---|---|---|---|
-| `create` | `command::CreateError` | ✓ | ✓ | | |
-| `update` | `command::UpdateError` | ✓ | | ✓ | ✓ |
-| `upsert` | `command::UpsertError` | ✓ | | | ✓ |
-
-`update` and `upsert` return `Conflict(conflict)` if the stream version changed between
-loading and committing:
+In most cases, the best response to a conflict is to execute the command again:
 
 ```rust,ignore
-use sourcery::command;
-
-// Ensure stream exists first
-repo.create::<MyAggregate>(&id, &metadata).execute(&create).await?;
-
-match repo
-    .update::<MyAggregate>(&id, &metadata)
-    .execute(&command)
-    .await
-{
-    Ok(()) => println!("Success!"),
-    Err(command::UpdateError::Conflict(conflict)) => {
-        println!(
-            "Conflict: expected version {:?}, actual {:?}",
-            conflict.expected,
-            conflict.actual
-        );
-    }
-    Err(e) => println!("Other error: {e}"),
-}
+{{#include ../../../examples/guide/src/optimistic_concurrency.rs:retry}}
 ```
 
-For an `upsert`, that includes another writer creating the stream first. In that case
-`conflict.expected` is `None`.
+Each retry reloads the aggregate, so the handler checks the command against the latest state. With `retry_conflicts(3)`, there are up to four attempts in total.
 
-`create` doesn't load anything, and returns `command::CreateError::AlreadyExists` if the stream
-exists, even if another writer created it a moment ago. Retrying couldn't help, so `create`
-has no `retry_conflicts`.
+Commands that don't depend on the current state, such as deposits, can also conflict.
 
-## Handling Conflicts
-
-The most common pattern for handling conflicts is to **retry** the operation.
-
-Call `retry_conflicts` on an `update` or `upsert` to do this:
+## Handle Errors
 
 ```rust,ignore
-repo.update::<MyAggregate>(&id, &metadata)
-    .retry_conflicts(3)
-    .execute(&command)
-    .await?;
+{{#include ../../../examples/guide/src/optimistic_concurrency.rs:errors}}
 ```
 
-Each retry loads fresh state from the event store, so business rules are always validated
-against the current aggregate state.
+`create`, `update` and `upsert` each have their own error type, with only the errors that can occur:
 
-`max_retries` controls how many *retries after the first attempt* are allowed, so the
-operation is attempted up to `max_retries + 1` times total.
+| Variant | Cause | `CreateError` | `UpdateError` | `UpsertError` |
+|---|---|---|---|---|
+| `Rejected` | The handler returned an error | ✓ | ✓ | ✓ |
+| `AlreadyExists` | An aggregate with this ID exists | ✓ | | |
+| `NotFound` | No aggregate with this ID exists | | ✓ | |
+| `Conflict` | Another command changed the aggregate first | | ✓ | ✓ |
+| `Load` | The aggregate couldn't be loaded | | ✓ | ✓ |
+| `Store` | The new events couldn't be stored | ✓ | ✓ | ✓ |
 
-## Commands That Always Apply
+`create` doesn't have `retry_conflicts`. If another request has created an aggregate with the same ID, a retry would fail as well.
 
-Some commands don't depend on current state, such as adding stock. They can still
-conflict with another writer, so use `retry_conflicts` for them too, with enough
-retries for the contention you expect.
-
-## How It Works
-
-1. When loading an aggregate, the repository records the current stream version
-2. When committing, it passes the expected version to the event store
-3. The store checks if the actual version matches the expected version
-4. If they differ, the store returns an `event::ConcurrencyConflict` error
-
-The `inmemory::Store` supports this via its `stream_version()` method and the `expected_version` parameter on `commit_events_optimistic()`.
-
-## Example
-
-See [`examples/optimistic_concurrency.rs`](https://github.com/danieleades/sourcery/blob/main/examples/optimistic_concurrency.rs)
-for a complete working example demonstrating:
-
-- Basic optimistic concurrency usage
-- Conflict detection with concurrent modifications
-- Retry patterns for handling conflicts
-- Business rule enforcement with fresh state
+For a complete program, run `cargo run --example optimistic_concurrency --features test-util`.

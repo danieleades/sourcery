@@ -2,46 +2,36 @@
 
 [Introduction](introduction.md)
 
-# Concepts
-
-- [Event Sourcing Primer](concepts/event-sourcing-primer.md)
-- [CQRS Overview](concepts/cqrs-overview.md)
-- [Architecture](concepts/architecture.md)
-
 # Getting Started
 
 - [Installation](getting-started/installation.md)
-- [Quick Start](getting-started/quickstart.md)
+- [Quick Start](getting-started/quick-start.md)
+- [What Is Event Sourcing?](getting-started/event-sourcing.md)
 
-# Core Traits
+# Essentials
 
-- [Aggregates](core-traits/aggregate.md)
-- [Domain Events](core-traits/domain-event.md)
-- [Commands](core-traits/commands.md)
-- [Projections](core-traits/projections.md)
-- [Stores](core-traits/stores.md)
+- [Aggregates](essentials/aggregates.md)
+- [Commands](essentials/commands.md)
+- [Metadata](essentials/metadata.md)
+- [Projections](essentials/projections.md)
+- [Subscriptions](essentials/subscriptions.md)
+- [Reactors](essentials/reactors.md)
+- [PostgreSQL](essentials/postgresql.md)
+- [Testing](essentials/testing.md)
 
-# Derive Macros
-
-- [The Aggregate Derive](derive-macros/aggregate-derive.md)
-- [The Projection Derive](derive-macros/projection-derive.md)
-- [Manual Implementation](derive-macros/manual-implementation.md)
-
-# Advanced Topics
+# Advanced
 
 - [Optimistic Concurrency](advanced/optimistic-concurrency.md)
+- [Read-Your-Writes Consistency](advanced/read-your-writes.md)
 - [Snapshots](advanced/snapshots.md)
 - [Event Versioning](advanced/event-versioning.md)
-- [Custom Metadata](advanced/custom-metadata.md)
-- [Subscriptions](advanced/subscriptions.md)
-- [Reactors](advanced/reactors.md)
-- [Custom Stores](advanced/custom-stores.md)
-
-# Testing
-
-- [Test Framework](testing/test-framework.md)
+- [Custom Filters](advanced/custom-filters.md)
+- [SQL Read Models](advanced/sql-read-models.md)
 
 # Reference
 
+- [How It Works](reference/how-it-works.md)
+- [Custom Stores](reference/custom-stores.md)
+- [Manual Implementations](reference/manual-implementations.md)
 - [Design Decisions](reference/design-decisions.md)
-- [How Sourcery Compares](reference/comparison.md)
+- [Comparison with Other Libraries](reference/comparison.md)

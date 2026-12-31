@@ -106,7 +106,6 @@ impl HandleCreate<RequestShipment> for Shipment {
     }
 }
 
-// ANCHOR: reactor
 /// Requests a shipment for each order.
 #[derive(Reactor)]
 #[reactor(kind = "shipping", events(OrderPlaced))]
@@ -137,20 +136,17 @@ impl React<OrderPlaced> for Shipping {
         }
     }
 }
-// ANCHOR_END: reactor
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     let shop: Shop = Repository::new(inmemory::Store::new());
 
-    // ANCHOR: start
     let checkpoints = snapshot::inmemory::Store::new();
     let shipping = shop
         .react(Shipping { shop: shop.clone() })
         .with_checkpoints(checkpoints, snapshot::Policy::Always)
         .start()
         .await?;
-    // ANCHOR_END: start
 
     let id = "order-1".to_string();
     place_order(&shop, &id, "teapot").await?;

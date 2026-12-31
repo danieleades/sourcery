@@ -1,185 +1,54 @@
 # Design Decisions
 
-This page explains the reasoning behind key architectural choices in the crate.
+This page explains the main design choices in Sourcery, and their disadvantages.
 
-## Events as First-Class Structs
+## Events Are Separate Structs
 
-**Decision**: Events are standalone structs implementing `DomainEvent`, not just enum variants.
+Many event-sourcing libraries define an aggregate's events as the variants of one enum. In Sourcery, each event is its own struct. This allows:
 
-**Why**:
-- Events can be shared across multiple aggregates
-- Projections subscribe to event types, not aggregate enums
-- Easier to evolve events independently
-- Better compile-time isolation
+- projections to combine events from several aggregates, without depending on those aggregates
+- several aggregates to use the same event.
 
-**Trade-off**: More boilerplate (mitigated by derive macro).
+The disadvantage is that each aggregate still needs an enum of its events internally. The derive generates it.
 
-```rust,ignore
-// This crate: events stand alone
-struct OrderPlaced { /* ... */ }
-struct PaymentReceived { /* ... */ }
+## Creation and Update Events Have Separate Types
 
-// Both Order and Payment aggregates can use PaymentReceived
-```
+An aggregate declares which events can create it and which can update it. Handlers for each kind of command have a different return type, so a mistake is a compile error instead of an aggregate that can't be loaded.
 
-## IDs as Infrastructure
+The disadvantage is that there are two handler traits (`HandleCreate` and `Handle`) and two event traits (`Create` and `Apply`). Aggregates that don't need the distinction can leave out `create(...)`, and only use `Apply`.
 
-**Decision**: Aggregate IDs are passed to the repository, not embedded in events or handlers.
+## Events Don't Include the Aggregate ID
 
-**Why**:
-- Domain events stay pure (no infrastructure metadata)
-- Same event type works with different ID schemes
-- Command handlers focus on behaviour, not identity
-- IDs travel in the envelope alongside events
+The ID is passed to the repository, which stores it alongside each event. This means that an event's data can't contradict it, and aggregates don't depend on how IDs are generated.
 
-**Trade-off**: You can't access the ID inside `Handle<C>`. If needed, include relevant IDs in the command.
+The disadvantage is that command handlers can't access the ID. If a handler needs it, include it in the command.
 
-```rust,ignore
-// ID is infrastructure
-repository
-    .create::<Account>(&account_id, &metadata)
-    .execute(&open)
-    .await?;
-repository
-    .update::<Account>(&account_id, &metadata)
-    .execute(&deposit)
-    .await?;
+## Command Handlers Are Synchronous
 
-// Event doesn't contain ID
-struct FundsDeposited { amount: i64 }  // No account_id field
-```
+A handler only has access to the aggregate's state and the command. This makes handlers easy to test, and safe to run again after a concurrency conflict.
 
-## No Built-In Command Bus
+The disadvantage is that external data must be [fetched before the command is executed](../essentials/commands.md#call-external-services).
 
-**Decision**: The crate provides `Repository::create()` / `Repository::update()` but no command routing infrastructure.
+## A Command Changes One Aggregate
 
-**Why**:
-- Command buses vary widely (sync, async, distributed, in-process)
-- Many applications don't need one (web handlers call repository directly)
-- Easy to add on top: trait object dispatch, actor messages, etc.
-- Keeps the crate focused on event sourcing, not messaging
+There are no transactions across aggregates. Commands on different aggregates never conflict with each other, and event stores are simpler to implement.
 
-**What you might build**:
-```rust,ignore
-// Your command bus (not provided)
-trait CommandBus {
-    fn dispatch<C: Command>(&self, id: &str, command: C) -> Result<(), Error>;
-}
-```
+The disadvantage is that changes to several aggregates are eventually consistent, and need [a reactor](../essentials/reactors.md#coordinate-aggregates).
 
-## Event Serialisation in Stores
+## Concurrency Checks Are Always Enabled
 
-**Decision**: `event::Store` implementations handle serialisation, not a separate Codec trait. The generated event enum implements `serde::Serialize` with custom logic that serialises only the inner event struct.
+Every write is checked for conflicts. Without this check, two commands that are executed at the same time could break a business rule without causing an error.
 
-**Why**:
-- Eliminates unnecessary abstraction layer (Codec trait)
-- Store can choose optimal format (JSON, JSONB, MessagePack, etc.)
-- Simpler architecture with fewer generic parameters
-- Event enum variants are never serialised as tagged enums - only the inner event is serialised
+The disadvantage is that commands can conflict even if they don't depend on the current state. Use [`retry_conflicts`](../advanced/optimistic-concurrency.md#retry-after-a-conflict) for these.
 
-**How it works**:
-```rust,ignore
-// The Aggregate macro generates an event enum
-#[derive(Default, Aggregate)]
-#[aggregate(kind = "account", id = String, events(FundsDeposited, FundsWithdrawn))]
-struct Account { /* ... */ }
+## Event Stores Control Serialisation
 
-// Generated code (simplified):
-enum AccountEvent {
-    FundsDeposited(FundsDeposited),
-    FundsWithdrawn(FundsWithdrawn),
-}
+Each event store decides how to serialise events, using serde. There is no separate codec to configure, and a store can use the format that best suits its database.
 
-// Generated Serialize impl — serialises only the inner event
-impl serde::Serialize for AccountEvent {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where S: serde::Serializer {
-        match self {
-            Self::FundsDeposited(inner) => inner.serialize(serializer),
-            Self::FundsWithdrawn(inner) => inner.serialize(serializer),
-        }
-    }
-}
+The disadvantage is that you need a different store if you want a different format.
 
-// event::Store uses kind() for routing and serde::Serialize for data
-// - kind() returns the event type identifier ("account.deposited")
-// - Serialize serialises just the inner event data
-```
+## Features That Aren't Included
 
-**Event versioning**: Use serde attributes on the event structs themselves:
-```rust,ignore
-#[derive(serde::Serialize, serde::Deserialize)]
-struct FundsDeposited {
-    amount: i64,
-    #[serde(default)]  // Field added in v2
-    currency: String,
-}
-```
-
-## Projections Decoupled from Aggregates
-
-**Decision**: Projections implement `ApplyProjection<E>` for event types, not aggregate types.
-
-**Why**:
-- A projection can consume events from many aggregates
-- Projections don't need to know about aggregate enums
-- Enables cross-aggregate views naturally
-- Better separation of read and write concerns
-
-```rust,ignore
-// Projection consumes from multiple aggregates
-#[derive(Default)]
-struct Dashboard { /* ... */ }
-
-impl Projection for Dashboard {
-    const KIND: &'static str = "dashboard";
-    type AggregateId = String;
-    type InstanceId = ();
-    type Metadata = ();
-    fn init((): &()) -> Self { Self::default() }
-    fn filters<S>((): &()) -> projection::Filters<S, Self>
-    where S: event::Store<Id = String, Metadata = ()> {
-        projection::Filters::new()
-            .event::<OrderPlaced>()
-            .event::<PaymentReceived>()
-            .event::<ShipmentDispatched>()
-    }
-}
-
-impl ApplyProjection<OrderPlaced> for Dashboard { /* ... */ }
-impl ApplyProjection<PaymentReceived> for Dashboard { /* ... */ }
-impl ApplyProjection<ShipmentDispatched> for Dashboard { /* ... */ }
-```
-
-## Synchronous Command Handlers
-
-**Decision**: `Handle<C>` and `HandleCreate<C>` are ordinary functions, not async ones, and aren't given any services.
-
-**Why**:
-- The result depends only on the aggregate's state and the command, so it's easy to test
-- A handler can run again after a conflict, which would repeat any side effect
-
-**Trade-off**: You [call services yourself](../core-traits/commands.md#calling-a-service), before running the command.
-
-## One Aggregate per Command
-
-**Decision**: A command saves events to one aggregate. There is no transaction across several.
-
-**Why**:
-- Each aggregate protects its own rules, so commands on different aggregates don't conflict
-- Stores only need to save one stream at a time, which makes them simpler to write
-
-**Trade-off**: A change that affects several aggregates happens in steps, [coordinated by a reactor](../advanced/reactors.md#coordinating-two-aggregates).
-
-## Focused Infrastructure
-
-**Decision**: Sourcery covers everything between a command and its effects: saving events, keeping read models up to date, and reacting to events. It doesn't connect to other systems or run work at a set time.
-
-**Why**:
-- Saving events and following them reliably depend on each other, and are easy to get wrong
-- Message brokers and schedulers differ between applications
-
-**What you might add**:
-- **Publishing to a message broker.** Do it from a [reactor](../advanced/reactors.md). You don't need a separate outbox table, because the events are already saved and the reactor's checkpoint records how far it got.
-- **Timed work**, such as cancelling an order that isn't paid within a day. Use your own scheduler to send the command.
-- **A store for another database.** See [Custom Stores](../advanced/custom-stores.md).
+- **Command bus.** Call the repository directly from your request handlers.
+- **Message broker integrations.** Use a [reactor](../essentials/reactors.md) to publish events. A separate outbox table isn't needed, because the events are already stored and the reactor has a checkpoint.
+- **Scheduler.** For timed actions, such as cancelling an unpaid order, use a separate scheduler to execute the command.
