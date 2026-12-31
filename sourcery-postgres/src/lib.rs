@@ -100,14 +100,16 @@ where
     /// Apply the initial schema (idempotent).
     ///
     /// This uses `CREATE TABLE IF NOT EXISTS` style DDL so it can be run on
-    /// startup. The `aggregate_id` columns are `TEXT` so the store is generic
-    /// over `Id`.
+    /// startup, including by several instances of an application at once. The
+    /// `aggregate_id` columns are `TEXT` so the store is generic over `Id`.
     ///
     /// # Errors
     ///
     /// Returns a `sqlx::Error` if any of the schema creation queries fail.
     #[tracing::instrument(skip(self))]
     pub async fn migrate(&self) -> Result<(), sqlx::Error> {
+        let mut tx = begin_migration(&self.pool).await?;
+
         // Streams track per-aggregate last position for optimistic concurrency.
         sqlx::query(
             r"
@@ -119,7 +121,7 @@ where
             )
             ",
         )
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
 
         sqlx::query(
@@ -136,23 +138,44 @@ where
             )
             ",
         )
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
 
         sqlx::query(
             r"CREATE INDEX IF NOT EXISTS es_events_by_kind_and_position ON es_events(event_kind, position)",
         )
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
 
         sqlx::query(
             r"CREATE INDEX IF NOT EXISTS es_events_by_stream_and_position ON es_events(aggregate_kind, aggregate_id, position)",
         )
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
 
-        Ok(())
+        tx.commit().await
     }
+}
+
+/// Start a transaction to create tables in, once no other one is running.
+///
+/// `IF NOT EXISTS` isn't enough when several instances of an application start
+/// at the same time. Each of them can find that a table doesn't exist, and then
+/// all but one fail to create it.
+pub(crate) async fn begin_migration(
+    pool: &PgPool,
+) -> Result<sqlx::Transaction<'static, Postgres>, sqlx::Error> {
+    /// Arbitrary, but must stay the same, so that different versions of this
+    /// crate wait for each other. It is "sourcery" in ASCII.
+    const LOCK: i64 = i64::from_be_bytes(*b"sourcery");
+
+    let mut tx = pool.begin().await?;
+    // Released when the transaction ends.
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(LOCK)
+        .execute(&mut *tx)
+        .await?;
+    Ok(tx)
 }
 
 /// Map a result row into an [`event::Envelope`]. The query must select the

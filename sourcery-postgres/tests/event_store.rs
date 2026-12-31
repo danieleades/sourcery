@@ -144,6 +144,30 @@ async fn migrate_is_idempotent() {
     store.migrate().await.unwrap();
 }
 
+/// `CREATE TABLE IF NOT EXISTS` can fail here by itself. That depends on
+/// timing, so this tries several times.
+#[tokio::test]
+async fn migrate_can_run_concurrently() {
+    let db = TestDb::new().await;
+    let store: Store<Uuid, TestMetadata> = Store::new(db.pool.clone());
+
+    for _ in 0..10 {
+        let migrations: Vec<_> = (0..6)
+            .map(|_| {
+                let store = store.clone();
+                tokio::spawn(async move { store.migrate().await })
+            })
+            .collect();
+        for migration in migrations {
+            migration.await.unwrap().unwrap();
+        }
+        sqlx::query("DROP TABLE es_events, es_streams")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+    }
+}
+
 #[tokio::test]
 async fn stream_version_returns_none_for_new_stream() {
     let db = TestDb::new().await;

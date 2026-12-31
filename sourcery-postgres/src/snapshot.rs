@@ -7,9 +7,9 @@ use std::marker::PhantomData;
 
 use serde::{Serialize, de::DeserializeOwned};
 use sourcery_core::snapshot::{self, Snapshot};
-use sqlx::{AssertSqlSafe, PgPool, types::Json};
+use sqlx::{AssertSqlSafe, PgConnection, PgPool, types::Json};
 
-use crate::subscription::Checkpoint;
+use crate::{begin_migration, subscription::Checkpoint};
 
 /// Error type for `PostgreSQL` snapshot operations.
 #[derive(Debug, thiserror::Error)]
@@ -124,16 +124,22 @@ impl<Pos> Store<Pos> {
 
 /// Create the tables for every kind of [`Store`], if they don't exist.
 ///
+/// Several instances of an application can call this at once.
+///
 /// # Errors
 ///
 /// Returns a `sqlx::Error` if a schema creation query fails.
 #[tracing::instrument(skip(pool))]
 pub async fn migrate(pool: &PgPool) -> Result<(), sqlx::Error> {
-    create_table::<i64>(pool).await?;
-    create_table::<Checkpoint>(pool).await
+    let mut tx = begin_migration(pool).await?;
+    create_table::<i64>(&mut tx).await?;
+    create_table::<Checkpoint>(&mut tx).await?;
+    tx.commit().await
 }
 
-async fn create_table<Pos: private::Position>(pool: &PgPool) -> Result<(), sqlx::Error> {
+async fn create_table<Pos: private::Position>(
+    connection: &mut PgConnection,
+) -> Result<(), sqlx::Error> {
     sqlx::query(AssertSqlSafe(format!(
         r"
         CREATE TABLE IF NOT EXISTS {table} (
@@ -147,7 +153,7 @@ async fn create_table<Pos: private::Position>(pool: &PgPool) -> Result<(), sqlx:
         ",
         table = Pos::TABLE,
     )))
-    .execute(pool)
+    .execute(connection)
     .await?;
     Ok(())
 }
