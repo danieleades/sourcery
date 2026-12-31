@@ -114,9 +114,8 @@ impl Failure {
 /// The reason that a reactor couldn't be started.
 ///
 /// `CheckpointError` is the error of the store passed to
-/// [`with_checkpoints`](Builder::with_checkpoints). Without one, it is
-/// [`Infallible`](std::convert::Infallible), so a `match` can leave out
-/// [`Checkpoint`](Self::Checkpoint).
+/// [`with_checkpoints`](Builder::with_checkpoints). Without one, it is `!`, so a
+/// `match` can leave out [`Checkpoint`](Self::Checkpoint).
 #[derive(Debug, thiserror::Error)]
 pub enum StartError<StoreError, CheckpointError>
 where

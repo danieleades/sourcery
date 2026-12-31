@@ -7,7 +7,7 @@
 //!
 //! Run with: `cargo run --example reactor_failure`
 
-use std::{convert::Infallible, error::Error, io, time::Duration};
+use std::{error::Error, io, time::Duration};
 
 use serde::{Deserialize, Serialize};
 use sourcery::{
@@ -38,7 +38,7 @@ struct PlaceOrder {
 }
 
 impl HandleCreate<PlaceOrder> for Order {
-    type Error = Infallible;
+    type Error = !;
 
     fn handle_create(command: &PlaceOrder) -> Result<Created<Self>, Self::Error> {
         Ok(Created::new(OrderPlaced {

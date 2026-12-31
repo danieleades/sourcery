@@ -6,7 +6,7 @@
 //!
 //! Run with: `cargo run --example coordination`
 
-use std::{convert::Infallible, error::Error, io};
+use std::{error::Error, io};
 
 use serde::{Deserialize, Serialize};
 use sourcery::{
@@ -42,7 +42,7 @@ struct PlaceOrder {
 }
 
 impl HandleCreate<PlaceOrder> for Order {
-    type Error = Infallible;
+    type Error = !;
 
     fn handle_create(command: &PlaceOrder) -> Result<Created<Self>, Self::Error> {
         Ok(Created::new(OrderPlaced {
@@ -97,7 +97,7 @@ struct RequestShipment {
 }
 
 impl HandleCreate<RequestShipment> for Shipment {
-    type Error = Infallible;
+    type Error = !;
 
     fn handle_create(command: &RequestShipment) -> Result<Created<Self>, Self::Error> {
         Ok(Created::new(ShipmentRequested {

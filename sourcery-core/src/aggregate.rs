@@ -47,8 +47,8 @@ pub trait Aggregate {
     /// The events that can come later in a stream.
     ///
     /// `#[derive(Aggregate)]` generates `{Struct}UpdateEvent` from the types in
-    /// `events(...)`. Without `create(...)`, this is the same type as
-    /// [`Event`](Self::Event).
+    /// `events(...)`, or uses `!` if there are none. Without `create(...)`,
+    /// this is the same type as [`Event`](Self::Event).
     type UpdateEvent: Into<Self::Event>;
 
     /// Construct aggregate state from its very first event.
@@ -151,8 +151,7 @@ pub trait Handle<C>: Aggregate {
     /// Callers get exactly this type, in
     /// [`UpdateError::Rejected`](crate::command::UpdateError::Rejected) or
     /// [`UpsertError::Rejected`](crate::command::UpsertError::Rejected).
-    /// Use `!` if the command is never rejected, or
-    /// [`Infallible`](std::convert::Infallible) before Rust 1.100.
+    /// Use `!` if the command is never rejected.
     ///
     /// This can be any type, but those errors only implement
     /// [`std::error::Error`] if this does.
