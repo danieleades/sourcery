@@ -172,7 +172,8 @@ where
 /// This macro generates:
 /// - `{Struct}Event`, an enum of all the aggregate's event types
 /// - With `create(...)`, also `{Struct}CreationEvent` and
-///   `{Struct}UpdateEvent`, for the events in each list
+///   `{Struct}UpdateEvent`, for the events in each list. Without `events(...)`,
+///   nothing can come later, so the second one is `!` instead
 /// - `event::Kind` trait implementation for runtime kind dispatch
 /// - `Decode` trait implementation for event deserialisation
 /// - `From<E>` implementations for each event type
@@ -236,8 +237,6 @@ fn derive_aggregate_impl(input: &DeriveInput) -> TokenStream2 {
 }
 
 /// Generate an enum over `specs`, with everything needed to save and load it.
-///
-/// It has no variants if `specs` is empty.
 fn generate_event_enum(
     name: &Ident,
     description: &str,
@@ -307,6 +306,20 @@ fn generate_event_enum(
     }
 }
 
+/// Generate the conversion from the enum of one list to the enum of all events.
+fn generate_conversion(name: &Ident, all: &Ident, specs: &[EventSpec<'_>]) -> TokenStream2 {
+    let variants = specs.iter().map(|spec| &spec.variant);
+    quote! {
+        impl From<#name> for #all {
+            fn from(event: #name) -> Self {
+                match event {
+                    #(#name::#variants(inner) => Self::#variants(inner)),*
+                }
+            }
+        }
+    }
+}
+
 /// Generate the aggregate derive implementation tokens.
 fn generate_aggregate_impl(args: AggregateArgs, input: &DeriveInput) -> TokenStream2 {
     let create_specs: Vec<EventSpec<'_>> = args.create.iter().map(EventSpec::new).collect();
@@ -351,40 +364,37 @@ fn generate_aggregate_impl(args: AggregateArgs, input: &DeriveInput) -> TokenStr
 
     // Without `create(...)`, any event can come at any point, so one type is
     // enough.
-    let (creation_name, update_name, narrower_events, create_body) = if create_specs.is_empty() {
+    let (creation_event, update_event, narrower_events, create_body) = if create_specs.is_empty() {
         let body = quote! {
             let mut this = <Self as ::core::default::Default>::default();
             <Self as ::sourcery::Aggregate>::apply_event(&mut this, event);
             this
         };
-        (event_name.clone(), event_name.clone(), None, body)
+        (quote!(#event_name), quote!(#event_name), None, body)
     } else {
         let creation_name = Ident::new(&format!("{struct_name}CreationEvent"), struct_name.span());
         let update_name = Ident::new(&format!("{struct_name}UpdateEvent"), struct_name.span());
-        let creation_specs: Vec<_> = create_specs.iter().collect();
-        let enums = [
-            (&creation_name, "The events that can create", creation_specs),
-            (
-                &update_name,
-                "The events that can update",
-                update_specs.iter().collect(),
-            ),
-        ]
-        .map(|(name, description, specs)| {
-            let narrower = event_enum(name, description, &specs);
-            let variants = specs.iter().map(|spec| &spec.variant);
-            quote! {
-                #narrower
-
-                impl From<#name> for #event_name {
-                    fn from(event: #name) -> Self {
-                        match event {
-                            #(#name::#variants(inner) => Self::#variants(inner)),*
-                        }
+        let narrower_enum = |name: &Ident, description: &str, specs: &[EventSpec<'_>]| {
+            let narrower = event_enum(name, description, &specs.iter().collect::<Vec<_>>());
+            let conversion = generate_conversion(name, &event_name, specs);
+            quote! { #narrower #conversion }
+        };
+        let creation_enum =
+            narrower_enum(&creation_name, "The events that can create", &create_specs);
+        let (update_event, update_enum) = if update_specs.is_empty() {
+            let conversion = quote! {
+                impl From<!> for #event_name {
+                    fn from(never: !) -> Self {
+                        never
                     }
                 }
-            }
-        });
+            };
+            (quote!(!), conversion)
+        } else {
+            let update_enum =
+                narrower_enum(&update_name, "The events that can update", &update_specs);
+            (quote!(#update_name), update_enum)
+        };
         let types = create_specs.iter().map(|spec| spec.path);
         let variants = create_specs.iter().map(|spec| &spec.variant);
         let body = quote! {
@@ -393,9 +403,9 @@ fn generate_aggregate_impl(args: AggregateArgs, input: &DeriveInput) -> TokenStr
             }
         };
         (
-            creation_name,
-            update_name,
-            Some(quote! { #(#enums)* }),
+            quote!(#creation_name),
+            update_event,
+            Some(quote! { #creation_enum #update_enum }),
             body,
         )
     };
@@ -409,8 +419,8 @@ fn generate_aggregate_impl(args: AggregateArgs, input: &DeriveInput) -> TokenStr
         impl #impl_generics ::sourcery::Aggregate for #struct_name #ty_generics #where_clause {
             const KIND: &'static str = #kind;
             type Event = #event_name;
-            type CreationEvent = #creation_name;
-            type UpdateEvent = #update_name;
+            type CreationEvent = #creation_event;
+            type UpdateEvent = #update_event;
             type Id = #id_type;
 
             fn from_first_event(event: &Self::CreationEvent) -> Self {
@@ -419,7 +429,7 @@ fn generate_aggregate_impl(args: AggregateArgs, input: &DeriveInput) -> TokenStr
 
             fn apply_event(&mut self, event: &Self::UpdateEvent) {
                 match *event {
-                    #(#update_name::#update_variants(ref e) => ::sourcery::Apply::apply(self, e)),*
+                    #(#update_event::#update_variants(ref e) => ::sourcery::Apply::apply(self, e)),*
                 }
             }
         }
@@ -817,6 +827,19 @@ mod tests {
                 assert_eq!(variants, usize::from(events.contains(&event)), "{name}");
             }
         }
+    }
+
+    #[test]
+    /// Confirms an aggregate that nothing can update has no enum for that.
+    fn generate_aggregate_impl_without_events_has_no_update_enum() {
+        let compact = compact(&derive_aggregate_impl(&parse_quote! {
+            #[aggregate(kind = "card", id = String, create(CardIssued))]
+            pub struct Card;
+        }));
+
+        assert!(compact.contains("typeCreationEvent=CardCreationEvent;"));
+        assert!(compact.contains("typeUpdateEvent=!;"));
+        assert_eq!(compact.matches("pubenum").count(), 2);
     }
 
     #[test]

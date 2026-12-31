@@ -11,8 +11,6 @@
 //!   [`Repository`](crate::repository::Repository) has snapshots
 //! - [`inmemory`] - In-memory reference implementation
 
-use std::convert::Infallible;
-
 use serde::{Serialize, de::DeserializeOwned};
 
 pub mod inmemory;
@@ -162,7 +160,7 @@ where
     Id: Send + Sync,
     Pos: Send + Sync,
 {
-    type Error = Infallible;
+    type Error = !;
     type Position = Pos;
 
     #[allow(

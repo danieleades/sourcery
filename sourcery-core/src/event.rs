@@ -100,6 +100,21 @@ pub trait Decode: Sized {
     ) -> Result<Self, DecodeError<S::Error>>;
 }
 
+/// For an aggregate that no event can update.
+impl Decode for ! {
+    const KINDS: &'static [&'static str] = &[];
+
+    fn from_stored<S: Store>(
+        stored: &Envelope<S::Id, S::Position, S::Data, S::Metadata>,
+        _store: &S,
+    ) -> Result<Self, DecodeError<S::Error>> {
+        Err(DecodeError::UnexpectedKind {
+            kind: stored.kind.clone(),
+            expected: Self::KINDS,
+        })
+    }
+}
+
 /// Abstraction over the persistence layer for event streams.
 ///
 /// This trait supports both stream-based and type-partitioned storage

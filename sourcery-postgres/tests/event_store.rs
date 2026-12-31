@@ -47,7 +47,7 @@ impl std::fmt::Display for Sku {
 }
 
 impl std::str::FromStr for Sku {
-    type Err = std::convert::Infallible;
+    type Err = !;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         Ok(Self(s.to_string()))

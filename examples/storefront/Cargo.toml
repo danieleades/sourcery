@@ -3,8 +3,7 @@ name = "storefront"
 description = "End-to-end example application for the Sourcery event-sourcing library"
 version.workspace = true
 edition.workspace = true
-# Newer than the library's, for the never type.
-rust-version = "1.100"
+rust-version.workspace = true
 license.workspace = true
 publish = false
 
