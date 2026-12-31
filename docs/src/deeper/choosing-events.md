@@ -1,1 +1,0 @@
-# Choosing Events by Hand
