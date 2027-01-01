@@ -2,9 +2,12 @@
 
 #![cfg(feature = "test-util")]
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicU32, Ordering},
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+    },
+    time::Duration,
 };
 
 use serde::{Deserialize, Serialize};
@@ -714,4 +717,57 @@ async fn subscribing_without_snapshots_does_not_need_serde() {
     let subscription = repo.subscribe::<SharedCount>(()).start().await.unwrap();
 
     assert_eq!(subscription.current().0.load(Ordering::Relaxed), 1);
+}
+
+/// Its instance ID shows whether the background task is still running.
+#[derive(Clone)]
+struct Tracked;
+
+impl Projection for Tracked {
+    type AggregateId = String;
+    type InstanceId = Arc<()>;
+    type Metadata = ();
+
+    const KIND: &'static str = "tracked";
+
+    fn init(_: &Arc<()>) -> Self {
+        Self
+    }
+
+    fn filters<S>(_: &Arc<()>) -> projection::Filters<S, Self>
+    where
+        S: sourcery::event::Store<Id = Self::AggregateId, Metadata = Self::Metadata>,
+    {
+        projection::Filters::new().event::<ItemAdded>()
+    }
+}
+
+impl ApplyProjection<ItemAdded> for Tracked {
+    fn apply_projection(&mut self, _ctx: EventContext<'_, String, ()>, _event: &ItemAdded) {}
+}
+
+#[tokio::test]
+async fn cancelling_start_stops_the_background_task() {
+    let repo = Repository::new(inmemory::Store::new());
+    add_item(&repo, "inv", "sword").await;
+    let running = Arc::new(());
+
+    // This polls it once, which starts the task and then waits for it.
+    tokio::select! {
+        biased;
+        _ = repo.subscribe::<Tracked>(Arc::clone(&running)).start() => {
+            panic!("it must still be catching up");
+        }
+        () = std::future::ready(()) => {}
+    }
+    assert_eq!(Arc::strong_count(&running), 2, "the task must have started");
+
+    let stopped = async {
+        while Arc::strong_count(&running) > 1 {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), stopped)
+        .await
+        .expect("the task is still running");
 }

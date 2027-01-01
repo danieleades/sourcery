@@ -7,6 +7,8 @@
 use std::{error::Error as StdError, fmt::Debug, future::Future, pin::Pin, time::Duration};
 
 use serde::de::DeserializeOwned;
+use tokio::time::sleep;
+use tokio_util::sync::CancellationToken;
 use tracing::{Instrument as _, Span};
 use uuid::Uuid;
 
@@ -202,18 +204,6 @@ impl Default for RetryPolicy {
             max_delay: Duration::from_secs(5),
             max_retries: None,
         }
-    }
-}
-
-/// Wait before another attempt, unless asked to stop.
-async fn wait(
-    delay: Duration,
-    stop_rx: &mut tokio::sync::oneshot::Receiver<()>,
-) -> RunEventOutcome {
-    tokio::select! {
-        biased;
-        _ = stop_rx => RunEventOutcome::Stop,
-        () = tokio::time::sleep(delay) => RunEventOutcome::Processed,
     }
 }
 
@@ -474,26 +464,28 @@ where
             .await
             .map_err(StartError::Store)?;
 
-        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
+        let stop = CancellationToken::new();
         let strategy = ReactorStrategy {
             reactor,
             checkpoints,
             routes,
             retry_policy,
             events_since_checkpoint: 0,
+            stop: stop.clone(),
         };
         let runner = EventRunner {
             strategy,
             progress_tx,
             last_checkpoint: from_checkpoint.clone(),
             observed: from_checkpoint.clone(),
+            stop: stop.clone(),
         };
-        let task = tokio::spawn(runner.run(store, event_filters, from_checkpoint, stop_rx));
+        let task = tokio::spawn(runner.run(store, event_filters, from_checkpoint));
 
         Ok(Running {
             progress,
             catchup_target,
-            handle: SubscriptionHandle::new(stop_tx, task),
+            handle: SubscriptionHandle::new(stop, task),
         })
     }
 }
@@ -623,6 +615,7 @@ where
     routes: Routes<S, ReactHandler<R, S>>,
     retry_policy: RetryPolicy,
     events_since_checkpoint: u64,
+    stop: CancellationToken,
 }
 
 impl<S, R, CS> ReactorStrategy<S, R, CS>
@@ -693,7 +686,6 @@ where
         _checkpoint: &'a S::Checkpoint,
         event: &'a event::Envelope<S::Id, S::Position, S::Data, S::Metadata>,
         store: &'a S,
-        stop_rx: &'a mut tokio::sync::oneshot::Receiver<()>,
     ) -> impl Future<Output = Result<RunEventOutcome, Self::Error>> + Send + 'a {
         async move {
             for handler in self.routes.handlers_for(event) {
@@ -718,9 +710,9 @@ where
                                     tracing::warn!(%error, attempt = retry_index, "reaction failed");
                                 });
                                 drop(span);
-                                match wait(delay, stop_rx).await {
-                                    RunEventOutcome::Processed => continue,
-                                    RunEventOutcome::Stop => return Ok(RunEventOutcome::Stop),
+                                match self.stop.run_until_cancelled(sleep(delay)).await {
+                                    Some(()) => continue,
+                                    None => return Ok(RunEventOutcome::Stop),
                                 }
                             }
                             Error::Reaction(error.into_inner())
@@ -740,7 +732,6 @@ where
     fn save_if_due<'a>(
         &'a mut self,
         checkpoint: &'a S::Checkpoint,
-        stop_rx: &'a mut tokio::sync::oneshot::Receiver<()>,
     ) -> impl Future<Output = Result<RunEventOutcome, Self::Error>> + Send + 'a {
         async move {
             let mut retry_index = 0;
@@ -751,7 +742,7 @@ where
                 let Some(delay) = self.retry_policy.next_retry(&mut retry_index) else {
                     return Err(Error::Checkpoint(error));
                 };
-                if matches!(wait(delay, stop_rx).await, RunEventOutcome::Stop) {
+                if self.stop.run_until_cancelled(sleep(delay)).await.is_none() {
                     return Ok(RunEventOutcome::Stop);
                 }
             }

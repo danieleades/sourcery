@@ -12,6 +12,7 @@ use futures_core::Stream;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::{sync::watch, task::JoinHandle};
 use tokio_stream::{StreamExt, wrappers::WatchStream};
+use tokio_util::sync::CancellationToken;
 use tracing::{Instrument as _, Span};
 use uuid::Uuid;
 
@@ -275,8 +276,8 @@ where
     StoreError: std::error::Error + 'static,
     TaskError: From<Error<StoreError>>,
 {
-    stop_tx: Option<tokio::sync::oneshot::Sender<()>>,
-    task: Option<JoinHandle<Result<(), TaskError>>>,
+    stop: CancellationToken,
+    task: JoinHandle<Result<(), TaskError>>,
     store_error: PhantomData<fn() -> StoreError>,
 }
 
@@ -285,13 +286,13 @@ where
     StoreError: std::error::Error + 'static,
     TaskError: From<Error<StoreError>>,
 {
-    pub(crate) fn new(
-        stop_tx: tokio::sync::oneshot::Sender<()>,
+    pub(crate) const fn new(
+        stop: CancellationToken,
         task: JoinHandle<Result<(), TaskError>>,
     ) -> Self {
         Self {
-            stop_tx: Some(stop_tx),
-            task: Some(task),
+            stop,
+            task,
             store_error: PhantomData,
         }
     }
@@ -301,27 +302,17 @@ where
     /// # Errors
     ///
     /// Returns the subscription's error if it failed before being stopped.
-    #[allow(clippy::missing_panics_doc)]
     pub async fn stop(mut self) -> Result<(), TaskError> {
-        // By taking the tx, we ensure Drop won't try to send it again.
-        if let Some(tx) = self.stop_tx.take() {
-            let _ = tx.send(());
-        }
-
-        // Taking the task ensures that is_running() returns false from here on.
-        if let Some(task) = self.task.take() {
-            return task
-                .await
-                .map_err(|_| TaskError::from(Error::TaskPanicked))?;
-        }
-
-        Ok(())
+        self.stop.cancel();
+        (&mut self.task)
+            .await
+            .map_err(|_| TaskError::from(Error::TaskPanicked))?
     }
 
     /// Check if the subscription task is still running.
     #[must_use]
     pub fn is_running(&self) -> bool {
-        self.task.as_ref().is_some_and(|task| !task.is_finished())
+        !self.task.is_finished()
     }
 }
 
@@ -331,13 +322,11 @@ where
     TaskError: From<Error<StoreError>>,
 {
     fn drop(&mut self) {
-        if self.is_running() {
+        if self.is_running() && !self.stop.is_cancelled() {
             tracing::warn!(
                 "subscription handle dropped without stop(); signaling background task to stop"
             );
-            if let Some(tx) = self.stop_tx.take() {
-                let _ = tx.send(());
-            }
+            self.stop.cancel();
         }
     }
 }
@@ -739,7 +728,7 @@ where
             .await
             .map_err(Error::Store)?;
 
-        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
+        let stop = CancellationToken::new();
 
         let strategy = ProjectionStrategy {
             snapshots,
@@ -760,15 +749,18 @@ where
             // moving `last_checkpoint`.
             last_checkpoint: from_checkpoint.clone(),
             observed: from_checkpoint.clone(),
+            stop: stop.clone(),
         };
 
-        let task = tokio::spawn(runner.run(store, event_filters, from_checkpoint, stop_rx));
+        // Stops the task if the caller gives up on this while it catches up.
+        let stop = stop.drop_guard();
+        let task = tokio::spawn(runner.run(store, event_filters, from_checkpoint));
 
         match wait_until_processed(&progress_rx, catchup_target.as_ref()).await {
             Ok(()) => Ok(Running {
                 progress: progress_rx,
                 state,
-                handle: SubscriptionHandle::new(stop_tx, task),
+                handle: SubscriptionHandle::new(stop.disarm(), task),
             }),
             Err(WaitError::Stopped) => match task.await {
                 // It returns `Ok` only when asked to stop, which it wasn't.
@@ -805,7 +797,6 @@ where
         checkpoint: &'a S::Checkpoint,
         event: &'a event::Envelope<S::Id, S::Position, S::Data, S::Metadata>,
         store: &'a S,
-        stop_rx: &'a mut tokio::sync::oneshot::Receiver<()>,
     ) -> impl Future<Output = Result<RunEventOutcome, Self::Error>> + Send + 'a;
 
     /// Save progress if the snapshot policy says so. Called after each
@@ -814,7 +805,6 @@ where
     fn save_if_due<'a>(
         &'a mut self,
         checkpoint: &'a S::Checkpoint,
-        stop_rx: &'a mut tokio::sync::oneshot::Receiver<()>,
     ) -> impl Future<Output = Result<RunEventOutcome, Self::Error>> + Send + 'a;
 
     /// Save any progress that hasn't been, unless the snapshot policy is
@@ -840,6 +830,7 @@ where
     pub(crate) progress_tx: watch::Sender<Option<S::Checkpoint>>,
     pub(crate) last_checkpoint: Option<S::Checkpoint>,
     pub(crate) observed: Option<S::Checkpoint>,
+    pub(crate) stop: CancellationToken,
 }
 
 impl<S, Strategy> EventRunner<S, Strategy>
@@ -857,19 +848,18 @@ where
         store: S,
         event_filters: Vec<event::Filter<S::Id, S::Position>>,
         from_checkpoint: Option<S::Checkpoint>,
-        mut stop_rx: tokio::sync::oneshot::Receiver<()>,
     ) -> Result<(), Strategy::Error> {
         let mut stream = pin!(store.subscribe(&event_filters, from_checkpoint));
 
         let result = loop {
             tokio::select! {
                 biased;
-                _ = &mut stop_rx => break Ok(()),
+                () = self.stop.cancelled() => break Ok(()),
                 item = stream.next() => {
                     let Some(result) = item else {
                         break Err(Error::StreamEnded.into());
                     };
-                    match self.handle_delivery(result, &store, &mut stop_rx).await {
+                    match self.handle_delivery(result, &store).await {
                         Ok(RunEventOutcome::Processed) => {}
                         Ok(RunEventOutcome::Stop) => break Ok(()),
                         Err(error) => break Err(error),
@@ -896,7 +886,6 @@ where
         &mut self,
         result: Result<Delivery<S>, S::Error>,
         store: &S,
-        stop_rx: &mut tokio::sync::oneshot::Receiver<()>,
     ) -> Result<RunEventOutcome, Strategy::Error> {
         let checkpoint = match result.map_err(Error::Store)? {
             Delivery::Frontier(frontier) => {
@@ -915,7 +904,7 @@ where
 
                 let outcome = self
                     .strategy
-                    .on_event(&delivery.checkpoint, &delivery.event, store, stop_rx)
+                    .on_event(&delivery.checkpoint, &delivery.event, store)
                     .await?;
                 if matches!(outcome, RunEventOutcome::Stop) {
                     return Ok(RunEventOutcome::Stop);
@@ -925,7 +914,7 @@ where
         };
 
         self.last_checkpoint = Some(checkpoint.clone());
-        let outcome = self.strategy.save_if_due(&checkpoint, stop_rx).await?;
+        let outcome = self.strategy.save_if_due(&checkpoint).await?;
         if matches!(outcome, RunEventOutcome::Stop) {
             return Ok(RunEventOutcome::Stop);
         }
@@ -1014,7 +1003,6 @@ where
         _checkpoint: &'a S::Checkpoint,
         event: &'a event::Envelope<S::Id, S::Position, S::Data, S::Metadata>,
         store: &'a S,
-        _stop_rx: &'a mut tokio::sync::oneshot::Receiver<()>,
     ) -> impl Future<Output = Result<RunEventOutcome, Self::Error>> + Send + 'a {
         async move {
             for handler in self.routes.handlers_for(event) {
@@ -1042,7 +1030,6 @@ where
     fn save_if_due<'a>(
         &'a mut self,
         checkpoint: &'a S::Checkpoint,
-        _stop_rx: &'a mut tokio::sync::oneshot::Receiver<()>,
     ) -> impl Future<Output = Result<RunEventOutcome, Self::Error>> + Send + 'a {
         async move {
             self.save_snapshot(self.snapshots.policy(), checkpoint)
@@ -1146,16 +1133,6 @@ mod tests {
     fn runner_error_task_panicked_displays() {
         let err: Error<io::Error> = Error::TaskPanicked;
         assert!(err.to_string().contains("panicked"));
-    }
-
-    #[test]
-    fn subscription_not_alive_after_stop_consumes_task_handle() {
-        let handle: SubscriptionHandle<io::Error> = SubscriptionHandle {
-            stop_tx: None,
-            task: None,
-            store_error: PhantomData,
-        };
-        assert!(!handle.is_running());
     }
 
     #[test]
