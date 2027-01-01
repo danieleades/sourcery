@@ -1134,7 +1134,7 @@ async fn reactor_stops_cleanly_during_retry_sleep() {
 
     // A live event triggers the retry loop; the reactor will sleep 200 ms
     // between retries. Stopping before the sleep expires should interrupt it
-    // cleanly (via the biased select! on stop_rx) and return Ok.
+    // cleanly and return Ok.
     add_item(&repo, "inv1", "apple").await;
     tokio::task::yield_now().await;
 
