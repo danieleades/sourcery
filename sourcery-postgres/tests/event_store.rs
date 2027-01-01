@@ -3,6 +3,8 @@
 //! These tests require Docker to be running and will spin up a `PostgreSQL`
 //! container using testcontainers.
 
+use std::time::Duration;
+
 use nonempty::NonEmpty;
 use serde::{Deserialize, Serialize};
 use sourcery_core::{
@@ -11,8 +13,11 @@ use sourcery_core::{
     repository::Repository,
     subscription::{Delivery, Store as _},
 };
-use sourcery_postgres::Store;
-use sqlx::PgPool;
+use sourcery_postgres::{Store, snapshot};
+use sqlx::{
+    PgPool, SqlSafeStr,
+    migrate::{Migration, MigrationType, Migrator},
+};
 use testcontainers::{ContainerAsync, ImageExt, runners::AsyncRunner};
 use testcontainers_modules::postgres::Postgres;
 use tokio_stream::StreamExt;
@@ -141,11 +146,16 @@ async fn migrate_is_idempotent() {
 
     store.migrate().await.unwrap();
     store.migrate().await.unwrap();
+
+    // Tables from before `migrate` kept a record.
+    sqlx::query("DROP TABLE es_events_migrations")
+        .execute(&db.pool)
+        .await
+        .unwrap();
     store.migrate().await.unwrap();
 }
 
-/// `CREATE TABLE IF NOT EXISTS` can fail here by itself. That depends on
-/// timing, so this tries several times.
+/// Whether they fail depends on timing, so this tries several times.
 #[tokio::test]
 async fn migrate_can_run_concurrently() {
     let db = TestDb::new().await;
@@ -161,10 +171,53 @@ async fn migrate_can_run_concurrently() {
         for migration in migrations {
             migration.await.unwrap().unwrap();
         }
-        sqlx::query("DROP TABLE es_events, es_streams")
+        sqlx::query("DROP TABLE es_events, es_streams, es_events_migrations")
             .execute(&db.pool)
             .await
             .unwrap();
+    }
+}
+
+/// Both have a version 1, and would reject each other's if they shared a table.
+#[tokio::test]
+async fn migrate_is_separate_from_the_applications_migrations() {
+    let db = TestDb::new().await;
+    let store: Store<Uuid, TestMetadata> = Store::new(db.pool.clone());
+    let sql = "CREATE TABLE customers (id BIGINT PRIMARY KEY)";
+    let application = Migrator::with_migrations(vec![Migration::new(
+        1,
+        "customers".into(),
+        MigrationType::Simple,
+        sql.into_sql_str(),
+        false,
+    )]);
+
+    for _ in 0..2 {
+        application.run(&db.pool).await.unwrap();
+        store.migrate().await.unwrap();
+        snapshot::migrate(&db.pool).await.unwrap();
+    }
+}
+
+/// `sqlx` doesn't release its lock after a failure.
+#[tokio::test]
+async fn a_failed_migration_does_not_block_others() {
+    let db = TestDb::new().await;
+    let store: Store<Uuid, TestMetadata> = Store::new(db.pool.clone());
+    store.migrate().await.unwrap();
+    sqlx::query("UPDATE es_events_migrations SET checksum = ''")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+
+    let other_pool = PgPool::connect_with((*db.pool.connect_options()).clone())
+        .await
+        .unwrap();
+    let other: Store<Uuid, TestMetadata> = Store::new(other_pool);
+    for store in [store, other] {
+        let result = tokio::time::timeout(Duration::from_secs(10), store.migrate()).await;
+        let error = result.expect("the lock wasn't released").unwrap_err();
+        assert!(matches!(error, sqlx::Error::Migrate(_)), "{error}");
     }
 }
 
