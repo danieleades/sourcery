@@ -79,7 +79,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: taiki-e/install-action@986d41ce650a8609d91bda6c6774586ccd45fbb8 # cargo-hack
+      - uses: taiki-e/install-action@58be3c55ee5abb3989fbdc5dbef16a12d8aae0cc # cargo-hack
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo hack check --workspace --all-features --no-dev-deps --rust-version
 
@@ -100,7 +100,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: taiki-e/install-action@3e258e9f8bebcb4a8b78db183a4c155b8469827b # v2
+      - uses: taiki-e/install-action@81b89d44df846439960c6ad4e5581e1a72ab5ba7 # v2
         with:
           tool: mdbook,mdbook-d2
       - run: mdbook test docs
@@ -123,7 +123,7 @@ jobs:
         with:
           toolchain: ${{ env.NIGHTLY_VERSION }}
           components: llvm-tools-preview
-      - uses: taiki-e/install-action@672cb65bd9c57f3dbb4fa7b7cbdcddcc84479037 # cargo-llvm-cov
+      - uses: taiki-e/install-action@51498d004c08cfdfec942a289c56252b601ae011 # cargo-llvm-cov
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       # The README's example is only compiled, so it would count as untested.
       - run: cargo llvm-cov --all-features --doctests --workspace --ignore-filename-regex 'README\.md$' --lcov --output-path lcov.info -- --skip ui
