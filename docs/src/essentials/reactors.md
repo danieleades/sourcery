@@ -59,7 +59,7 @@ A reactor returns one of two kinds of error:
 | `Failure::retry` | Temporary problems, such as a timeout | The event is retried after a delay. Later events wait until it succeeds |
 | `Failure::fatal` | Problems that a retry can't fix, such as invalid credentials | The reactor stops |
 
-By default, there is no limit to the number of retries. Use `with_retry` to change the limit and the delays. Each failed attempt is [logged](subscriptions.md#logs-and-traces) as a warning.
+By default, there is no limit to the number of retries. Use `with_retry` to change the limit and the delays. Each failed attempt is [logged](subscriptions.md#logs-and-traces) as a warning, or as an error if the reactor won't try again.
 
 ## Wait for Existing Events
 

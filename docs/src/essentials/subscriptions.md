@@ -53,7 +53,7 @@ The failure is also logged as an error, even if your application handles it.
 Sourcery logs with [`tracing`](https://docs.rs/tracing). What a subscription or reactor logs is in a span named `subscription` or `reactor`, which has its `kind`, its instance ID, and the ID of the event if there is one:
 
 ```text
-ERROR reactor{kind="welcome-emails" id=() event_id=7f0c…}: stopped because of an error error=reaction failed: …
+ERROR reactor{kind="welcome-emails" id=() event_id=7f0c…}: failed to handle event error=reaction failed: …
 ```
 
 A reactor has a separate span for each attempt to handle an event, which also covers anything that your `react` function logs. If you send spans to OpenTelemetry, each attempt is a trace of its own. A subscription only has spans for saving and loading snapshots, and for failures.
