@@ -45,3 +45,17 @@ Subscriptions and [reactors](reactors.md) run in background tasks. If one fails,
 ```
 
 Here the application exits if either the server or the reactor stops. `stop()` then shuts the reactor down, and returns the error if it had failed. For the complete program, run `cargo run --example reactor_failure`.
+
+The failure is also logged as an error, even if your application handles it.
+
+## Logs and Traces
+
+Sourcery logs with [`tracing`](https://docs.rs/tracing). What a subscription or reactor logs is in a span named `subscription` or `reactor`, which has its `kind`, its instance ID, and the ID of the event if there is one:
+
+```text
+ERROR reactor{kind="welcome-emails" id=() event_id=7f0c…}: failed to handle event error=reaction failed: …
+```
+
+A reactor has a separate span for each attempt to handle an event, which also covers anything that your `react` function logs. If you send spans to OpenTelemetry, each attempt is a trace of its own. A subscription only has spans for saving and loading snapshots, and for failures.
+
+Instance IDs appear in your logs. If one contains a secret, as some webhook URLs do, give it a type whose `Debug` implementation hides it.

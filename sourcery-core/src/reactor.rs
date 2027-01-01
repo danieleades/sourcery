@@ -4,9 +4,11 @@
 //! subscription, but performs side effects instead of folding a read model.
 //! With a checkpoint store configured, delivery is at-least-once with resume.
 
-use std::{error::Error as StdError, future::Future, pin::Pin, time::Duration};
+use std::{error::Error as StdError, fmt::Debug, future::Future, pin::Pin, time::Duration};
 
 use serde::de::DeserializeOwned;
+use tracing::{Instrument as _, Span};
+use uuid::Uuid;
 
 use crate::{
     aggregate::Aggregate,
@@ -173,23 +175,15 @@ impl RetryPolicy {
         }
     }
 
-    /// Wait before another attempt, unless asked to stop. Returns `None` when
-    /// there are no attempts left.
-    async fn wait(
-        &self,
-        retry_index: &mut usize,
-        stop_rx: &mut tokio::sync::oneshot::Receiver<()>,
-    ) -> Option<RunEventOutcome> {
+    /// How long to wait before another attempt, or `None` when there are none
+    /// left.
+    fn next_retry(&self, retry_index: &mut usize) -> Option<Duration> {
         if self.max_retries.is_some_and(|max| *retry_index >= max) {
             return None;
         }
         let delay = self.next_delay(*retry_index);
         *retry_index += 1;
-        tokio::select! {
-            biased;
-            _ = stop_rx => Some(RunEventOutcome::Stop),
-            () = tokio::time::sleep(delay) => Some(RunEventOutcome::Processed),
-        }
+        Some(delay)
     }
 
     fn next_delay(&self, retry_index: usize) -> Duration {
@@ -208,6 +202,18 @@ impl Default for RetryPolicy {
             max_delay: Duration::from_secs(5),
             max_retries: None,
         }
+    }
+}
+
+/// Wait before another attempt, unless asked to stop.
+async fn wait(
+    delay: Duration,
+    stop_rx: &mut tokio::sync::oneshot::Receiver<()>,
+) -> RunEventOutcome {
+    tokio::select! {
+        biased;
+        _ = stop_rx => RunEventOutcome::Stop,
+        () = tokio::time::sleep(delay) => RunEventOutcome::Processed,
     }
 }
 
@@ -441,7 +447,11 @@ where
     /// can't be read. Later failures are returned by [`Running::stop`].
     pub async fn start(
         self,
-    ) -> Result<Running<S::Checkpoint, S::Error, CS::Error>, StartError<S::Error, CS::Error>> {
+    ) -> Result<Running<S::Checkpoint, S::Error, CS::Error>, StartError<S::Error, CS::Error>>
+    where
+        // For the logs
+        R::InstanceId: Debug,
+    {
         let Self {
             store,
             reactor,
@@ -619,10 +629,10 @@ impl<S, R, CS> ReactorStrategy<S, R, CS>
 where
     S: subscription::Store,
     R: Reactor<AggregateId = S::Id, Metadata = S::Metadata>,
-    R::InstanceId: Sync,
+    R::InstanceId: Debug + Sync,
     CS: snapshot::Store<R::InstanceId, Position = S::Checkpoint>,
 {
-    /// Save the checkpoint if `policy` says so.
+    /// Save the checkpoint if `policy` says so. A failure is logged.
     async fn save_checkpoint(
         &mut self,
         policy: snapshot::Policy,
@@ -633,13 +643,33 @@ where
                 position: checkpoint.clone(),
                 data: (),
             };
+            let span = self.work_span(None);
             self.checkpoints
                 .store
                 .save(R::KIND, self.reactor.instance_id(), snapshot)
-                .await?;
+                .instrument(span.clone())
+                .await
+                .inspect_err(|error| {
+                    span.in_scope(|| tracing::warn!(%error, "failed to save reactor progress"));
+                })?;
             self.events_since_checkpoint = 0;
         }
         Ok(())
+    }
+
+    /// A span for one piece of work, such as one attempt to handle an event.
+    ///
+    /// Don't keep it open while waiting, or for the whole life of the reactor.
+    /// Tools such as OpenTelemetry only receive a span when it closes.
+    fn work_span(&self, event_id: Option<Uuid>) -> Span {
+        // At the error level, so that filtering out lower ones doesn't remove
+        // the kind from errors.
+        tracing::error_span!(
+            "reactor",
+            kind = R::KIND,
+            id = ?self.reactor.instance_id(),
+            event_id = event_id.map(tracing::field::display),
+        )
     }
 }
 
@@ -653,7 +683,7 @@ where
     S::Data: Send,
     S::Metadata: Send + Sync,
     R: Reactor<AggregateId = S::Id, Metadata = S::Metadata> + Send + Sync + 'static,
-    R::InstanceId: Sync,
+    R::InstanceId: Debug + Sync,
     CS: snapshot::Store<R::InstanceId, Position = S::Checkpoint> + Send + Sync + 'static,
 {
     type Error = Error<S::Error, CS::Error>;
@@ -669,31 +699,35 @@ where
             for handler in self.routes.handlers_for(event) {
                 let mut retry_index = 0;
                 loop {
-                    match handler(&self.reactor, event, store).await {
+                    let span = self.work_span(Some(event.id));
+                    let error: Self::Error = match handler(&self.reactor, event, store)
+                        .instrument(span.clone())
+                        .await
+                    {
                         Ok(()) => break,
                         Err(ReactDispatchError::EventDecode(error)) => {
-                            return Err(subscription::Error::EventDecode(error).into());
+                            subscription::Error::EventDecode(error).into()
                         }
-                        Err(ReactDispatchError::Reaction(Failure::Fatal(error))) => {
-                            return Err(Error::Reaction(error));
-                        }
-                        Err(ReactDispatchError::Reaction(error @ Failure::Retry(_))) => {
-                            // By default this goes on for ever, holding up
-                            // later events, and nothing else would show it.
-                            tracing::warn!(
-                                %error,
-                                kind = R::KIND,
-                                event_id = %event.id,
-                                attempt = retry_index + 1,
-                                "reaction failed"
-                            );
-                            match self.retry_policy.wait(&mut retry_index, stop_rx).await {
-                                Some(RunEventOutcome::Processed) => {}
-                                Some(RunEventOutcome::Stop) => return Ok(RunEventOutcome::Stop),
-                                None => return Err(Error::Reaction(error.into_inner())),
+                        Err(ReactDispatchError::Reaction(error)) => {
+                            if let Failure::Retry(_) = error
+                                && let Some(delay) = self.retry_policy.next_retry(&mut retry_index)
+                            {
+                                // By default this goes on for ever, holding up
+                                // later events, and nothing else would show it.
+                                span.in_scope(|| {
+                                    tracing::warn!(%error, attempt = retry_index, "reaction failed");
+                                });
+                                drop(span);
+                                match wait(delay, stop_rx).await {
+                                    RunEventOutcome::Processed => continue,
+                                    RunEventOutcome::Stop => return Ok(RunEventOutcome::Stop),
+                                }
                             }
+                            Error::Reaction(error.into_inner())
                         }
-                    }
+                    };
+                    span.in_scope(|| tracing::error!(%error, "failed to handle event"));
+                    return Err(error);
                 }
             }
             self.events_since_checkpoint += 1;
@@ -714,11 +748,11 @@ where
                 .save_checkpoint(self.checkpoints.policy, checkpoint)
                 .await
             {
-                tracing::warn!(%error, "failed to save reactor progress");
-                match self.retry_policy.wait(&mut retry_index, stop_rx).await {
-                    Some(RunEventOutcome::Processed) => {}
-                    Some(RunEventOutcome::Stop) => return Ok(RunEventOutcome::Stop),
-                    None => return Err(Error::Checkpoint(error)),
+                let Some(delay) = self.retry_policy.next_retry(&mut retry_index) else {
+                    return Err(Error::Checkpoint(error));
+                };
+                if matches!(wait(delay, stop_rx).await, RunEventOutcome::Stop) {
+                    return Ok(RunEventOutcome::Stop);
                 }
             }
             Ok(RunEventOutcome::Processed)
@@ -734,6 +768,10 @@ where
                 .await
                 .map_err(Error::Checkpoint)
         }
+    }
+
+    fn span(&self) -> Span {
+        self.work_span(None)
     }
 }
 
