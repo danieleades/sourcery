@@ -11,7 +11,7 @@ publish = false
 workspace = true
 
 [dev-dependencies]
-sourcery = { path = "../..", version = "0.2", features = ["postgres", "test-util"] }
+sourcery = { path = "../..", version = "0.3", features = ["postgres", "test-util"] }
 async-stream = "0.3"
 futures-core = { version = "0.3", default-features = false }
 serde = { version = "1", default-features = false, features = ["derive", "std"] }
