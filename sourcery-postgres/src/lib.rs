@@ -10,6 +10,7 @@
 //! Both use the same database and can share a connection pool.
 
 mod boundary;
+mod migrations;
 pub mod snapshot;
 pub mod subscription;
 mod wakeup;
@@ -97,85 +98,24 @@ where
     Id: Sync,
     M: Sync,
 {
-    /// Apply the initial schema (idempotent).
+    /// Create the tables, or update them to this version of the library.
     ///
-    /// This uses `CREATE TABLE IF NOT EXISTS` style DDL so it can be run on
-    /// startup, including by several instances of an application at once. The
-    /// `aggregate_id` columns are `TEXT` so the store is generic over `Id`.
+    /// Call this each time your application starts. Several instances can do so
+    /// at once.
     ///
     /// # Errors
     ///
-    /// Returns a `sqlx::Error` if any of the schema creation queries fail.
+    /// Returns a `sqlx::Error` if a migration fails, or if a later version of
+    /// the library has already updated the tables.
     #[tracing::instrument(skip(self))]
     pub async fn migrate(&self) -> Result<(), sqlx::Error> {
-        let mut tx = begin_migration(&self.pool).await?;
-
-        // Streams track per-aggregate last position for optimistic concurrency.
-        sqlx::query(
-            r"
-            CREATE TABLE IF NOT EXISTS es_streams (
-                aggregate_kind TEXT NOT NULL,
-                aggregate_id   TEXT NOT NULL,
-                last_position  BIGINT NULL,
-                PRIMARY KEY (aggregate_kind, aggregate_id)
-            )
-            ",
+        migrations::run(
+            &self.pool,
+            "es_events_migrations",
+            &[include_str!("../migrations/events_1.sql")],
         )
-        .execute(&mut *tx)
-        .await?;
-
-        sqlx::query(
-            r"
-            CREATE TABLE IF NOT EXISTS es_events (
-                position       BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-                event_id       UUID NOT NULL DEFAULT gen_random_uuid(),
-                aggregate_kind TEXT NOT NULL,
-                aggregate_id   TEXT NOT NULL,
-                event_kind     TEXT NOT NULL,
-                data           JSONB NOT NULL,
-                metadata       JSONB NOT NULL,
-                created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
-            )
-            ",
-        )
-        .execute(&mut *tx)
-        .await?;
-
-        sqlx::query(
-            r"CREATE INDEX IF NOT EXISTS es_events_by_kind_and_position ON es_events(event_kind, position)",
-        )
-        .execute(&mut *tx)
-        .await?;
-
-        sqlx::query(
-            r"CREATE INDEX IF NOT EXISTS es_events_by_stream_and_position ON es_events(aggregate_kind, aggregate_id, position)",
-        )
-        .execute(&mut *tx)
-        .await?;
-
-        tx.commit().await
+        .await
     }
-}
-
-/// Start a transaction to create tables in, once no other one is running.
-///
-/// `IF NOT EXISTS` isn't enough when several instances of an application start
-/// at the same time. Each of them can find that a table doesn't exist, and then
-/// all but one fail to create it.
-pub(crate) async fn begin_migration(
-    pool: &PgPool,
-) -> Result<sqlx::Transaction<'static, Postgres>, sqlx::Error> {
-    /// Arbitrary, but must stay the same, so that different versions of this
-    /// crate wait for each other. It is "sourcery" in ASCII.
-    const LOCK: i64 = i64::from_be_bytes(*b"sourcery");
-
-    let mut tx = pool.begin().await?;
-    // Released when the transaction ends.
-    sqlx::query("SELECT pg_advisory_xact_lock($1)")
-        .bind(LOCK)
-        .execute(&mut *tx)
-        .await?;
-    Ok(tx)
 }
 
 /// Map a result row into an [`event::Envelope`]. The query must select the

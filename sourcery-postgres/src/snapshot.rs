@@ -7,9 +7,9 @@ use std::marker::PhantomData;
 
 use serde::{Serialize, de::DeserializeOwned};
 use sourcery_core::snapshot::{self, Snapshot};
-use sqlx::{AssertSqlSafe, PgConnection, PgPool, types::Json};
+use sqlx::{AssertSqlSafe, PgPool, types::Json};
 
-use crate::{begin_migration, subscription::Checkpoint};
+use crate::{migrations, subscription::Checkpoint};
 
 /// Error type for `PostgreSQL` snapshot operations.
 #[derive(Debug, thiserror::Error)]
@@ -63,7 +63,7 @@ pub struct Store<Pos> {
 }
 
 mod private {
-    use crate::subscription::Checkpoint;
+    use super::Checkpoint;
 
     /// A position that a snapshot can record.
     pub trait Position: Send + Sync {
@@ -122,40 +122,24 @@ impl<Pos> Store<Pos> {
     }
 }
 
-/// Create the tables for every kind of [`Store`], if they don't exist.
+/// Create the tables for every kind of [`Store`], or update them to this
+/// version of the library.
 ///
-/// Several instances of an application can call this at once.
+/// Call this each time your application starts. Several instances can do so at
+/// once.
 ///
 /// # Errors
 ///
-/// Returns a `sqlx::Error` if a schema creation query fails.
+/// Returns a `sqlx::Error` if a migration fails, or if a later version of the
+/// library has already updated the tables.
 #[tracing::instrument(skip(pool))]
 pub async fn migrate(pool: &PgPool) -> Result<(), sqlx::Error> {
-    let mut tx = begin_migration(pool).await?;
-    create_table::<i64>(&mut tx).await?;
-    create_table::<Checkpoint>(&mut tx).await?;
-    tx.commit().await
-}
-
-async fn create_table<Pos: private::Position>(
-    connection: &mut PgConnection,
-) -> Result<(), sqlx::Error> {
-    sqlx::query(AssertSqlSafe(format!(
-        r"
-        CREATE TABLE IF NOT EXISTS {table} (
-            kind       TEXT NOT NULL,
-            id         TEXT NOT NULL,
-            position   BIGINT NOT NULL,
-            data       JSONB NOT NULL,
-            created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-            PRIMARY KEY (kind, id)
-        )
-        ",
-        table = Pos::TABLE,
-    )))
-    .execute(connection)
-    .await?;
-    Ok(())
+    migrations::run(
+        pool,
+        "es_snapshots_migrations",
+        &[include_str!("../migrations/snapshots_1.sql")],
+    )
+    .await
 }
 
 /// Serialise an id into the `id` column. Ids are never read back.

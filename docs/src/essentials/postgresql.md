@@ -15,7 +15,7 @@ PostgreSQL 13 or later is required.
 {{#include ../../../examples/guide/src/postgresql.rs:connect}}
 ```
 
-`migrate` creates the tables if they don't exist, so it's safe to call each time your application starts. The repository is used in the same way as with the in-memory store.
+`migrate` creates the tables, and updates them when a new version of Sourcery changes them. Call it each time your application starts. It doesn't affect your own `sqlx` migrations. The repository is used in the same way as with the in-memory store.
 
 ## Checkpoints and Snapshots
 
@@ -33,6 +33,7 @@ Checkpoints for [reactors](reactors.md#checkpoints), and [snapshots](../advanced
 | `es_streams` | The latest position of each aggregate |
 | `es_checkpoints` | Reactor checkpoints and projection snapshots |
 | `es_snapshots` | Aggregate snapshots |
+| `es_events_migrations`, `es_snapshots_migrations` | Which changes `migrate` has made to the other tables |
 
 If you delete a reactor's row from `es_checkpoints`, it processes all events again.
 
